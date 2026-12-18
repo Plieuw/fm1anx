@@ -6,8 +6,8 @@
  *
  * Addresses (from the AN1x v1.04 SysEx table):
  *   10 00 00 current common   10 0E 00 current step seq
- *   10 10 00 current scene 1  10 11 00 current scene 2   10 12 00 current Free EG
- *   11 nn 00 user voice nn (0-127), whole voice in one message
+ *   10 10 00 current scene 1  10 11 00 current scene 2   10 12 00 current Free EG (2 B/step)
+ *   11 nn 00 user voice nn (0-127): common, Free EG, scene1, scene2, seq = 0x796 bytes
  * plieuwski
  */
 #ifndef AN1X_SYSEX_H
@@ -41,7 +41,7 @@ an1x_sysex_info_t an1x_sysex_parse(const uint8_t *msg, size_t len, an1x_voice_t 
 /* Streaming receiver for MIDI input: feed every byte, get 1 when a message
  * was handled (check *info). buf must hold the largest message you accept
  * (AN1X_SYSEX_MAX for a full user voice). */
-#define AN1X_SYSEX_MAX (AN1X_VOICE_SIZE + 16)
+#define AN1X_SYSEX_MAX (AN1X_USER_VOICE_SYSEX_SIZE + 16)
 typedef struct {
     uint8_t *buf;
     size_t   cap, len;

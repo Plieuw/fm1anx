@@ -57,9 +57,13 @@ int main(int argc, char **argv)
     CHECK(an1x_sysex_parse(msg, n, &v).result == AN1X_ERR_SIZE);
 
     /* 4. user voice 11 05 00, with name, streamed byte by byte with a clock byte inside */
-    uint8_t uv[AN1X_COMMON_SIZE + AN1X_SEQ_SIZE + 2 * AN1X_SCENE_SIZE + AN1X_FREEEG_SIZE];
+    static uint8_t uv[AN1X_USER_VOICE_SYSEX_SIZE];
     fill(uv, sizeof uv, 9);
     memcpy(uv, "TestVoice ", 10);
+    for (int i = 0; i < AN1X_FREEEG_SIZE; i++) {          /* Free EG: step 0 = 0x80 (empty), rest 0x23 */
+        uv[AN1X_COMMON_SIZE + 2 * i] = i == 0 ? 0x01 : 0x00;
+        uv[AN1X_COMMON_SIZE + 2 * i + 1] = i == 0 ? 0x00 : 0x23;
+    }
     n = an1x_sysex_build_bulk(0, 0x11, 0x05, 0x00, uv, (uint16_t)sizeof uv, msg, sizeof msg);
     static uint8_t rxbuf[AN1X_SYSEX_MAX];
     an1x_sysex_rx_t rx; an1x_sysex_rx_init(&rx, rxbuf, sizeof rxbuf);
@@ -73,7 +77,10 @@ int main(int argc, char **argv)
     CHECK(v.have == (AN1X_HAVE_COMMON | AN1X_HAVE_SEQ | AN1X_HAVE_SCENE1 | AN1X_HAVE_SCENE2 | AN1X_HAVE_FREEEG));
     char name[11]; an1x_voice_name(&v, name);
     CHECK(strcmp(name, "TestVoice") == 0);
-    CHECK(v.scene[1][0] == uv[AN1X_COMMON_SIZE + AN1X_SEQ_SIZE + AN1X_SCENE_SIZE]);
+    CHECK(v.scene[0][0] == uv[AN1X_COMMON_SIZE + AN1X_FREEEG_SYSEX_SIZE]);
+    CHECK(v.scene[1][0] == uv[AN1X_COMMON_SIZE + AN1X_FREEEG_SYSEX_SIZE + AN1X_SCENE_SIZE]);
+    CHECK(v.seq[0] == uv[AN1X_COMMON_SIZE + AN1X_FREEEG_SYSEX_SIZE + 2 * AN1X_SCENE_SIZE]);
+    CHECK(v.free_eg[0] == 0x80 && v.free_eg[1] == 0x23);
 
     /* 5. parameter change: scene 2, VCF cutoff = 33 */
     uint8_t pc[] = { 0xF0, 0x43, 0x10, 0x5C, 0x10, 0x11, AN1X_S_VCF_CUTOFF, 33, 0xF7 };

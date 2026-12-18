@@ -4,6 +4,8 @@
 #include <string.h>
 #include "an1x_sysex.h"
 
+static void decode_free_eg(uint8_t *dst, const uint8_t *src, size_t steps);
+
 /* Map a current-voice address (10 mm ll) to a section buffer. */
 static uint8_t *section(an1x_voice_t *v, uint8_t am, size_t *size, uint8_t *bit)
 {
@@ -23,6 +25,12 @@ static an1x_result_t write_current(an1x_voice_t *v, uint8_t am, uint8_t al,
                                    const uint8_t *d, size_t count, uint8_t *updated)
 {
     size_t size; uint8_t bit;
+    if (am == 0x12) {                       /* Free EG, 2 bytes per step */
+        if (al != 0 || count != AN1X_FREEEG_SYSEX_SIZE) return AN1X_ERR_SIZE;
+        decode_free_eg(v->free_eg, d, AN1X_FREEEG_SIZE);
+        v->have |= AN1X_HAVE_FREEEG; *updated |= AN1X_HAVE_FREEEG;
+        return AN1X_OK;
+    }
     uint8_t *dst = section(v, am, &size, &bit);
     if (!dst) return AN1X_ERR_ADDRESS;
     if ((size_t)al + count > size) return AN1X_ERR_SIZE;
@@ -32,23 +40,27 @@ static an1x_result_t write_current(an1x_voice_t *v, uint8_t am, uint8_t al,
     return AN1X_OK;
 }
 
-/* User voice 11 nn 00: one message holding the voice in address order:
- * common, step seq, scene 1, scene 2, then (if present) Free EG.
- * NOTE: order inferred from the address map, still to be confirmed with a
- * real AN1x .syx (see docs/SYSEX.md). */
+/* Free EG over SysEx: 2 bytes per step (hi, lo; 7 bits each). 0x80 = empty = "01 00". */
+static void decode_free_eg(uint8_t *dst, const uint8_t *src, size_t steps)
+{
+    for (size_t i = 0; i < steps; i++) {
+        unsigned val = ((unsigned)src[2 * i] << 7) | src[2 * i + 1];
+        dst[i] = (uint8_t)(val > 0xFF ? 0xFF : val);
+    }
+}
+
+/* User voice 11 nn 00: one message, same order as the internal voice block:
+ * common, Free EG (2 bytes/step), scene 1, scene 2, step seq = 0x796 bytes.
+ * Confirmed with a real AN1x backup (128 voices). */
 static an1x_result_t write_user_voice(an1x_voice_t *v, const uint8_t *d, size_t count, uint8_t *updated)
 {
-    const size_t base = AN1X_COMMON_SIZE + AN1X_SEQ_SIZE + 2 * AN1X_SCENE_SIZE;
-    if (count < base || count > base + AN1X_FREEEG_SIZE) return AN1X_ERR_SIZE;
-    memcpy(v->common,   d, AN1X_COMMON_SIZE); d += AN1X_COMMON_SIZE;
-    memcpy(v->seq,      d, AN1X_SEQ_SIZE);    d += AN1X_SEQ_SIZE;
-    memcpy(v->scene[0], d, AN1X_SCENE_SIZE);  d += AN1X_SCENE_SIZE;
-    memcpy(v->scene[1], d, AN1X_SCENE_SIZE);  d += AN1X_SCENE_SIZE;
-    uint8_t got = AN1X_HAVE_COMMON | AN1X_HAVE_SEQ | AN1X_HAVE_SCENE1 | AN1X_HAVE_SCENE2;
-    if (count - base == AN1X_FREEEG_SIZE) {
-        memcpy(v->free_eg, d, AN1X_FREEEG_SIZE);
-        got |= AN1X_HAVE_FREEEG;
-    }
+    if (count != AN1X_USER_VOICE_SYSEX_SIZE) return AN1X_ERR_SIZE;
+    memcpy(v->common, d, AN1X_COMMON_SIZE);          d += AN1X_COMMON_SIZE;
+    decode_free_eg(v->free_eg, d, AN1X_FREEEG_SIZE); d += AN1X_FREEEG_SYSEX_SIZE;
+    memcpy(v->scene[0], d, AN1X_SCENE_SIZE);         d += AN1X_SCENE_SIZE;
+    memcpy(v->scene[1], d, AN1X_SCENE_SIZE);         d += AN1X_SCENE_SIZE;
+    memcpy(v->seq, d, AN1X_SEQ_SIZE);
+    uint8_t got = AN1X_HAVE_COMMON | AN1X_HAVE_FREEEG | AN1X_HAVE_SCENE1 | AN1X_HAVE_SCENE2 | AN1X_HAVE_SEQ;
     v->have |= got; *updated |= got;
     return AN1X_OK;
 }

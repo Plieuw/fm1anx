@@ -8,7 +8,7 @@ The AN1x v1.04 firmware serves only as a reference for structure and feel (see `
 - [x] Parameter list, waveform/filter/LFO/effect/arp menus
 - [x] Voice field layout from the 8 Init voices (`VOICE_FORMAT.md`), scene offsets still marked "?" to be checked in Ghidra
 - [x] SysEx receiver for AN1x bulk dumps + parameter changes (`SYSEX.md`, `make test`)
-- [ ] Confirm the user-voice order with a real AN1x .syx
+- [x] User-voice order confirmed with a real AN1x backup (128 voices load)
 - [ ] Scene morph: work out how the H8 interpolates between scene 1 and scene 2 (linear vs per-parameter curve)
 
 ## Phase 1: engine core

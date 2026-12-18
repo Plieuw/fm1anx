@@ -13,6 +13,8 @@
 #define AN1X_SCENE_SIZE   0x74   /* one scene       (SysEx 10 10 00 / 10 11 00) */
 #define AN1X_SEQ_SIZE     0x46   /* step seq        (SysEx 10 0E 00) */
 #define AN1X_FREEEG_SIZE  0x300  /* 4 tracks x 192  (SysEx 10 12 00) */
+#define AN1X_FREEEG_SYSEX_SIZE (2 * AN1X_FREEEG_SIZE)  /* 2 bytes per step over MIDI */
+#define AN1X_USER_VOICE_SYSEX_SIZE (AN1X_COMMON_SIZE + AN1X_FREEEG_SYSEX_SIZE + 2 * AN1X_SCENE_SIZE + AN1X_SEQ_SIZE) /* 0x796 */
 #define AN1X_VOICE_SIZE   (AN1X_COMMON_SIZE + AN1X_FREEEG_SIZE + 2 * AN1X_SCENE_SIZE + AN1X_SEQ_SIZE) /* 0x496 */
 
 /* Scene parameter offsets (sure/likely ones only) */

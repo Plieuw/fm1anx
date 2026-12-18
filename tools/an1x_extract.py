@@ -73,14 +73,15 @@ def main(a):
         hexdump(d, off, VOICE_SIZE)
     elif cmd == 'syx':
         # Local test file: factory voices as AN1x user-voice bulk messages (11 nn 00),
-        # sections in SysEx address order. Keep it local, never commit it.
+        # same format as a real AN1x backup (0x796 bytes). Keep it local, never commit it.
         out = bytearray()
         for i in range(128):
             b = FACTORY_NAME0 + i * VOICE_SIZE
             blk = d[b:b + VOICE_SIZE]
             common, free_eg = blk[0:0x68], blk[0x68:0x368]
             s1, s2, seq = blk[0x368:0x3DC], blk[0x3DC:0x450], blk[0x450:0x496]
-            data = bytes(common + seq + s1 + s2 + bytes(min(c, 0x7F) for c in free_eg))
+            eg = b''.join(bytes([c >> 7, c & 0x7F]) for c in free_eg)   # 2 bytes/step
+            data = bytes(common + eg + s1 + s2 + seq)                    # = real AN1x order
             out += bulk(0x11, i, 0x00, data)
         open(a[2], 'wb').write(out)
         print(f'wrote {a[2]} (128 voices, {len(out)} bytes)')

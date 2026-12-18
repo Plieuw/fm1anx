@@ -1,6 +1,6 @@
 # AN1x voice block (0x496 = 1174 bytes)
 
-Worked out by comparing the 8 Init voices (Normal, Bass, Brass, Strings, EP, Organ, Sync, PWM) byte by byte.
+Worked out by comparing the 8 Init voices and confirmed against a real AN1x backup (`SYSEX.md`). Method: comparing the 8 Init voices (Normal, Bass, Brass, Strings, EP, Organ, Sync, PWM) byte by byte.
 Only the 149 bytes that differ between them can be pinned to a meaning. Everything else is marked as a guess.
 Confidence: **sure** = clear across several Init types, **likely** = fits the LCD order and the values, **?** = open.
 
@@ -58,6 +58,7 @@ The Init voices leave scene 1 and scene 2 almost identical. Only a few fine/detu
 | 0x3F | VCA volume | sure |
 | 0x40 to 0x41 | AEG velocity sense, VCA mod depth | likely |
 | 0x42 | ? (1 / 64 / 127 per type) | ? |
+| 0x43 | ? (0 in ROM, set in backups) | ? |
 | **0x44 to 0x73** | **Control matrix: 16 slots × 3 bytes** (destination, source/curve, depth with 64 = 0) | likely |
 
 ## What this means for fm1anx

@@ -18,16 +18,18 @@ Addresses come from the SysEx table in the AN1x v1.04 firmware (0xE2C2A) and fro
 | `10 0E 00` | current voice: step seq | 0x46 |
 | `10 10 00` | current voice: scene 1 | 0x74 |
 | `10 11 00` | current voice: scene 2 | 0x74 |
-| `10 12 00` | current voice: Free EG | 0x300 |
-| `11 nn 00` | user voice nn (0 to 127), whole voice | 0x1C2 to 0x4C2 |
+| `10 12 00` | current voice: Free EG, **2 bytes per step** (hi, lo) | 0x600 |
+| `11 nn 00` | user voice nn (0 to 127): common, Free EG (2 B/step), scene 1, scene 2, seq | **0x796 (1942)** |
 
 The block sizes follow from the internal voice layout (`VOICE_FORMAT.md`), and those add up exactly.
 
-## Still to verify with a real AN1x .syx
+## Verified with a real AN1x backup
 
-- The **order inside a user-voice message** (`11 nn 00`). The receiver now assumes address order: common, seq, scene 1, scene 2, Free EG.
-  If a real file has a different byte count or order, only `write_user_voice()` needs changing.
-- Free EG over SysEx: internally 0x80 means "empty". That value cannot be sent over MIDI, so the AN1x must encode it differently.
+Checked against a real backup `.syx` with 128 user voices (`F0 43 00 5C 0F 16 11 nn 00 … F7`, 1953 bytes per message):
+
+- All 128 messages load (checksum OK, names correct).
+- A user voice uses the **same order as the internal voice block**. The Free EG goes as 2 bytes per step: 0x80 (empty) = `01 00`.
+- The factory voices in the backup (Floyd75 … VirtlScene) match the ROM voices except for 4 to 8 bytes: the checksum, scene byte 0x43 (0 in ROM, filled in a backup), seq byte 5, and common bytes the user edited. So the layout is right.
 - Device number `n`: everything is accepted for now.
 
 Testing: `./build/test_sysex file.syx` prints, for every message, the address, size, result and voice name.
