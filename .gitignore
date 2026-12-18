@@ -1,0 +1,6 @@
+# Never commit Yamaha firmware or data extracted from it
+*.BIN
+*.bin
+*.syx
+dumps/
+build/

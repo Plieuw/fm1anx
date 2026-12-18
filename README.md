@@ -1,0 +1,15 @@
+# fm1anx
+
+An AN1x-inspired virtual analog synth firmware for the **M-VAVE FM-1**.
+
+It aims for the character of Yamaha's AN1x (1997): two VCOs with sync/FM/ring, VCA feedback,
+a multimode filter, Free EG and above all **scene morphing**. The DSP engine is written new for the FM-1.
+
+- `docs/AN1X_REFERENCE.md`: structure of the AN1x, taken from the v1.04 firmware (parameters, menus, memory map)
+- `docs/PLAN.md`: roadmap
+- `tools/an1x_extract.py`: inspect your own AN1x firmware dump (un-swap, voices, strings)
+
+No Yamaha firmware, code or preset data is included or committed (see `.gitignore`).
+AN1x is a trademark of Yamaha Corporation. This project is not affiliated with Yamaha.
+
+by plieuwski

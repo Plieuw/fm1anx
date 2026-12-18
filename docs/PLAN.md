@@ -1,0 +1,30 @@
+# fm1anx: plan
+
+The goal is an AN1x-style virtual analog synth for the M-VAVE FM-1. The engine is written new.
+The AN1x v1.04 firmware serves only as a reference for structure and feel (see `AN1X_REFERENCE.md`).
+
+## Phase 0: reference (done in first pass)
+- [x] Un-swap the dump, identify the CPU and RTOS, find the voice tables and LCD strings
+- [x] Parameter list, waveform/filter/LFO/effect/arp menus
+- [ ] Voice field layout: diff the 8 Init voices, cross-check in Ghidra (H8/300H)
+- [ ] Scene morph: work out how the H8 interpolates between scene 1 and scene 2 (linear vs per-parameter curve)
+
+## Phase 1: engine core
+- 2 VCOs per voice: polyBLEP saw/pulse with PWM, saw2 (detuned pair), mix, hard sync, linear FM (VCO1→VCO2), ring mod, noise
+- VCA feedback into the mixer, with saturation
+- HPF (1-pole) → multimode ZDF/SVF VCF: LPF24/18/12, BPF, HPF12, BEF
+- AEG/FEG ADSR, PEG, LFO1 (10 waves + delay), LFO2
+- Voice modes poly/mono/legato, portamento
+
+## Phase 2: what makes it an AN1x
+- **Scene A/B morph**: every engine parameter lives twice and is blended per block by a morph value (mod wheel / knob / ribbon via MIDI)
+- Free EG: 4-lane knob recorder, synced to tempo
+- Arp (classic modes + a few pattern-based types) and a step SEQ with a CC lane
+- Variation FX (dist/overdrive/chorus/phaser), delay, reverb, as CPU allows
+
+## Phase 3: FM-1 integration
+- Base it on the proven FM-1 platform code (BLE MIDI as in hawk-chua) for keys, knobs and LEDs
+- Map the FM-1 knobs to: cutoff, resonance, FEG depth, morph, …
+- 8 Init-style starting patches (Normal, Bass, Brass, Strings, EP, Organ, Sync, PWM) with their own settings
+
+Maker signature: `plieuwski`

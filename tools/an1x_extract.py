@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""an1x_extract.py - inspect your own Yamaha AN1x v1.04 firmware dump.
+
+The dump is stored 16-bit byte-swapped (the CPU is a big-endian Hitachi
+H8/300H). This tool un-swaps it and lists what is inside. It never writes
+Yamaha data into this repo: point it at your own .BIN and keep the output local.
+
+usage:
+  an1x_extract.py FW.BIN swap  OUT.bin      # write un-swapped image (load in Ghidra: H8/300H, BE, base 0)
+  an1x_extract.py FW.BIN voices             # list the 128 factory + extra/init voice names
+  an1x_extract.py FW.BIN voice N            # hexdump voice block N (1-128, or i1..i8 for Init voices)
+  an1x_extract.py FW.BIN strings [LO HI]    # printable strings with offsets (default UI region)
+"""
+import re
+import sys
+
+VOICE_SIZE = 0x496          # 1174 bytes per voice block (name included)
+FACTORY_NAME0 = 0x6CDA0     # name of factory voice 001 "Relaxx"
+EXTRA_NAME0 = 0x93BA0       # 13 extra/demo voices, then 8 Init voices
+INIT_NAME0 = 0x9773E        # "InitNormal"
+UI_LO, UI_HI = 0xC2000, 0xC7000
+
+
+def load(path):
+    raw = open(path, 'rb').read()
+    out = bytearray(len(raw))
+    out[0::2] = raw[1::2]
+    out[1::2] = raw[0::2]
+    if b'Hitachi' not in out[:0x1000]:
+        sys.exit('does not look like an AN1x dump (no Hitachi banner after byteswap)')
+    return bytes(out)
+
+
+def name(d, off):
+    return d[off:off + 10].decode('ascii', 'replace').rstrip()
+
+
+def hexdump(d, start, length):
+    for o in range(start, start + length, 16):
+        chunk = d[o:min(o + 16, start + length)]
+        asc = ''.join(chr(c) if 32 <= c < 127 else '.' for c in chunk)
+        print(f'{o:06x}  {chunk.hex(" "):<47}  {asc}')
+
+
+def main(a):
+    if len(a) < 2:
+        sys.exit(__doc__)
+    d = load(a[0])
+    cmd = a[1]
+    if cmd == 'swap':
+        open(a[2], 'wb').write(d)
+        print('wrote', a[2])
+    elif cmd == 'voices':
+        for i in range(128):
+            print(f'{i + 1:03d}  {name(d, FACTORY_NAME0 + i * VOICE_SIZE)}')
+        for i in range(21):
+            tag = f'x{i + 1:02d}' if i < 13 else f'i{i - 12}'
+            print(f'{tag:>3}  {name(d, EXTRA_NAME0 + i * VOICE_SIZE)}')
+    elif cmd == 'voice':
+        n = a[2]
+        off = INIT_NAME0 + (int(n[1:]) - 1) * VOICE_SIZE if n.startswith('i') \
+            else FACTORY_NAME0 + (int(n) - 1) * VOICE_SIZE
+        print(f'# {name(d, off)}  @0x{off:x}  (name appears to open the block)')
+        hexdump(d, off, VOICE_SIZE)
+    elif cmd == 'strings':
+        lo = int(a[2], 16) if len(a) > 2 else UI_LO
+        hi = int(a[3], 16) if len(a) > 3 else UI_HI
+        for m in re.finditer(rb'[\x20-\x7e]{4,}', d[lo:hi]):
+            print(f'{lo + m.start():06x}  {m.group().decode()}')
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == '__main__':
+    main(sys.argv[1:])
