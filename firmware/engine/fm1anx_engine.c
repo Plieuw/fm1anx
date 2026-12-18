@@ -169,34 +169,55 @@ static inline float osc_wave(int wave, float p, float dt, float pw)
     }
 }
 
-/* --- multimode VCF: 2 x TPT SVF + one-pole --------------------------------- */
-static inline float vcf_tick(fm1anx_vcf_t *f, float x, float g, float k, int type)
+/* --- multimode VCF, built the way mid-90s DSP synths did it -------------------
+ * LPF24 / LPF18: digital Moog ladder after Stilson & Smith (CCRMA, ICMC 1996):
+ *   four one-pole sections  y = g(x + 0.3 x[n-1]) + (1 - 1.3 g) y   (pole + zero at -0.3),
+ *   global feedback taken from the PREVIOUS output sample (no zero-delay solve),
+ *   feedback hard-clipped like a saturating fixed-point accumulator,
+ *   no passband compensation: resonance thins out the bass, as on the old hardware.
+ * LPF12 / BPF / HPF12 / BEF: Chamberlin state-variable filter (1985), 2x oversampled,
+ *   band state clipped for the same saturating-DSP edge.
+ */
+typedef struct { float g, k, f, q; } vcf_coef_t;
+
+static inline float dsp_sat(float x) { return clampf(x, -1.f, 1.f); }   /* fixed-point style */
+
+static vcf_coef_t vcf_coefs(float fc, float res, float sr)
 {
-    /* stage 1 (fixed Q for 24/18 dB, resonant otherwise) */
-    float k1 = (type <= 1) ? 1.414f : k;
-    float a1 = 1.f / (1.f + g * (g + k1)), a2 = g * a1, a3 = g * a2;
-    float v3 = x - f->ic2;
-    float v1 = a1 * f->ic1 + a2 * v3;
-    float v2 = f->ic2 + a2 * f->ic1 + a3 * v3;
-    f->ic1 = 2.f * v1 - f->ic1; f->ic2 = 2.f * v2 - f->ic2;
-    float low = v2, band = v1, high = x - k1 * v1 - v2;
-    switch (type) {
-    case 2:  return low;                               /* LPF12 */
-    case 3:  return band * k1;                         /* BPF */
-    case 4:  return high;                              /* HPF12 */
-    case 5:  return low + high;                        /* BEF */
-    default: break;
+    vcf_coef_t c;
+    float f = clampf(fc * 1.16f / (sr * 0.5f), 0.f, 1.f);       /* Stilson/Smith tuning */
+    c.g = f / 1.3f;
+    c.k = 4.1f * powf(res, 1.3f) * (1.f - 0.15f * f * f);       /* ~4 = self-oscillation */
+    c.f = 2.f * sinf(PI_F * clampf(fc, 20.f, sr * 0.45f) / (2.f * sr));   /* SVF at 2x rate */
+    c.q = 2.f * (1.f - 0.995f * powf(res, 1.3f));
+    if (c.q < 0.01f) c.q = 0.01f;
+    return c;
+}
+
+static inline float vcf_tick(fm1anx_vcf_t *f, float x, const vcf_coef_t *c, int type)
+{
+    if (type <= 1) {                                       /* ladder */
+        float in = x - c->k * dsp_sat(f->y[3]);
+        float a = 1.f - 1.3f * c->g;
+        for (int i = 0; i < 4; i++) {
+            float y = c->g * (in + 0.3f * f->x[i]) + a * f->y[i];
+            f->x[i] = in; f->y[i] = y; in = y;
+        }
+        return type == 0 ? f->y[3] : f->y[2];              /* 24 dB : 18 dB tap */
     }
-    /* LPF24 / LPF18: resonant second stage */
-    a1 = 1.f / (1.f + g * (g + k)); a2 = g * a1; a3 = g * a2;
-    v3 = soft(low) - f->ic4;
-    v1 = a1 * f->ic3 + a2 * v3;
-    v2 = f->ic4 + a2 * f->ic3 + a3 * v3;
-    f->ic3 = 2.f * v1 - f->ic3; f->ic4 = 2.f * v2 - f->ic4;
-    if (type == 0) return v2;                          /* LPF24 */
-    float gg = g / (1.f + g);                          /* LPF18: 12 dB stage + 6 dB */
-    float v = (v2 - f->lp1) * gg; float y = v + f->lp1; f->lp1 = y + v;
-    return y;
+    float high = 0.f, notch = 0.f;                          /* Chamberlin, two passes */
+    for (int p = 0; p < 2; p++) {
+        f->low += c->f * f->band;
+        high = x - f->low - c->q * f->band;
+        f->band = dsp_sat(f->band + c->f * high);
+        notch = high + f->low;
+    }
+    switch (type) {
+    case 3:  return f->band;                               /* BPF */
+    case 4:  return high;                                  /* HPF12 */
+    case 5:  return notch;                                 /* BEF */
+    default: return f->low;                                /* LPF12 */
+    }
 }
 
 /* --- voice allocation ----------------------------------------------------- */
@@ -304,7 +325,6 @@ static void render_block(fm1anx_engine_t *e, float *out, int n)
     float l1 = 1.f - 4.f * fabsf(e->lfo1_phase - 0.5f);
     float l2 = sinf(2.f * PI_F * e->lfo2_phase);
 
-    float k = 2.f - 1.96f * b.res;                      /* SVF damping */
     float hpf_g = b.hpf_hz > 0.f ? 1.f - expf(-2.f * PI_F * b.hpf_hz * isr) : 0.f;
 
     for (int vi = 0; vi < e->nvoices; vi++) {
@@ -333,7 +353,7 @@ static void render_block(fm1anx_engine_t *e, float *out, int n)
         float oct = b.cutoff_oct + b.feg_oct * fegl * velf
                   + b.keytrk * ((float)v->note - 60.f) / 12.f + b.vcf_mod_oct * l2;
         float fc = clampf(exp2f(oct), 20.f, sr * 0.45f);
-        float g = tanf(PI_F * fc * isr);
+        vcf_coef_t vc = vcf_coefs(fc, b.res, sr);
 
         float amp_vel = 1.f - (b.aeg_vel > 0 ? b.aeg_vel * (1.f - vel) : 0.f);
         float amp = b.volume * amp_vel * (1.f - b.vca_mod * 0.5f * (1.f - l2));
@@ -362,7 +382,7 @@ static void render_block(fm1anx_engine_t *e, float *out, int n)
             /* HPF (one-pole) */
             if (hpf_g > 0.f) { v->hpf += (mix - v->hpf) * hpf_g; mix -= v->hpf; }
 
-            float y = vcf_tick(&v->vcf, mix * 0.7f, g, k, b.vcf_type);
+            float y = vcf_tick(&v->vcf, mix * 0.8f, &vc, b.vcf_type);
 
             float a = eg_tick(&v->aeg, &b.aeg);
             eg_tick(&v->feg, &b.feg);

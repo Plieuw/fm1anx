@@ -41,10 +41,24 @@ On the FM-1 the mod wheel or a knob drives the morph.
 | levels, ring, noise | squared curve | |
 | VCA feedback | output → mixer, with saturation | sure (parameter), amount estimated |
 | FEG / AEG | exp. ADSR, 0..127 → 1 ms to 10 s | curve estimated |
-| HPF, VCF cutoff | 20 Hz to 20 kHz exp. TPT SVF, 2nd stage saturated | |
-| resonance | 0 to near self-oscillation | |
+| HPF, VCF cutoff | 20 Hz to 20 kHz exp. | |
+| resonance | 0 to self-oscillation (curve ^1.3), see VCF below | |
 | FEG depth | unipolar, up to 7 octaves | **estimate** (backup values do not centre on 64) |
 | FEG/AEG velocity, key track, VCF/VCA mod | 64 = 0 | from backup |
+
+## VCF: 90s Yamaha DSP style
+
+The AN1x filter runs in Yamaha's DSP chip, not in the H8 firmware. The H8 only passes 7-bit values through.
+In the firmware I found control curves (for example a bipolar depth S-curve at 0xCAB3E, read by code at 0x4A6CA), but no filter code.
+The same AN generation of filters is in the **AN200** and **RS7000**. The AN200 even accepts AN1x dumps.
+So the filter is rebuilt with DSP techniques from that time:
+
+- **LPF24 / LPF18:** a digital Moog ladder after Stilson & Smith (CCRMA, ICMC 1996). Four one-pole sections `y = g(x + 0.3·x[n-1]) + (1 − 1.3g)·y`, feedback from the previous output sample (no zero-delay solve, as filters were built then), the feedback hard-clipped like a saturating fixed-point DSP, and no bass compensation (more resonance = thinner low end). LPF18 = the 3rd tap.
+- **LPF12 / BPF / HPF12 / BEF:** Chamberlin state-variable filter (1985), 2× oversampled, band state clipped.
+- Resonance 0..127 → ladder feedback 0..4.1 (self-oscillation from about 120).
+
+Listening test: `make build/reso_demo && ./build/reso_demo x reso.wav` (saw C2, cutoff sweep at resonance 0/40/80/110/127 LPF24, then LPF12 and BPF).
+**Next step for authenticity:** a recording of the same sweep on an AN200 or RS7000, so the curve and drive can be matched to it.
 
 ## Not yet built
 - Control matrix (16 slots per scene): meaning of the source/destination numbers still unknown

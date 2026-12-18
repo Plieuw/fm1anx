@@ -18,3 +18,7 @@ clean:
 	rm -rf build
 
 .PHONY: test clean render
+
+build/reso_demo: tests/reso_demo.c firmware/engine/fm1anx_engine.c firmware/engine/fm1anx_engine.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) -I firmware/an1x -I firmware/engine tests/reso_demo.c firmware/engine/fm1anx_engine.c -lm -o $@

@@ -21,7 +21,8 @@ typedef struct {
 } fm1anx_osc_t;
 
 typedef struct {
-    float ic1, ic2, ic3, ic4, lp1;   /* two SVF stages + one-pole */
+    float y[4], x[4];            /* ladder: 4 one-pole sections (Stilson/Smith pole-zero form) */
+    float low, band;             /* Chamberlin SVF state (12 dB modes) */
 } fm1anx_vcf_t;
 
 typedef struct {
