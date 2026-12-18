@@ -10,6 +10,7 @@ usage:
   an1x_extract.py FW.BIN voices             # list the 128 factory + extra/init voice names
   an1x_extract.py FW.BIN voice N            # hexdump voice block N (1-128, or i1..i8 for Init voices)
   an1x_extract.py FW.BIN strings [LO HI]    # printable strings with offsets (default UI region)
+  an1x_extract.py FW.BIN syx OUT.syx        # factory voices as AN1x user-voice SysEx (local test file)
 """
 import re
 import sys
@@ -33,6 +34,14 @@ def load(path):
 
 def name(d, off):
     return d[off:off + 10].decode('ascii', 'replace').rstrip()
+
+
+def bulk(ah, am, al, data, dev=0):
+    """Yamaha bulk: F0 43 0n 5C BH BL AH AM AL data CS F7"""
+    n = len(data)
+    body = bytes([n >> 7, n & 0x7F, ah, am, al]) + bytes(c & 0x7F for c in data)
+    cs = (-sum(body)) & 0x7F
+    return bytes([0xF0, 0x43, dev & 0x0F, 0x5C]) + body + bytes([cs, 0xF7])
 
 
 def hexdump(d, start, length):
@@ -62,6 +71,19 @@ def main(a):
             else FACTORY_NAME0 + (int(n) - 1) * VOICE_SIZE
         print(f'# {name(d, off)}  @0x{off:x}  (name appears to open the block)')
         hexdump(d, off, VOICE_SIZE)
+    elif cmd == 'syx':
+        # Local test file: factory voices as AN1x user-voice bulk messages (11 nn 00),
+        # sections in SysEx address order. Keep it local, never commit it.
+        out = bytearray()
+        for i in range(128):
+            b = FACTORY_NAME0 + i * VOICE_SIZE
+            blk = d[b:b + VOICE_SIZE]
+            common, free_eg = blk[0:0x68], blk[0x68:0x368]
+            s1, s2, seq = blk[0x368:0x3DC], blk[0x3DC:0x450], blk[0x450:0x496]
+            data = bytes(common + seq + s1 + s2 + bytes(min(c, 0x7F) for c in free_eg))
+            out += bulk(0x11, i, 0x00, data)
+        open(a[2], 'wb').write(out)
+        print(f'wrote {a[2]} (128 voices, {len(out)} bytes)')
     elif cmd == 'strings':
         lo = int(a[2], 16) if len(a) > 2 else UI_LO
         hi = int(a[3], 16) if len(a) > 3 else UI_HI

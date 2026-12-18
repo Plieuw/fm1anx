@@ -7,6 +7,9 @@ a multimode filter, Free EG and above all **scene morphing**. The DSP engine is 
 
 - `docs/AN1X_REFERENCE.md`: structure of the AN1x, taken from the v1.04 firmware (parameters, menus, memory map)
 - `docs/PLAN.md`: roadmap
+- `docs/VOICE_FORMAT.md`: the AN1x voice block, field by field
+- `docs/SYSEX.md`: loading AN1x patches (.syx) via SysEx
+- `firmware/an1x/`: AN1x voice struct + SysEx receiver (`make test`)
 - `tools/an1x_extract.py`: inspect your own AN1x firmware dump (un-swap, voices, strings)
 
 No Yamaha firmware, code or preset data is included or committed (see `.gitignore`).

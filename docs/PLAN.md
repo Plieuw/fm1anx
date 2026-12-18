@@ -6,10 +6,13 @@ The AN1x v1.04 firmware serves only as a reference for structure and feel (see `
 ## Phase 0: reference (done in first pass)
 - [x] Un-swap the dump, identify the CPU and RTOS, find the voice tables and LCD strings
 - [x] Parameter list, waveform/filter/LFO/effect/arp menus
-- [ ] Voice field layout: diff the 8 Init voices, cross-check in Ghidra (H8/300H)
+- [x] Voice field layout from the 8 Init voices (`VOICE_FORMAT.md`), scene offsets still marked "?" to be checked in Ghidra
+- [x] SysEx receiver for AN1x bulk dumps + parameter changes (`SYSEX.md`, `make test`)
+- [ ] Confirm the user-voice order with a real AN1x .syx
 - [ ] Scene morph: work out how the H8 interpolates between scene 1 and scene 2 (linear vs per-parameter curve)
 
 ## Phase 1: engine core
+- Engine reads `an1x_voice_t` directly, so a loaded AN1x patch sounds as close to the original as possible
 - 2 VCOs per voice: polyBLEP saw/pulse with PWM, saw2 (detuned pair), mix, hard sync, linear FM (VCO1→VCO2), ring mod, noise
 - VCA feedback into the mixer, with saturation
 - HPF (1-pole) → multimode ZDF/SVF VCF: LPF24/18/12, BPF, HPF12, BEF
