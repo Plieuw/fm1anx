@@ -15,9 +15,16 @@
 #endif
 #define FM1ANX_BLOCK 32          /* control-rate block (samples) */
 
+#define FM1ANX_BL_TAPS 16        /* BLIT-SWS impulse length (samples) */
+
 typedef struct {
-    float phase, phase_m;        /* VCO phase, sync-master phase */
+    uint32_t phase, phase_m;     /* 32-bit DSP-style phase accumulators (VCO, sync master) */
+    float acc;                   /* leaky integrator (BLIT -> waveform) */
+    float buf[FM1ANX_BL_TAPS];   /* future impulse samples */
+    uint8_t idx;
     float lp;                    /* edge filter state */
+    float last;                  /* last output (FM / ring source) */
+    uint8_t fresh;               /* set integrator start value on next sample */
 } fm1anx_osc_t;
 
 typedef struct {
@@ -39,6 +46,7 @@ typedef struct {
     fm1anx_osc_t o1, o2;
     fm1anx_vcf_t vcf;
     float    hpf, fb;            /* HPF state, VCA feedback sample */
+    float    dc_x, dc_y;         /* DC cut after the mixer (AC coupling) */
     fm1anx_env_t aeg, feg;
 } fm1anx_voice_t;
 

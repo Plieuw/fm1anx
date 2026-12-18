@@ -11,8 +11,13 @@ build/render: tests/render.c firmware/engine/fm1anx_engine.c firmware/engine/fm1
 
 render: build/render
 
-test: build/test_sysex
+build/test_osc: tests/test_osc.c firmware/engine/fm1anx_engine.c firmware/engine/fm1anx_engine.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) -D_DEFAULT_SOURCE -I firmware/an1x -I firmware/engine tests/test_osc.c -lm -o $@
+
+test: build/test_sysex build/test_osc
 	./build/test_sysex
+	./build/test_osc
 
 clean:
 	rm -rf build
