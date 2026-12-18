@@ -11,7 +11,7 @@ The AN1x v1.04 firmware serves only as a reference for structure and feel (see `
 - [x] User-voice order confirmed with a real AN1x backup (128 voices load)
 - [ ] Scene morph: work out how the H8 interpolates between scene 1 and scene 2 (linear vs per-parameter curve)
 
-## Phase 1: engine core
+## Phase 1: engine core (v0.1 on host: done, see ENGINE.md)
 - Engine reads `an1x_voice_t` directly, so a loaded AN1x patch sounds as close to the original as possible
 - 2 VCOs per voice: polyBLEP saw/pulse with PWM, saw2 (detuned pair), mix, hard sync, linear FM (VCO1→VCO2), ring mod, noise
 - VCA feedback into the mixer, with saturation
@@ -26,7 +26,7 @@ The AN1x v1.04 firmware serves only as a reference for structure and feel (see `
 - Variation FX (dist/overdrive/chorus/phaser), delay, reverb, as CPU allows
 
 ## Phase 3: FM-1 integration
-- Base it on the proven FM-1 platform code (BLE MIDI as in hawk-chua) for keys, knobs and LEDs
+- Own platform layer, written new (no HAWK CHUA code): audio out, keys, knobs, display, BLE MIDI
 - Map the FM-1 knobs to: cutoff, resonance, FEG depth, morph, …
 - 8 Init-style starting patches (Normal, Bass, Brass, Strings, EP, Organ, Sync, PWM) with their own settings
 
