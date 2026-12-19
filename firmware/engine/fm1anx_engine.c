@@ -57,8 +57,8 @@ static eg_coef_t eg_coefs(const float *s, int a, float sr)
 {
     eg_coef_t c;
     /* calibrated on AN1x recordings (Dec 2026): FEG decay 127 -> time constant 10.6 s, Init EP AEG decay 92
-     * -> ~0.8 s (both = eg_time), FEG attack 127 -> full level after ~3 s */
-    c.ca  = tc_coef(eg_time(s[a]) * 0.185f, sr);
+     * -> ~0.8 s (both = eg_time), FEG attack 127 (depth max, sustain 0) reaches the 18 kHz top after ~3 s */
+    c.ca  = tc_coef(eg_time(s[a]) * 0.37f, sr);
     c.cd  = tc_coef(eg_time(s[a + 1]) * 1.05f, sr);
     c.sus = uni(s[a + 2]);
     c.cr  = tc_coef(eg_time(s[a + 3]) * 1.05f, sr);

@@ -39,7 +39,7 @@ The scene layout and ranges come from the AN1x Data List (see VOICE_FORMAT.md). 
 | Resonance | 0x0D–0x7F = −12..+102 → ladder feedback via a table fitted to recordings (0: +0.5 dB bump, +50: +13 dB, +90: ~+30 dB, +102: self-oscillation, −12: negative feedback) | measured (CALIBRATION.md) |
 | FEG depth | 2 bytes −128..+127 → +127 = 15.9 octaves | measured, assumes depth was at max in the recording |
 | Cutoff | 0–127 → 7.6 Hz · 2^(v·10.5/127), top limited at ~18 kHz | measured (Init Bass + sweep) |
-| EG times | attack τ = 0.185 · t(v), decay/release τ = 1.05 · t(v), t(v) = 1 ms · 2^(v·13.3/127) | measured at decay 127, AEG decay 92, attack 127 |
+| EG times | attack τ = 0.37 · t(v), decay/release τ = 1.05 · t(v), t(v) = 1 ms · 2^(v·13.3/127) | measured at decay 127, AEG decay 92, attack 127 |
 | VCA feedback | VCA output back into the mixer (positive, loop gain < 1), mixer saturates at 4× a full VCO | measured (res 0), res +102 with feedback still differs |
 | Key track, velocity sense, mod depths | 64 = 0 | sure |
 | Portamento | common switch, time/mode per scene, fingered = only when legato | sure, curve estimated |

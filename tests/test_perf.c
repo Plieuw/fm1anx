@@ -109,7 +109,7 @@ int main(void)
     P.seq[22 + 3] = 0;
     setup(); nlog = 0;
     P.common[0x53] = 1; fm1anx_perf_set_patch(&PF, &P);   /* note-shift: keys left of the split transpose */
-    fm1anx_perf_note_on(&PF, 53, 100);                 /* F2 = -7 relative to the base C3 (60) */
+    fm1anx_perf_note_on(&PF, 41, 100);                 /* F1 = -7 relative to the base C2 (48) */
     run(1.05);
     printf("seq:"); for (int i = 0; i < nlog; i++) printf(" %d", log_notes[i]); printf("\n");
     CHECK(nlog == 7 + 1, "seq notes %d (8 steps, 1 rest, then step 0 again)", nlog);
@@ -138,7 +138,7 @@ int main(void)
     nlog = 0; fm1anx_perf_note_on(&PF, 37, 100); fm1anx_perf_note_on(&PF, 74, 100); run(0.3);   /* C#1 + D4 */
     int shift_note = nlog ? log_notes[nlog - 1] : -1;
     printf("pattern select: D1 -> %d, C1 -> %d, E3 -> %d, sel&shift C#1+D4 -> %d\n", sel_note, voice_note, normal_note, shift_note);
-    CHECK(sel_note == 50 && voice_note == 70 && normal_note == 64 && shift_note == 51, "pattern select / shift");
+    CHECK(sel_note == 50 && voice_note == 70 && normal_note == 64 && shift_note == 63, "pattern select / shift");
 
     /* 5. unison: 2 voices per note, detuned and spread */
     base_patch(); P.common[0x0C] = 1; setup();

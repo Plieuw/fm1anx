@@ -81,9 +81,9 @@ Per the owner's manual and Data List (common 0x53 in step-SEQ mode):
 | Mode | Keys left of the split | Keys right of the split |
 |---|---|---|
 | 0 norm | (whole keyboard) triggers the voice pattern at its own pitch | |
-| 1 shift&norm | shift the voice pattern, base C3 (MIDI 60) | play normally |
+| 1 shift&norm | shift the voice pattern, base C2 (MIDI 48) | play normally |
 | 2 sel&norm | C1 = voice pattern, C#1, D1 … = user patterns starting at "C#1 assign" | play normally |
-| 3 sel&shift | select as in mode 2 | shift the selected pattern, base C4 (MIDI 72) |
+| 3 sel&shift | select as in mode 2 | shift the selected pattern, base C3 (MIDI 60, middle C) |
 
 - "C#1 assign" is common 0x52 when Step SEQ is selected (Usr001–128), the arp type otherwise.
 - Hold in the select modes: mode1 = a new pattern starts on every key, mode2 = it starts when the running loop ends.
@@ -92,5 +92,6 @@ Per the owner's manual and Data List (common 0x53 in step-SEQ mode):
   `fm1anx_perf_set_user_patterns()` hands the bank to the performance layer; `an1x_sysex_parse()` reports them
   (`user_pattern`, `data`). The factory set can be exported from your own dump with `tools/an1x_extract.py FW.BIN patsyx`
   (local only).
-- Check against the recordings (key C4 = MIDI 72 pressed): Terraform (mode 3) plays its voice pattern unshifted
-  (base C4 = 72, as the manual says); Uni-Bass (mode 1) plays it an octave up, so the mode-1 base is C3 = 60.
+- Checked on recordings made from middle C (MIDI 60): Uni-Bass (mode 1) sounds an octave above its stored pattern
+  (its loudest VCO is the -12 one), so the base is C2 = 48 as in the manual; Terraform (mode 3) sounds as stored, so
+  the base is middle C. The sync master runs at VCO1's own pitch (Init Sync, Init EP, Terraform all confirm it).
