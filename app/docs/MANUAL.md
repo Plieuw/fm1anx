@@ -59,6 +59,12 @@ matrix, and its name shows beside it.
 
 ## Presets
 
+Bank A holds 128 built-in voices: A001–A016 basses, A017–A032 leads, A033–A048 pads, A049–A064 keys and polys,
+A065–A080 brass and strings, A081–A096 plucks and arps, A097–A112 sync, FM and ring, A113–A128 FX, noise and
+drums. Each has a scene 2 for the SCENE knob, the 8 assign knobs (QUICK) on cutoff, resonance, FEG depth, release,
+FEG decay, VCO1 edge, LFO1 speed and the variation effect, and vibrato on the mod wheel. A voice you store or load
+over SysEx takes the slot's place; bank B starts empty.
+
 Turn PRESET: the list opens on the voice you play and shows the bank's names. The voice loads where you stop
 turning; a fast turn jumps several at a time and stops at the bank's first and last voice. The list closes by itself
 two seconds later, or with HOME or a menu button.

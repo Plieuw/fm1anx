@@ -1,5 +1,10 @@
 # the PRESET list (as InfeKt-FM1): browse within the bank, OCT-/OCT+ = bank, INIT and RANDOMIZE below the first voice
 wait 800
+# start from INIT (one turn below A001), not the built-in A001
+spin PRESET -1
+wait 400
+tap HOME
+wait 50
 # store an edited voice in A001 and A002 (different cutoffs), so the list has something to go to
 tap ENV
 wait 30

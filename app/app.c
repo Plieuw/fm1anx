@@ -12,6 +12,7 @@
 #include "fm1anx_ui.h"
 #include "an1x_sysex.h"
 #include "an1x_init.h"
+#include "an1x_presets.h"
 #include "fm1anx_fmt.h"
 #include "fastmath.h"
 
@@ -182,7 +183,16 @@ static void slot_read(uint32_t idx, an1x_voice_t *dst)
 {
     const uint8_t *p = plat_data(slot_off(idx));
     if (p && slot_used(idx)) memcpy(dst, p, sizeof *dst);
-    else an1x_voice_init(dst);
+    else if (!(idx < AN1X_PRESETS && an1x_preset((int)idx, dst))) an1x_voice_init(dst);   /* bank A: the built-in voices */
+}
+
+/* a slot's name: what is stored there, else the built-in voice, else empty */
+static void slot_name(uint32_t idx, char nm[AN1X_NAME_LEN + 1])
+{
+    static an1x_voice_t v;
+    if (slot_used(idx)) an1x_voice_name((const an1x_voice_t *)plat_data(slot_off(idx)), nm);
+    else if (idx < AN1X_PRESETS && an1x_preset((int)idx, &v)) an1x_voice_name(&v, nm);
+    else memcpy(nm, "(empty)", 8);
 }
 
 /* --------------------------------------------------------------------- UI --- */
@@ -197,6 +207,7 @@ static struct {
     int ask_init;                        /* INIT: 0 not yet, 1 RESET PATCH? asked (REC loads, HOME cancels), 2 done */
     an1x_voice_t undo; int has_undo;     /* the voice before INIT / the first RANDOMIZE: HOME on RANDOMIZE takes it back */
     uint32_t rseed;
+    uint8_t qfollow;                     /* a voice was handed to the render: the QUICK knobs follow it once it took it */
     int store_to;
     uint8_t vdirty;                      /* edit buffer differs from its slot */
     float morph; int morph_i;            /* ALGO = SCENE: 0..64 */
@@ -242,6 +253,24 @@ static void voice_label(uint32_t idx, char *t)     /* "A001" / "B064" */
 
 static void settings_touch(void) { set_changed_at = plat_ms() | 1u; }
 
+/* the QUICK knobs start where the voice is: a knob that controls a setting directly (matrix depth 0) shows that
+ * setting's value in the edited scene, any other one the centre. Nothing is sent: a knob acts when it is turned */
+static const int8_t MX_OFF[46] = { -1, -1, -1, -1, 0x03, 0x04, 0x07, -1, 0x0C, -1, 0x10, 0x11, 0x14, 0x18, 0x19,
+    0x1A, 0x1B, 0x1C, -1, 0x21, 0x22, 0x23, 0x24, 0x25, -1, 0x29, 0x2A, 0x2B, 0x2C, 0x2D, 0x2E, 0x2F, 0x30, 0x31,
+    0x33, 0x34, -1, 0x39, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x41, 0x42 };
+static void quick_follow(void)
+{
+    const an1x_voice_t *v = &vbuf[vcur];
+    int sc = ui.m.target == FM1ANX_EDIT_S2 ? 1 : 0;
+    for (int q = 0; q < 8; q++) {
+        int prm = 0, depth = 1;
+        const char *n = 0;
+        set.quick[q] = 64;
+        if (fm1anx_perf_knob_info(&pf, q + 1, &prm, &depth, &n) && depth == 0 && prm > 0 && prm < 46 && MX_OFF[prm] >= 0)
+            set.quick[q] = v->scene[sc][MX_OFF[prm]];
+    }
+}
+
 /* the voice at idx becomes the edit buffer: loaded into the free buffer, handed to the render */
 static void voice_load(uint32_t idx)
 {
@@ -253,6 +282,7 @@ static void voice_load(uint32_t idx)
     set.voice = (uint16_t)idx;
     ui.vdirty = 0;
     ui.has_undo = 0;
+    ui.qfollow = 1;
     settings_touch();
     {                                    /* the voice decides scene 1 / 2 / control: the knob follows */
         uint8_t ss = vbuf[nb].common[0x0B];
@@ -280,6 +310,7 @@ static void voice_take(const an1x_voice_t *v)
     vcur = (uint8_t)nb;
     fm1anx_ui_set_voice(&ui.m, &vbuf[nb]);
     ui.vdirty = 1;
+    ui.qfollow = 1;
     ui.redraw = 1;
 }
 
@@ -414,7 +445,7 @@ static void settings_defaults(void)
 {
     memset(&set, 0, sizeof set);
     set.magic = SET_MAGIC;
-    for (int k = 0; k < 8; k++) set.quick[k] = 0;
+    for (int k = 0; k < 8; k++) set.quick[k] = 64;
 }
 
 static void settings_load(void)
@@ -422,7 +453,7 @@ static void settings_load(void)
     if (plat_store_load(OBJ_SETTINGS, &set, sizeof set) != (int)sizeof set || set.magic != SET_MAGIC ||
         set.octave < -2 || set.octave > 2 || set.ble_off > 1u || set.voice >= BANK_A_N + BANK_B_N)
         settings_defaults();
-    for (int k = 0; k < 8; k++) if (set.quick[k] > 127u) set.quick[k] = 0;
+    for (int k = 0; k < 8; k++) if (set.quick[k] > 127u) set.quick[k] = 64;
 }
 
 void app_init(void)
@@ -442,7 +473,7 @@ void app_init(void)
         ui.morph_i = ss == 2 ? 64 : 0;
         ui.morph = (float)ui.morph_i / 64.f;
     }
-    for (int k = 0; k < 8; k++) fm1anx_perf_set_source(&pf, FM1ANX_SRC_KNOB1 + k, set.quick[k] / 127.f);
+    quick_follow();
 }
 
 /* --------------------------------------------------------------- controls --- */
@@ -513,6 +544,7 @@ static void button(uint32_t k)
         else {                           /* on HOME: edit scene 1 <-> 2 */
             int t = ui.m.target == FM1ANX_EDIT_S1 ? FM1ANX_EDIT_S2 : FM1ANX_EDIT_S1;
             fm1anx_ui_set_target(&ui.m, t);
+            ui.qfollow = 1;
             app_say("EDIT", t == FM1ANX_EDIT_S1 ? "SCENE 1" : "SCENE 2");
         }
         break;
@@ -820,8 +852,7 @@ static void draw_lcd(void)
         voice_label(idx, t);
         int32_t x = cv_text(10, 6, &FONT_B, t, LCD_INK);
         if (ui.view == V_STORE && idx != set.voice) {
-            if (slot_used(idx)) an1x_voice_name((const an1x_voice_t *)plat_data(slot_off(idx)), nm);
-            else memcpy(nm, "(empty)", 8);
+            slot_name(idx, nm);
         } else {
             an1x_voice_name(&vbuf[vcur], nm);
         }
@@ -860,7 +891,7 @@ static void knob_label(int slot, char *name, char *val, int *has, fm1anx_slot_in
     } else {                                           /* QUICK: the assign knobs, named after what they move */
         int prm, depth; const char *n = 0;
         int q = slot;
-        fm1anx_perf_knob_info(&pf, q, &prm, &depth, &n);
+        fm1anx_perf_knob_info(&pf, q + 1, &prm, &depth, &n);   /* (knobs 1..8) */
         fm1anx_snprintf(name, 24, "%s", n ? n : "Knob");
         int_text(set.quick[q], val);
         *qv = set.quick[q];
@@ -923,8 +954,7 @@ static void draw_list(void)
                 uint32_t idx = idx_of(ui.lbank, lp);
                 voice_label(idx, name);
                 name[4] = ' ';
-                if (slot_used(idx)) an1x_voice_name((const an1x_voice_t *)plat_data(slot_off(idx)), name + 5);
-                else memcpy(name + 5, "(empty)", 8);
+                slot_name(idx, name + 5);
             }
             if (cur) { cv_rect(6, y + 1, 228, 18, AN_BLUE); cv_rect(6, y + 1, 3, 18, MOD_GRN); }
             cv_text(16, y + 2, &FONT_S, name, cur ? RGB(255, 255, 255)
@@ -992,6 +1022,7 @@ void app_frame(void)
     input();
     sysex_poll();
     speak();
+    if (ui.qfollow && render_has_taken()) { ui.qfollow = 0; quick_follow(); ui.redraw = 1; }
     if (set_changed_at && now - set_changed_at > 3000u) {   /* settings kept a while after the last change */
         set_changed_at = 0;
         plat_store_save(OBJ_SETTINGS, &set, sizeof set);

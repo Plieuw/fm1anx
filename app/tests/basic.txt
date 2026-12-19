@@ -1,6 +1,11 @@
 # fm1anx in the host simulator: python3 base/tools/build.py app --host, then
 #   app/build/host/fm1anx_host app/tests/basic.txt app/build/host
 wait 800
+# start from INIT (one turn below A001), not the built-in A001
+spin PRESET -1
+wait 400
+tap HOME
+wait 50
 shot boot.png
 expect voice 0
 expect view 0
@@ -83,7 +88,8 @@ expect used0 1
 spin PRESET 1
 wait 400
 expect voice 1
-expect cutoff 110
+# A002: the built-in Acid Line
+expect cutoff 52
 spin PRESET -1
 wait 400
 expect voice 0
