@@ -1,0 +1,22 @@
+# FM1ANX
+
+FM1ANX turns the M-VAVE FM-1 into a two-scene virtual analog synth after the Yamaha AN1x (1997). It has two VCOs
+with sync, FM and ring modulation, VCA feedback, the AN1x filter types, a Free EG, a control matrix, an arpeggiator
+and step sequencer, and XG-era effects. The SCENE knob morphs every parameter between scene 1 and scene 2. It loads
+AN1x voices and step-SEQ patterns over SysEx.
+
+![FM1ANX on the FM-1's screen: voice A001 Basic Saw, the QUICK knobs and the scene morph bar](manual/img/screen-home.png "FM1ANX on the FM-1's screen")
+
+This is version {{VERSION}}. You install it at your own risk, and the installer can put M-VAVE's own firmware back.
+
+- [Try it in the browser](emu/). Play it right here, with sound. It runs the same code as the FM-1.
+- [Install](install/) it from Chrome or Edge, with the FM-1 connected by USB.
+- The [Manual](manual/) explains the screen, the controls, storing voices and SysEx.
+- [Download {{PKG}}](firmware/{{PKG}}) for the command-line installer of fm1-base: `python3 tools/fm1_install.py {{PKG}}`.
+- The [Source](https://github.com/Plieuw/fm1anx) is GPL-3.0. It's built on fm1-base and felucca-bsp (MPL-2.0),
+  which come from Felucca by Leo Kuroshita, Hügelton Instruments.
+
+No Yamaha firmware, code or voice data is included. AN1x is a trademark of Yamaha Corporation, M-VAVE and FM-1 are
+trademarks of their owners. FM1ANX is not affiliated with either.
+
+by plieuwski

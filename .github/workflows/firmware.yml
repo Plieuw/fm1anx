@@ -1,0 +1,95 @@
+# fm1anx: builds the firmware on every push to main and publishes the install site on GitHub Pages:
+#   https://plieuw.github.io/fm1anx/            front page, install/, manual/, emu/ (play it in the browser)
+# Once: Settings > Pages > Build and deployment > Source: "GitHub Actions".
+# The package is also a download of every run (Actions > the run > Artifacts: fm1anx-firmware).
+name: firmware
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: true
+env:
+  VERSION_BASE: "0.1"
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: astral-sh/setup-uv@v6
+      - name: Python (fm1-base's pinned packages)
+        working-directory: base
+        run: uv sync --frozen
+      - name: Toolchain downloads (kept between runs, re-checked against the lock)
+        uses: actions/cache@v4
+        with:
+          path: base/.toolchain/downloads
+          key: jieli-${{ hashFiles('base/tools/toolchain.lock') }}
+      - name: JieLi toolchain (pinned)
+        run: base/tools/setup_toolchain.sh --only jieli,ac79-sdk
+      - name: AC79 SDK, whole (Bluetooth MIDI needs its libraries; kept between runs)
+        id: sdk
+        uses: actions/cache@v4
+        with:
+          path: ~/fw-AC79_AIoT_SDK
+          key: ac79-sdk-d179b4484759423312073f5fbb232501aa491047
+      - name: AC79 SDK fetch
+        if: steps.sdk.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch AC79NN_SDK_V1.2.1_2023-12-13 \
+            https://gitee.com/Jieli-Tech/fw-AC79_AIoT_SDK.git ~/fw-AC79_AIoT_SDK
+          test "$(git -C ~/fw-AC79_AIoT_SDK rev-parse HEAD)" = d179b4484759423312073f5fbb232501aa491047
+      - name: Emscripten (the browser emulator)
+        run: |
+          git clone -q https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          git -C "$RUNNER_TEMP/emsdk" checkout -q a2b92777574c2feda07994cd4f1079a3dfc151f8   # emsdk 6.0.10
+          "$RUNNER_TEMP/emsdk/emsdk" install 6.0.10
+          "$RUNNER_TEMP/emsdk/emsdk" activate 6.0.10
+      - name: Tests (engine, SysEx, menus, host simulator)
+        env:
+          PYTHON: base/.venv/bin/python
+        run: sh tests/run_fm1_tests.sh
+      - name: Firmware (release build)
+        env:
+          AC79_SDK: /home/runner/fw-AC79_AIoT_SDK
+        run: |
+          set -o pipefail
+          v="$VERSION_BASE-b$GITHUB_RUN_NUMBER"
+          echo "V=$v" >> "$GITHUB_ENV"
+          base/.venv/bin/python base/tools/build.py app --release "$v" 2>&1 | tee build.log || {
+            tail -n 80 build.log | sed 's/%/%25/g' | awk 'BEGIN{ORS="%0A"} {print}' > tail.txt
+            echo "::error title=build failed::$(cat tail.txt)"
+            exit 1
+          }
+      - name: Browser emulator
+        run: |
+          . "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          base/.venv/bin/python base/tools/build.py app --web
+      - name: Install site
+        run: base/.venv/bin/python base/tools/make_site.py app "app/build/fm1anx-$V.fwsc" "$V" site
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fm1anx-firmware
+          path: |
+            app/build/fm1anx-*.fwsc
+            app/build/firmware.json
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.d.outputs.page_url }}
+    steps:
+      - id: d
+        uses: actions/deploy-pages@v4

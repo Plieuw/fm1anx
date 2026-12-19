@@ -22,3 +22,7 @@ credits = "Built on fm1-base (Charles Vestal) and felucca-bsp (Hugelton Instrume
 author = "plieuwski"
 description = "Two-scene virtual analog after the Yamaha AN1x: 2 VCOs with sync, FM and ring, the AN1x filter types, free EG, control matrix, arpeggio and step SEQ, XG-era effects, and AN1x SysEx voice loading."
 tags = ["synth"]
+licence = "GPL-3.0-only"
+install = "https://plieuw.github.io/fm1anx/install/"
+site = "https://plieuw.github.io/fm1anx/"
+screenshot = "docs/img/screen-home.png"

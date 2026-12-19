@@ -27,6 +27,13 @@ The device build needs the JieLi toolchain (`jl-update.oss-cn-shenzhen.aliyuncs.
 `base/tools/toolchain.lock`) and the AC79 SDK (`gitee.com/Jieli-Tech`; a Bluetooth build needs a whole checkout,
 `AC79_SDK=...`). Install the `.fwsc` like any fm1-base firmware.
 
+## Install site (GitHub Actions)
+
+`.github/workflows/firmware.yml` builds on every push to `main`: tests (`tests/run_fm1_tests.sh`), the release package
+`fm1anx-0.1-bN.fwsc` (N = run number), the browser emulator, and the site from fm1-base's `make_site.py`
+(front page `app/site/landing.md`, manual `app/docs/MANUAL.md`, web installer, emulator), deployed to
+https://plieuw.github.io/fm1anx/ (install: `/install/`, Chrome or Edge, FM-1 over USB).
+
 ## Threads
 
 - **Audio interrupt** (`app_render`, 128 frames): reads MIDI in (omni: notes, CC, pitch bend, channel pressure,
