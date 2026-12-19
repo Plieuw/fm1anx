@@ -147,6 +147,16 @@ int main(void)
     printf("matrix MW->cutoff: %.1f\n", E.mod[AN1X_S_VCF_CUTOFF]);
     CHECK(fabsf(E.mod[AN1X_S_VCF_CUTOFF] - 40.f) < 0.5f, "matrix amount");
 
+    /* 8b. direct control: knob 5 -> VCF cutoff at depth 0 ("Dirct"): inactive until moved, then absolute */
+    base_patch(); P.scene[0][AN1X_S_MATRIX + 0] = 111; P.scene[0][AN1X_S_MATRIX + 1] = 34; P.scene[0][AN1X_S_MATRIX + 2] = 64;
+    setup(); run(0.01);
+    int before = E.over[AN1X_S_VCF_CUTOFF];
+    fm1anx_perf_set_source(&PF, FM1ANX_SRC_KNOB1 + 4, 0.25f); run(0.01);
+    int p_; int d_; const char *nm;
+    fm1anx_perf_knob_info(&PF, 5, &p_, &d_, &nm);
+    printf("direct: knob 5 = %s (depth %d), cutoff override %d -> %d\n", nm, d_, before, E.over[AN1X_S_VCF_CUTOFF]);
+    CHECK(before == -1 && E.over[AN1X_S_VCF_CUTOFF] == 32 && d_ == 0, "direct control");
+
     /* 9. portamento: pitch glides from the last note (common switch, scene time, full-time mode) */
     base_patch(); P.common[0x13] = 1;
     for (int sc = 0; sc < 2; sc++) { P.scene[sc][AN1X_S_VOICE_MODE] = 1; P.scene[sc][AN1X_S_PORT_TIME] = 90; P.scene[sc][AN1X_S_PORT_MODE] = 0; }

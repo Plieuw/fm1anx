@@ -35,6 +35,8 @@ typedef struct {
     float fe_len_bars;
     struct { uint8_t src, dest; float depth; } mx[2][16], cmx[2];
     uint8_t cc_val[128];
+    uint8_t moved[128];                                  /* source touched since patch load (direct control pickup) */
+    uint8_t direct_over[AN1X_SCENE_SIZE];                /* scene bytes currently set by direct control */
     int   scene_cc;                                      /* CC that drives the scene morph (default 1) */
     int   seq_pos, seq_dir;
     /* sources (index = code - 96) */
@@ -78,6 +80,10 @@ void fm1anx_perf_stop(fm1anx_perf_t *pf);
 void fm1anx_perf_set_morph(fm1anx_perf_t *pf, float morph);      /* scene control 0..1 */
 void fm1anx_perf_set_source(fm1anx_perf_t *pf, int src, float v); /* e.g. FM1ANX_SRC_KNOB1, 0..1 */
 void fm1anx_perf_set_tempo(fm1anx_perf_t *pf, float bpm);
+
+/* What an assign knob (1..8) does in the current scene: matrix param number (0 = none),
+ * depth (-64..+63, 0 = direct control) and a display name. For the QUICK page. */
+int fm1anx_perf_knob_info(const fm1anx_perf_t *pf, int knob, int *param, int *depth, const char **name);
 
 /* render: arp/seq timing, Free EG, matrix, engine, effects */
 void fm1anx_perf_process(fm1anx_perf_t *pf, float *outl, float *outr, int n);

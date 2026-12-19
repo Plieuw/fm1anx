@@ -63,3 +63,11 @@ plus the AN1x scene CCs (9 poly mode, 14–37 LFO/VCO/sync/PEG/FM, 39 noise, 50�
 - **Portamento** in the log domain, from the last note played (poly and mono).
 - **Free EG:** 4 tracks × 192 steps (128 = centre), length in bars or seconds, loop off/fwd/fwd-half/alt/alt-half, keyboard track, scene switch per track.
 - **MIDI:** CC1 MW, CC4 FC, CC5 portamento time, CC7/11 volume, CC10 pan, CC16–19 + 80–83 knobs 1–8, CC64 sustain, CC65 portamento, CC120/123 all off. Other CCs as parameter edits via the parameter list. Pitch bend ±2 semitones, aftertouch as a source. Tempo from MIDI clock when it is running.
+
+## Direct control (matrix depth 0)
+
+A matrix slot with depth 0 ("Dirct" in the owner's manual) is direct control: once its source has been moved since
+the voice was loaded, the source value sets the target parameter absolutely (0…127, 2-byte targets over their full
+range). Scene slots apply for the scene the morph is closest to. The factory/backup voices use this for the eight
+assign knobs (e.g. Knob 5 → VCF Cutoff, Knob 6 → Resonance, Knob 8 → VarEF Dry:Wet).
+The common slots use their own parameter list: off, Common Volume, Common Pan, Vari Param, Dly Return, Rev Return.

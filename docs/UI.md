@@ -63,13 +63,20 @@ SHIFT+A#4+F#5 = both. This replaces the "part A/B" of other firmware: on the AN1
 
 | HOME page (SELECT) | K1 | K2 | K3 | K4 |
 |---|---|---|---|---|
-| QUICK (default) | Cutoff | Resonance | FEG depth | AEG release |
-| KNOB 1–4 | Knob 1 | Knob 2 | Knob 3 | Knob 4 |
-| KNOB 5–8 | Knob 5 (factory: cutoff) | Knob 6 (resonance) | Knob 7 | Knob 8 (var D:W) |
+| QUICK 1–4 (default) | Knob 1 | Knob 2 | Knob 3 | Knob 4 |
+| QUICK 5–8 | Knob 5 | Knob 6 | Knob 7 | Knob 8 |
 | PLAY EF | Swing | Gate | Velocity | Tempo |
 
-- QUICK changes the parameters of the edit target directly (like the AN1x's dedicated knobs).
-- KNOB 1–8 are **matrix sources** (sources 107–114): what they do comes from the voice's matrix, as on the AN1x.
+- **QUICK = the AN1x's eight knobs in Assign mode.** K1–K4 are Knob 1–4, K1–K4 on the second page are Knob 5–8
+  (matrix sources 107–114). What each knob does comes from the voice's matrix, exactly as on the AN1x.
+- The display shows per knob the matrix target of the current scene (e.g. `K5 VCF Cutoff`, `K8 VarEF D:W`),
+  read with `fm1anx_perf_knob_info()`. No matrix slot for a knob: `--`.
+- **Depth 0 = "Dirct" (direct control)**, as in the AN1x manual: the knob sets the parameter absolutely
+  (value 0…127 over the knob travel). Other depths modulate around the stored value (−64…+63).
+  Direct control only takes over once the knob is moved after loading a voice, so the stored sound is heard first.
+- Direct control follows the scene that the SCENE morph is closest to (scene 1 below the middle, scene 2 above).
+- Common matrix slots (Common Volume, Pan, Vari Param, Dly/Rev Return) also work from the knobs.
+
 - Pitch bend / ribbon: the FM-1 has no ribbon. Ribbon X/Z via MIDI CC13/12; pitch bend via MIDI.
 
 **SHIFT combinations**

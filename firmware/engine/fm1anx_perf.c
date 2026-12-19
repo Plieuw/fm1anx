@@ -28,6 +28,18 @@ static const int16_t k_mx_dest[52] = {
     0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x41, 0x42,
     T_OFF, T_CVOL, T_CPAN, T_VARP, T_DLY, T_REV };
 
+/* Common matrix params: off, Common Volume, Common Pan, Vari Param, Dly Return, Rev Return */
+static const int16_t k_cmx_dest[6] = { T_OFF, T_CVOL, T_CPAN, T_VARP, T_DLY, T_REV };
+
+static const char *const k_mx_name[52] = {
+    "Off", "Scene Tune", "Pitch Up", "Pitch Down", "PEG Decay", "PEG Depth", "Port Time", "LFO1 Speed",
+    "LFO1 Delay", "LFO2 Speed", "Sync Pitch", "SyncPit Dp", "FM Depth", "VCO1 Pitch", "VCO1 Fine", "VCO1 Edge",
+    "VCO1 PW", "VCO1PWM Dp", "VCO1PmodDp", "VCO2 Pitch", "VCO2 Fine", "VCO2 Edge", "VCO2 PW", "VCO2PWM Dp",
+    "VCO2PmodDp", "VCO1 Level", "VCO2 Level", "Ring Mod", "NoiseLevel", "FEG Attack", "FEG Decay", "FEG Sustin",
+    "FEG Releas", "HPF Cutoff", "VCF Cutoff", "Resonance", "FEG Depth", "VCF Mod Dp", "AEG Attack", "AEG Decay",
+    "AEG Sustin", "AEG Releas", "VCA Feedbk", "VCA Volume", "VCA Mod Dp", "VarEF D:W", "Off", "ComnVolume",
+    "Comn Pan", "Vari Param", "Dly Return", "Rev Return" };
+
 /* Free EG track parameters 1..56 (0 = off): "PEG Decay ... VCA Mod Dp" in scene order */
 static const int16_t k_fe_list[57] = {
     T_OFF, T_OFF, 0x03, 0x04, 0x05, 0x09, T2(0x0B), 0x0C, T2(0x0E), 0x0F, 0x10, 0x11, 0x12, 0x13,
@@ -299,6 +311,7 @@ void fm1anx_perf_set_patch(fm1anx_perf_t *pf, const an1x_voice_t *patch)
         pf->cmx[k].src = c[0x14 + 3 * k]; pf->cmx[k].dest = c[0x15 + 3 * k]; pf->cmx[k].depth = (float)((int)c[0x16 + 3 * k] - 64);
     }
     for (int i = 0; i < AN1X_SCENE_SIZE; i++) e->over[i] = -1;
+    memset(pf->moved, 0, sizeof pf->moved); memset(pf->direct_over, 0, sizeof pf->direct_over);
     pf->nchord = pf->nheld = pf->nsus = 0; pf->keys_down = 0; pf->step = 0; pf->running = 0; pf->seq_pos = 0;
 }
 
@@ -350,7 +363,13 @@ static void set_target_abs(fm1anx_perf_t *pf, int t, int value)
 static void cc_input(fm1anx_perf_t *pf, int cc, int value)
 {
     if (cc < 0 || cc > 127) return;
-    pf->cc_val[cc] = (uint8_t)value;
+    pf->cc_val[cc] = (uint8_t)value; pf->moved[cc] = 1;
+    if (cc == 1) pf->moved[FM1ANX_SRC_MW] = 1;
+    if (cc == 4) pf->moved[FM1ANX_SRC_FC] = 1;
+    if (cc == 7) pf->moved[FM1ANX_SRC_FV] = 1;
+    if (cc == 12) pf->moved[FM1ANX_SRC_RBNZ] = 1;
+    if (cc == 13) pf->moved[FM1ANX_SRC_RBNX] = 1;
+    if (cc == 64) pf->moved[FM1ANX_SRC_FS] = 1;
     float v = value / 127.f;
     if (cc == pf->scene_cc) fm1anx_perf_set_morph(pf, v);       /* scene control (default CC1) */
     switch (cc) {
@@ -380,10 +399,30 @@ void fm1anx_perf_cc(fm1anx_perf_t *pf, int cc, int value) { cc_input(pf, cc, val
 void fm1anx_perf_pitchbend(fm1anx_perf_t *pf, int value14)
 {
     pf->src[FM1ANX_SRC_PB - FM1ANX_SRC_AT] = clampf((value14 - 8192) / 8192.f, -1.f, 1.f);
+    pf->moved[FM1ANX_SRC_PB] = 1;
 }
-void fm1anx_perf_aftertouch(fm1anx_perf_t *pf, int value) { pf->src[0] = value / 127.f; }
+void fm1anx_perf_aftertouch(fm1anx_perf_t *pf, int value) { pf->src[0] = value / 127.f; pf->moved[FM1ANX_SRC_AT] = 1; }
 void fm1anx_perf_set_morph(fm1anx_perf_t *pf, float m) { pf->morph = clampf(m, 0.f, 1.f); fm1anx_set_morph(pf->e, pf->morph); }
-void fm1anx_perf_set_source(fm1anx_perf_t *pf, int src, float v) { if (src >= FM1ANX_SRC_AT && src < FM1ANX_SRC_END) pf->src[src - FM1ANX_SRC_AT] = v; }
+void fm1anx_perf_set_source(fm1anx_perf_t *pf, int src, float v)
+{
+    if (src >= FM1ANX_SRC_AT && src < FM1ANX_SRC_END) { pf->src[src - FM1ANX_SRC_AT] = v; pf->moved[src] = 1; }
+}
+
+int fm1anx_perf_knob_info(const fm1anx_perf_t *pf, int knob, int *param, int *depth, const char **name)
+{
+    int src = FM1ANX_SRC_KNOB1 + knob - 1, sc = pf->morph < 0.5f ? 0 : 1;
+    *param = 0; *depth = 0; *name = "--";
+    if (!pf->p || knob < 1 || knob > 8) return 0;
+    for (int k = 0; k < 16; k++)
+        if (pf->mx[sc][k].src == src && pf->mx[sc][k].dest > 0 && pf->mx[sc][k].dest < 52) {
+            *param = pf->mx[sc][k].dest; *depth = (int)pf->mx[sc][k].depth; *name = k_mx_name[*param]; return 1;
+        }
+    for (int k = 0; k < 2; k++)
+        if (pf->cmx[k].src == src && pf->cmx[k].dest > 0 && pf->cmx[k].dest < 6) {
+            *param = 46 + pf->cmx[k].dest; *depth = (int)pf->cmx[k].depth; *name = k_mx_name[*param]; return 1;
+        }
+    return 0;
+}
 void fm1anx_perf_set_tempo(fm1anx_perf_t *pf, float bpm) { pf->bpm = clampf(bpm, 20.f, 300.f); }
 
 void fm1anx_perf_clock(fm1anx_perf_t *pf)
@@ -406,6 +445,15 @@ static float src_value(const fm1anx_perf_t *pf, int s)
     if (s == FM1ANX_SRC_RBNX || (s >= FM1ANX_SRC_KNOB1 && s <= FM1ANX_SRC_KNOB8)) return (v - 0.5f) * 2.f;  /* centred */
     if (s == FM1ANX_SRC_SCENE) return pf->morph;
     return v;
+}
+
+static float src_raw(const fm1anx_perf_t *pf, int s)        /* 0..1, for direct control */
+{
+    if (s >= 1 && s <= 95) return pf->cc_val[s] / 127.f;
+    if (s == FM1ANX_SRC_PB) return 0.5f + 0.5f * pf->src[FM1ANX_SRC_PB - FM1ANX_SRC_AT];
+    if (s == FM1ANX_SRC_SCENE) return pf->morph;
+    if (s >= FM1ANX_SRC_AT && s < FM1ANX_SRC_END) return pf->src[s - FM1ANX_SRC_AT];
+    return 0.f;
 }
 
 static void apply_target(fm1anx_perf_t *pf, int t, float amount, float *tune, float *vol, float *pan, float *dly, float *rev)
@@ -467,16 +515,34 @@ static void modulate(fm1anx_perf_t *pf, int n)
         apply_target(pf, pf->fe_dest[t], (fe_value(pf, t) - 128.f) * 0.5f * sw, &tune, &vol, &pan, &dly, &rev);
     }
 
-    /* matrix: scene slots weighted by the morph, plus the two common slots */
+    /* matrix: scene slots weighted by the morph, plus the two common slots.
+     * Depth 0 ("Dirct") = direct control: once its source is moved, the source sets the parameter absolutely. */
+    for (int i = 0; i < AN1X_SCENE_SIZE; i++) if (pf->direct_over[i]) { e->over[i] = -1; pf->direct_over[i] = 0; }
     for (int sl = 0; sl < 3; sl++) {
         int nslot = sl < 2 ? 16 : 2;
+        if (sl < 2 && w[sl] <= 0.f && pf->morph != (float)sl) continue;
         for (int k = 0; k < nslot; k++) {
             int s = sl < 2 ? pf->mx[sl][k].src : pf->cmx[k].src;
             int d = sl < 2 ? pf->mx[sl][k].dest : pf->cmx[k].dest;
-            float depth = (sl < 2 ? pf->mx[sl][k].depth : pf->cmx[k].depth) * (sl < 2 ? w[sl] : 1.f);
-            if (depth == 0.f || s == 0 || d >= 52) continue;
-            int t = k_mx_dest[d];
+            float depth = sl < 2 ? pf->mx[sl][k].depth : pf->cmx[k].depth;
+            if (s == 0 || d == 0) continue;
+            int t = sl < 2 ? (d < 52 ? k_mx_dest[d] : T_OFF) : (d < 6 ? k_cmx_dest[d] : T_OFF);
             if (t == T_OFF) continue;
+            if (depth == 0.f) {                                  /* direct control */
+                if (!pf->moved[s] || (sl < 2 && (pf->morph < 0.5f) != (sl == 0))) continue;
+                float v = src_raw(pf, s);
+                if (t >= 0) {
+                    int o = tgt_off(t);
+                    if (t & 0x80) { int x = (int)(v * 254.f); e->over[o - 1] = (int16_t)(x >> 7); e->over[o] = (int16_t)(x & 127);
+                                    pf->direct_over[o - 1] = pf->direct_over[o] = 1; }
+                    else { e->over[o] = (int16_t)(v * 127.f + 0.5f); pf->direct_over[o] = 1; }
+                } else if (t == T_CVOL) vol += v - 1.f;
+                else if (t == T_CPAN) pan += v * 2.f - 1.f;
+                else if (t == T_DLY) dly += v - pf->fx_base_dly;
+                else if (t == T_REV) rev += v - pf->fx_base_rev;
+                continue;
+            }
+            depth *= sl < 2 ? w[sl] : 1.f;
             float amount = depth * 2.f;                          /* full source = +-126 units */
             if (s == FM1ANX_SRC_KEY || s == FM1ANX_SRC_VEL || s == FM1ANX_SRC_RND) {
                 if (t >= 0 && e->nvmod < 16) {
