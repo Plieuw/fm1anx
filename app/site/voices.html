@@ -41,7 +41,7 @@
 
   <section>
     <h2>2 · Voices</h2>
-    <p><input type="file" id="file" accept=".syx,.mid,.midi"></p>
+    <p><input type="file" id="file" accept=".syx,.mid,.midi,.an1"></p>
     <p id="builtin" hidden><button id="usebuiltin" class="plain">Use the built-in set</button> <span id="builtinname" class="small"></span></p>
     <p id="fileinfo" class="small"></p>
     <button id="send" disabled>Send to the FM-1</button>
@@ -90,6 +90,64 @@ function anxMessages(b) {
     }
   }
   return res;
+}
+/* AN1xEdit's .an1 library: no published layout, so it is read by what an AN1x voice must look like. The file is
+   searched for 128 voice names at one stride; behind each name, the voice's blocks (common 0x68, scene 1 and 2
+   0x74 each, step SEQ 0x46, Free EG 0x300 or 2 bytes a step) are tried in the orders an editor would keep them, and
+   the order where every voice's settings stay in their ranges wins. The voices become AN1x user-voice SysEx. */
+const C_SZ = 0x68, S_SZ = 0x74, Q_SZ = 0x46, FE_SZ = 0x300;
+function sceneOk(s) {
+  return s.length === S_SZ && s.every((x) => x <= 127) && s[0x00] <= 2 && s[0x05] >= 1 && s[0x05] <= 3 && s[0x09] <= 20
+    && s[0x0F] <= 3 && s[0x17] <= 6 && s[0x20] <= 6 && s[0x32] <= 5 && s[0x34] >= 13;
+}
+function commonOk(c) { return c.length === C_SZ && c.slice(10).every((x) => x <= 127) && c[0x0C] <= 5 && c[0x0F] <= 32; }
+function an1Voices(b) {
+  const isName = (i) => { for (let k = 0; k < 10; k++) { const c = b[i + k]; if (c < 0x20 || c > 0x7E) return false; } return true; };
+  const LAYOUTS = [
+    ["c", "s", "s", "q", "f"], ["c", "f", "s", "s", "q"], ["c", "s", "s", "f", "q"], ["c", "s", "s", "q", "F"],
+    ["c", "F", "s", "s", "q"], ["c", "s", "s", "F", "q"], ["c", "s", "s", "q"]];
+  const size = { c: C_SZ, s: S_SZ, q: Q_SZ, f: FE_SZ, F: 2 * FE_SZ };
+  let best = null;
+  for (const lay of LAYOUTS) {
+    const len = lay.reduce((a, k) => a + size[k], 0);
+    for (let stride = len; stride <= len + 2048 && stride * 64 <= b.length; stride++) {
+      for (let start = 0; start + stride * 64 <= b.length && start < 4096; start++) {
+        if (!isName(start) || !isName(start + stride)) continue;
+        const voices = [];
+        for (let n = 0; n < 128 && start + n * stride + len <= b.length; n++) {
+          let o = start + n * stride; const v = { s: [] };
+          for (const k of lay) {
+            const blk = b.subarray(o, o + size[k]); o += size[k];
+            if (k === "c") v.c = blk; else if (k === "s") v.s.push(blk); else if (k === "q") v.q = blk;
+            else if (k === "f") v.f = blk; else { v.f = new Uint8Array(FE_SZ); for (let i = 0; i < FE_SZ; i++) v.f[i] = Math.min(255, (blk[2 * i] << 7) | blk[2 * i + 1]); }
+          }
+          if (!isName(start + n * stride) || !commonOk(v.c) || !sceneOk(v.s[0]) || !sceneOk(v.s[1])) break;
+          voices.push(v);
+        }
+        if (voices.length >= 8 && (!best || voices.length > best.voices.length)) best = { voices, lay: lay.join(""), stride, start };
+        if (best && best.voices.length === 128) break;
+      }
+      if (best && best.voices.length === 128) break;
+    }
+    if (best && best.voices.length === 128) break;
+  }
+  if (!best) return { msgs: [], note: "no AN1x voices recognised in this .an1 (please send the file to plieuwski)" };
+  const msgs = best.voices.map((v, n) => userVoiceSysex(n, v));
+  return { msgs, note: `${best.voices.length} voices (layout ${best.lay}, ${best.stride} bytes each)` };
+}
+function userVoiceSysex(n, v) {          /* F0 43 00 5C count(2) 11 nn 00 data cs F7: common, Free EG (2 B a step), scenes, SEQ */
+  const data = new Uint8Array(C_SZ + 2 * FE_SZ + 2 * S_SZ + Q_SZ);
+  let o = 0;
+  data.set(v.c, o); o += C_SZ;
+  for (let i = 0; i < FE_SZ; i++) { const x = v.f ? v.f[i] : 0; data[o++] = (x >> 7) & 127; data[o++] = x & 127; }
+  data.set(v.s[0], o); o += S_SZ; data.set(v.s[1], o); o += S_SZ;
+  if (v.q) data.set(v.q, o); else { data[o] = 7; data[o + 1] = 16; }
+  const head = [data.length >> 7, data.length & 127, 0x11, n, 0];
+  let sum = head.reduce((a, x) => a + x, 0) + data.reduce((a, x) => a + x, 0);
+  const m = new Uint8Array(4 + head.length + data.length + 2);
+  m.set([0xF0, 0x43, 0x00, 0x5C], 0); m.set(head, 4); m.set(data, 9);
+  m[m.length - 2] = (-sum) & 127; m[m.length - 1] = 0xF7;
+  return m;
 }
 function describe(m) {                 /* what a message is, by its address */
   const ah = m[6], am = m[7];
@@ -149,7 +207,15 @@ $("connect").addEventListener("click", async () => {
 $("port").addEventListener("change", () => pick(midi.outputs.get($("port").value)));
 $("file").addEventListener("change", async () => {
   const f = $("file").files[0];
-  if (f) setMsgs(anxMessages(new Uint8Array(await f.arrayBuffer())), f.name);
+  if (!f) return;
+  const b = new Uint8Array(await f.arrayBuffer());
+  let list = anxMessages(b);
+  if (!list.length && /\.an1$/i.test(f.name)) {        /* an AN1xEdit library: its voices as SysEx */
+    const r = an1Voices(b);
+    list = r.msgs;
+    log(`${f.name}: ${r.note}`, list.length ? "ok" : "bad");
+  }
+  setMsgs(list, f.name);
 });
 if (BUILTIN) {
   $("builtin").hidden = false;

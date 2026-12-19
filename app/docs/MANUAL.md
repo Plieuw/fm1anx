@@ -91,7 +91,7 @@ Send AN1x bulk dumps to the FM-1 over USB:
 - the current buffer (`10 xx 00`) goes into the voice you are editing.
 
 Each voice is written to flash as it arrives. The easiest way is the site's **Load AN1x voices** page: it sends a
-.syx or .mid a message at a time and shows, for each voice, the answer FM1ANX gives (stored in A003, or why not:
+.syx, a .mid or an AN1xEdit .an1 library a message at a time and shows, for each voice, the answer FM1ANX gives (stored in A003, or why not:
 checksum, wrong size, no such slot in bank B). From another SysEx tool, leave about 100 ms between voices; if they
 come faster the screen says `SYSEX TOO FAST`. SysEx works over USB, Bluetooth MIDI and the MIDI jack.
 
