@@ -13,6 +13,7 @@
 #include "an1x_sysex.h"
 #include "an1x_init.h"
 #include "fm1anx_fmt.h"
+#include "fastmath.h"
 
 _Static_assert(sizeof(an1x_voice_t) <= VB_SLOT, "voice slot too small");
 _Static_assert(VB_PER_SEC * VB_SLOT <= 0xF00u, "the sector tail 0xF00.. stays erased");
@@ -649,138 +650,282 @@ static void input(void)
 void app_input_only(void) { input(); }
 
 /* ------------------------------------------------------------------- draw --- */
-static void row(int32_t y, const char *name, const char *val, int knob, int dim)
+/* The look: the AN1x's green backlit LCD on top (voice, scene, where you are), below it a 2027 soft-synth panel in
+ * AN1x blue: the four settings as knobs with their modulation drawn live around them (Serum-like: the outer ring
+ * spans how far the matrix / Free EG move it, a dot where it sounds now), scene 1 / scene 2 marks on every knob,
+ * the other half as small knobs, the SCENE morph as a macro slider. */
+#define LCD_BG   RGB(158, 196, 74)       /* the AN1x display's backlit green */
+#define LCD_DIM  RGB(132, 168, 58)
+#define LCD_INK  RGB(22, 38, 14)
+#define PANEL    RGB(12, 18, 30)
+#define TRACK    RGB(38, 52, 74)
+#define AN_BLUE  RGB(46, 128, 230)       /* the AN1x's blue */
+#define AN_LBLUE RGB(120, 188, 255)
+#define MOD_GRN  RGB(150, 232, 96)
+#define TXT      RGB(206, 220, 238)
+#define TXT_DIM  RGB(104, 122, 148)
+
+static void dot(int32_t x, int32_t y, int32_t r, uint16_t c)
 {
-    char k[4] = "K1";
-    k[1] = (char)('1' + knob);
-    cv_text(4, y + 3, &FONT_XS, k, dim ? C_DIM : C_GRAY);
-    cv_text(26, y + 2, &FONT_S, name, dim ? C_DIM : C_AMB);
-    cv_text(236 - text_w(&FONT_S, val), y + 2, &FONT_S, val, dim ? C_DIM : C_HI);
+    for (int32_t j = -r; j <= r; j++)
+        for (int32_t i = -r; i <= r; i++)
+            if (i * i + j * j <= r * r + r) cv_pset(x + i, y + j, c);
 }
 
-static void draw(void)
+/* an arc of the knob's 270-degree sweep, t0..t1 in 0..1 (0 = lower left, 1 = lower right), radius r, th pixels */
+static void arc(int32_t cx, int32_t cy, int32_t r, int32_t th, float t0, float t1, uint16_t c)
 {
-    char t[40], nm[AN1X_NAME_LEN + 1], name[24], val[24];
+    if (t1 < t0) { float x = t0; t0 = t1; t1 = x; }
+    t0 = fm_clampf(t0, 0.f, 1.f); t1 = fm_clampf(t1, 0.f, 1.f);
+    float steps = (t1 - t0) * 4.71f * (float)(r + th) * 1.6f + 1.f;
+    for (int k = 0; k <= (int)steps; k++) {
+        float a = 2.356f + (t0 + (t1 - t0) * (float)k / steps) * 4.712f;
+        float cs = fm_cosf(a), sn = fm_sinf(a);
+        for (int32_t w = 0; w < th; w++)
+            cv_pset(cx + (int32_t)((float)(r + w) * cs + 0.5f), cy + (int32_t)((float)(r + w) * sn + 0.5f), c);
+    }
+}
+
+static void arc_point(int32_t cx, int32_t cy, int32_t r, float t, int32_t *x, int32_t *y)
+{
+    float a = 2.356f + fm_clampf(t, 0.f, 1.f) * 4.712f;
+    *x = cx + (int32_t)((float)r * fm_cosf(a) + 0.5f);
+    *y = cy + (int32_t)((float)r * fm_sinf(a) + 0.5f);
+}
+
+static void text_center(int32_t cx, int32_t y, const felucca_font_t *f, const char *s, uint16_t c, int32_t maxw)
+{
+    char b[24];
+    int n = 0;
+    while (s[n] && n < 23) { b[n] = s[n]; n++; }
+    b[n] = 0;
+    while (n > 1 && text_w(f, b) > maxw) b[--n] = 0;   /* cut to fit the column */
+    cv_text(cx - text_w(f, b) / 2, y, f, b, c);
+}
+
+/* the modulation seen on each big knob: the range it moved over lately (a slow decay), for the outer ring */
+static struct { float lo, hi; int slot; } kmod[4];
+
+static float knob_t(const fm1anx_slot_info_t *k, float v) { return k->hi > k->lo ? (v - (float)k->lo) / (float)(k->hi - k->lo) : 0.f; }
+
+/* the live (sounding) value of a scene byte: the engine's scene after morph, matrix, Free EG and direct control */
+static int live_of(const fm1anx_slot_info_t *k, float *v)
+{
+    if (!k->scene || k->w2 || k->list || k->off >= AN1X_S_MATRIX) return 0;
+    *v = eng.s.v[k->off];
+    if (eng.live_age) {                  /* what the newest voice uses: envelopes, LFOs, key tracking included */
+        if (k->off == AN1X_S_VCF_CUTOFF) *v = eng.live_cutoff;
+        else if (k->off == AN1X_S_VCO1 + AN1X_VCO_PW) *v = eng.live_pw[0];
+        else if (k->off == AN1X_S_VCO2 + AN1X_VCO_PW) *v = eng.live_pw[1];
+        else if (k->off == AN1X_S_SYNC_PITCH) *v = eng.live_sync;
+    }
+    return 1;
+}
+
+static void big_knob(int32_t cx, int32_t cy, int n, int slot, const char *label, const char *val, int has,
+                     const fm1anx_slot_info_t *k, int quick_v)
+{
+    const int32_t R = 17;
+    arc(cx, cy, R, 4, 0.f, 1.f, TRACK);
+    if (has || quick_v >= 0) {
+        float base = quick_v >= 0 ? (float)quick_v / 127.f
+                   : knob_t(k, (float)(ui.m.target == FM1ANX_EDIT_S2 ? k->s2 : k->s1));
+        float from = quick_v < 0 && k->bipolar ? knob_t(k, (float)k->center) : 0.f;
+        arc(cx, cy, R, 4, from, base, AN_BLUE);
+        if (quick_v < 0 && k->scene && !k->list) {      /* scene 1 / scene 2 marks just outside the track */
+            int32_t x, y;
+            arc_point(cx, cy, R + 6, knob_t(k, (float)k->s1), &x, &y); dot(x, y, 1, AN_LBLUE);
+            arc_point(cx, cy, R + 6, knob_t(k, (float)k->s2), &x, &y); dot(x, y, 1, LCD_BG);
+        }
+        float live;
+        if (quick_v < 0 && live_of(k, &live)) {         /* modulation: the ring and where it is now */
+            if (kmod[n].slot != slot) { kmod[n].slot = slot; kmod[n].lo = kmod[n].hi = live; }
+            kmod[n].lo = live < kmod[n].lo ? live : kmod[n].lo + (live - kmod[n].lo) * 0.03f;
+            kmod[n].hi = live > kmod[n].hi ? live : kmod[n].hi + (live - kmod[n].hi) * 0.03f;
+            if (kmod[n].hi - kmod[n].lo > 0.6f) arc(cx, cy, R + 8, 2, knob_t(k, kmod[n].lo), knob_t(k, kmod[n].hi), MOD_GRN);
+            int32_t x, y;
+            arc_point(cx, cy, R + 2, knob_t(k, live), &x, &y);
+            dot(x, y, 2, kmod[n].hi - kmod[n].lo > 0.6f ? MOD_GRN : TXT);
+        } else {
+            int32_t x, y;
+            arc_point(cx, cy, R + 2, base, &x, &y);
+            dot(x, y, 2, TXT);
+        }
+        dot(cx, cy, 9, RGB(24, 34, 52));               /* the knob's cap */
+        int32_t x, y;
+        arc_point(cx, cy, 8, base, &x, &y);
+        cv_line(cx, cy, x, y, AN_LBLUE);
+    }
+    text_center(cx, cy + 26, &FONT_XS, label, has || quick_v >= 0 ? TXT : TXT_DIM, 58);
+    text_center(cx, cy + 41, &FONT_T, val, has || quick_v >= 0 ? AN_LBLUE : TXT_DIM, 58);
+}
+
+static void small_knob(int32_t cx, int32_t cy, const char *label, int has, const fm1anx_slot_info_t *k, int quick_v)
+{
+    arc(cx, cy, 8, 2, 0.f, 1.f, TRACK);
+    if (has || quick_v >= 0) {
+        float base = quick_v >= 0 ? (float)quick_v / 127.f : knob_t(k, (float)(ui.m.target == FM1ANX_EDIT_S2 ? k->s2 : k->s1));
+        arc(cx, cy, 8, 2, quick_v < 0 && k->bipolar ? knob_t(k, (float)k->center) : 0.f, base, TXT_DIM);
+    }
+    text_center(cx, cy + 11, &FONT_T, label, TXT_DIM, 58);
+}
+
+static void draw_lcd(void)
+{
+    char t[44], nm[AN1X_NAME_LEN + 1];
     uint32_t now = plat_ms();
-    int i;
-    /* header: voice, or a message for a moment */
-    cv_begin(240, 32, C_BLACK);
+    cv_begin(240, 46, PANEL);
+    cv_rect(4, 3, 232, 40, LCD_DIM);                  /* the LCD window, a lighter face inside its rim */
+    cv_rect(5, 4, 230, 38, LCD_BG);
     if (now < ui.msg_until) {
-        int32_t x = cv_text(8, 6, &FONT_B, ui.msg[0], C_WHITE);
-        cv_text(x + 8, 6, &FONT_B, ui.msg[1], C_HI);
+        int32_t x = cv_text(10, 6, &FONT_B, ui.msg[0], LCD_INK);
+        cv_text(x + 8, 6, &FONT_B, ui.msg[1], LCD_INK);
     } else {
         uint32_t idx = ui.view == V_STORE ? (uint32_t)ui.store_to : ui.sel_pend >= 0 ? (uint32_t)ui.sel_pend : set.voice;
         voice_label(idx, t);
-        int32_t x = cv_text(8, 6, &FONT_B, t, ui.view == V_STORE ? C_WHITE : C_HI);
+        int32_t x = cv_text(10, 6, &FONT_B, t, LCD_INK);
         if (ui.view == V_STORE && idx != set.voice) {
-            if (slot_used(idx)) { an1x_voice_t *p = (an1x_voice_t *)plat_data(slot_off(idx)); an1x_voice_name(p, nm); }
+            if (slot_used(idx)) an1x_voice_name((const an1x_voice_t *)plat_data(slot_off(idx)), nm);
             else memcpy(nm, "(empty)", 8);
         } else {
             an1x_voice_name(&vbuf[vcur], nm);
         }
-        x = cv_text(x + 8, 6, &FONT_B, nm, C_WHITE);
-        if (ui.vdirty && ui.view != V_STORE) cv_text(x + 2, 6, &FONT_B, "*", C_HI);
-        if (FM1B_BLE) cv_text(212, 10, &FONT_XS, "BLE", plat_ble_connected() ? C_HI : C_DIM);
+        x = cv_text(x + 8, 6, &FONT_B, nm, LCD_INK);
+        if (ui.vdirty && ui.view != V_STORE) cv_text(x + 2, 6, &FONT_B, "*", LCD_INK);
     }
-    cv_blit(0, 0);
-    /* title strip */
-    cv_begin(240, 20, C_BLACK);
+    /* the AN1x's SCENE 1 / SCENE 2 buttons: the one being edited filled */
+    for (int s = 0; s < 2; s++) {
+        int on = ui.m.target & (1 << s);
+        int32_t x = 186 + s * 24;
+        cv_rect(x, 6, 21, 15, LCD_INK);
+        if (!on) cv_rect(x + 1, 7, 19, 13, LCD_BG);
+        cv_text(x + 4, 6, &FONT_XS, s ? "S2" : "S1", on ? LCD_BG : LCD_INK);
+    }
+    /* second line: where you are */
     if (ui.list) {
-        if (ui.lp == LP_INIT) fm1anx_snprintf(t, sizeof t, "%s", ui.ask_init == 1 ? "RESET PATCH?  REC yes, HOME no" : "INIT  (REC: again)");
-        else if (ui.lp == LP_RANDOM) fm1anx_snprintf(t, sizeof t, "RANDOMIZE  REC new, HOME undo");
+        if (ui.lp == LP_INIT) fm1anx_snprintf(t, sizeof t, "%s", ui.ask_init == 1 ? "RESET PATCH?  REC yes  HOME no" : "INIT   REC: again");
+        else if (ui.lp == LP_RANDOM) fm1anx_snprintf(t, sizeof t, "RANDOMIZE   REC new  HOME undo");
         else fm1anx_snprintf(t, sizeof t, "PRESET  bank %c   OCT-/+ bank", ui.lbank ? 'B' : 'A');
-    }
-    else if (ui.view == V_EDIT) fm1anx_ui_title(&ui.m, t, sizeof t);
-    else if (ui.view == V_STORE) memcpy(t, "STORE: PRESET picks, SAVE", 26);
-    else {
-        memcpy(t, ui.qhalf ? "QUICK  knob 5-8  " : "QUICK  knob 1-4  ", 18);
-        text_cat(t, ui.m.target == FM1ANX_EDIT_S2 ? "S2" : ui.m.target == FM1ANX_EDIT_BOTH ? "S1+2" : "S1");
-    }
-    cv_text(4, 3, &FONT_S, t, C_WHITE);
-    cv_rect(0, 19, 240, 1, C_LINE);
-    cv_blit(0, 34);
-    if (ui.list) {                       /* the PRESET list: 6 rows, the cursor on the third */
-        for (int band = 0; band < 2; band++) {
-            cv_begin(240, 80, C_BLACK);
-            for (i = 0; i < (band ? 2 : 4); i++) {
-                int lp = ui.lp - 2 + band * 4 + i, y = i * 20, cur = lp == ui.lp;
-                if (lp < LP_RANDOM || lp >= bank_n(ui.lbank)) continue;
-                if (lp == LP_RANDOM) memcpy(name, "RANDOMIZE", 10);
-                else if (lp == LP_INIT) memcpy(name, "INIT", 5);
-                else {
-                    uint32_t idx = idx_of(ui.lbank, lp);
-                    voice_label(idx, name);
-                    name[4] = ' ';
-                    if (slot_used(idx)) an1x_voice_name((const an1x_voice_t *)plat_data(slot_off(idx)), name + 5);
-                    else memcpy(name + 5, "(empty)", 8);
-                }
-                if (cur) cv_rect(0, y, 240, 20, C_HI);
-                cv_text(10, y + 2, &FONT_S, name, cur ? C_BLACK : (lp >= 0 && idx_of(ui.lbank, lp) == set.voice) ? C_WHITE : C_AMB);
-            }
-            if (band) {
-                int32_t x0 = 30, w = 180, px = x0 + ui.morph_i * w / 64;
-                cv_text(4, 62, &FONT_XS, "S1", ui.morph_i == 0 ? C_HI : C_GRAY);
-                cv_text(220, 62, &FONT_XS, "S2", ui.morph_i == 64 ? C_HI : C_GRAY);
-                cv_rect(x0, 67, w, 2, C_LINE);
-                cv_rect(px - 2, 62, 5, 12, C_HI);
-            }
-            cv_blit(0, band ? 140 : 56);
-        }
-        goto footer;
-    }
-    /* the 4 settings on K1-K4 */
-    cv_begin(240, 80, C_BLACK);
-    for (i = 0; i < 4; i++) {
-        if (ui.view == V_EDIT) {
-            fm1anx_ui_label(&ui.m, ui.m.half * 4 + i, name, val, 24);
-        } else {
-            int prm, depth; const char *n = 0;
-            int q = ui.qhalf * 4 + i;
-            fm1anx_perf_knob_info(&pf, q, &prm, &depth, &n);
-            fm1anx_snprintf(name, sizeof name, "%s", n ? n : "--");
-            int_text(set.quick[q], val);
-        }
-        row(i * 20, name, val, i, 0);
-    }
-    cv_blit(0, 56);
-    /* the other half, dim; then the scene morph */
-    cv_begin(240, 80, C_BLACK);
+    } else if (ui.view == V_EDIT) fm1anx_ui_title(&ui.m, t, sizeof t);
+    else if (ui.view == V_STORE) fm1anx_snprintf(t, sizeof t, "STORE   PRESET: slot   SAVE: write");
+    else fm1anx_snprintf(t, sizeof t, "QUICK  assign knobs %s", ui.qhalf ? "5-8" : "1-4");
+    cv_text(10, 24, &FONT_XS, t, LCD_INK);
+    if (FM1B_BLE) cv_text(208, 24, &FONT_XS, "BLE", plat_ble_connected() ? LCD_INK : LCD_DIM);
+    cv_blit(0, 0);
+}
+
+static void knob_label(int slot, char *name, char *val, int *has, fm1anx_slot_info_t *k, int *qv)
+{
+    *qv = -1;
+    *has = 0;
     if (ui.view == V_EDIT) {
-        for (i = 0; i < 4; i++) {
-            fm1anx_ui_label(&ui.m, (ui.m.half ^ 1) * 4 + i, name, val, 24);
-            cv_text(26, i * 14 + 2, &FONT_XS, name, C_DIM);
-            cv_text(236 - text_w(&FONT_XS, val), i * 14 + 2, &FONT_XS, val, C_DIM);
-        }
+        *has = fm1anx_ui_slot_info(&ui.m, slot, k);
+        fm1anx_ui_label(&ui.m, slot, name, val, 24);
+        if (!*has) { name[0] = '-'; name[1] = '-'; name[2] = 0; val[0] = 0; }
+    } else {                                           /* QUICK: the assign knobs, named after what they move */
+        int prm, depth; const char *n = 0;
+        int q = slot;
+        fm1anx_perf_knob_info(&pf, q, &prm, &depth, &n);
+        fm1anx_snprintf(name, 24, "%s", n ? n : "Knob");
+        int_text(set.quick[q], val);
+        *qv = set.quick[q];
     }
+}
+
+static void draw_knobs(void)
+{
+    char name[24], val[24];
+    fm1anx_slot_info_t k;
+    int has, qv, half = ui.view == V_EDIT ? ui.m.half : ui.qhalf;
+    cv_begin(240, 80, PANEL);
+    for (int i = 0; i < 4; i++) {
+        int slot = half * 4 + i;
+        knob_label(slot, name, val, &has, &k, &qv);
+        big_knob(30 + 60 * i, 24, i, slot + ui.m.btn * 100 + ui.m.page * 10 + ui.view * 1000, name, val, has, &k, qv);
+    }
+    cv_blit(0, 46);
+}
+
+static void draw_lower(void)
+{
+    char name[24], val[24];
+    fm1anx_slot_info_t k;
+    int has, qv, half = (ui.view == V_EDIT ? ui.m.half : ui.qhalf) ^ 1;
+    cv_begin(240, 76, PANEL);
+    cv_rect(8, 0, 224, 1, TRACK);
+    for (int i = 0; i < 4; i++) {                      /* the other half, small */
+        knob_label(half * 4 + i, name, val, &has, &k, &qv);
+        small_knob(30 + 60 * i, 13, name, has, &k, qv);
+    }
+    /* SCENE: the morph as a macro slider, scene 1 blue to scene 2 green */
     {
-        int32_t x0 = 30, w = 180, px = x0 + ui.morph_i * w / 64;
-        cv_text(4, 62, &FONT_XS, "S1", ui.morph_i == 0 ? C_HI : C_GRAY);
-        cv_text(220, 62, &FONT_XS, "S2", ui.morph_i == 64 ? C_HI : C_GRAY);
-        cv_rect(x0, 67, w, 2, C_LINE);
-        cv_rect(px - 2, 62, 5, 12, C_HI);
-    }
-    cv_blit(0, 140);
-footer:
-    /* footer: octave, tempo, arp, level */
-    cv_begin(240, 18, C_BLACK);
-    {
-        const uint8_t *c = vbuf[vcur].common;
-        int tempo = (c[0x10] << 7) | c[0x11];
-        int32_t x;
-        t[0] = 'O'; t[1] = 'C'; t[2] = 'T'; t[3] = ' '; t[4] = set.octave < 0 ? '-' : '+';
-        t[5] = (char)('0' + (set.octave < 0 ? -set.octave : set.octave)); t[6] = 0;
-        x = cv_text(4, 3, &FONT_XS, t, C_GRAY);
-        if (tempo >= 40 && tempo <= 240) fm1anx_snprintf(t, sizeof t, "%d BPM", tempo); else fm1anx_snprintf(t, sizeof t, "MIDI CLK");
-        x = cv_text(x + 12, 3, &FONT_XS, t, C_GRAY);
-        x = cv_text(x + 12, 3, &FONT_XS, (c[0x50] & 1u) ? ((c[0x51] & 1u) ? "SEQ ON" : "ARP ON") : "ARP OFF",
-                    (c[0x50] & 1u) ? C_HI : C_DIM);
-        {
-            int32_t lv = peak_q * 50 / 1000;
-            cv_rect(186, 6, 50, 6, C_LINE);
-            cv_rect(186, 6, lv > 50 ? 50 : lv, 6, peak_q >= 990 ? C_WHITE : C_HI);
+        int32_t x0 = 34, w = 172, px = x0 + ui.morph_i * w / 64;
+        cv_text(6, 48, &FONT_XS, "S1", ui.morph_i == 0 ? AN_LBLUE : TXT_DIM);
+        cv_text(214, 48, &FONT_XS, "S2", ui.morph_i == 64 ? MOD_GRN : TXT_DIM);
+        cv_rect(x0, 54, w, 4, TRACK);
+        for (int32_t x = x0; x < px; x++) {
+            int32_t f = (x - x0) * 255 / (w ? w : 1);
+            cv_rect(x, 54, 1, 4, RGB((46 * (255 - f) + 150 * f) / 255, (128 * (255 - f) + 232 * f) / 255,
+                                     (230 * (255 - f) + 96 * f) / 255));
         }
+        dot(px, 56, 5, TXT);
+        text_center(120, 64, &FONT_T, "SCENE", TXT_DIM, 60);
     }
-    cv_blit(0, 222);
+    cv_blit(0, 128);
+}
+
+static void draw_list(void)
+{
+    char name[24];
+    for (int band = 0; band < 2; band++) {
+        cv_begin(240, band ? 76 : 80, PANEL);
+        for (int i = 0; i < (band ? 3 : 4); i++) {
+            int lp = ui.lp - 2 + band * 4 + i, y = i * 20, cur = lp == ui.lp;
+            if (lp < LP_RANDOM || lp >= bank_n(ui.lbank)) continue;
+            if (lp == LP_RANDOM) memcpy(name, "RANDOMIZE", 10);
+            else if (lp == LP_INIT) memcpy(name, "INIT", 5);
+            else {
+                uint32_t idx = idx_of(ui.lbank, lp);
+                voice_label(idx, name);
+                name[4] = ' ';
+                if (slot_used(idx)) an1x_voice_name((const an1x_voice_t *)plat_data(slot_off(idx)), name + 5);
+                else memcpy(name + 5, "(empty)", 8);
+            }
+            if (cur) { cv_rect(6, y + 1, 228, 18, AN_BLUE); cv_rect(6, y + 1, 3, 18, MOD_GRN); }
+            cv_text(16, y + 2, &FONT_S, name, cur ? RGB(255, 255, 255)
+                    : (lp >= 0 && idx_of(ui.lbank, lp) == set.voice) ? MOD_GRN : TXT);
+        }
+        cv_blit(0, band ? 128 : 46);
+    }
+}
+
+static void draw_footer(void)
+{
+    char t[24];
+    const uint8_t *c = vbuf[vcur].common;
+    int tempo = (c[0x10] << 7) | c[0x11];
+    int32_t x;
+    cv_begin(240, 36, PANEL);
+    t[0] = 'O'; t[1] = 'C'; t[2] = 'T'; t[3] = ' '; t[4] = set.octave < 0 ? '-' : '+';
+    t[5] = (char)('0' + (set.octave < 0 ? -set.octave : set.octave)); t[6] = 0;
+    x = cv_text(8, 18, &FONT_XS, t, TXT_DIM);
+    if (tempo >= 40 && tempo <= 240) fm1anx_snprintf(t, sizeof t, "%d BPM", tempo); else fm1anx_snprintf(t, sizeof t, "MIDI CLK");
+    x = cv_text(x + 12, 18, &FONT_XS, t, TXT_DIM);
+    cv_text(x + 12, 18, &FONT_XS, (c[0x50] & 1u) ? ((c[0x51] & 1u) ? "SEQ" : "ARP") : "ARP", (c[0x50] & 1u) ? MOD_GRN : TXT_DIM);
+    {
+        int32_t lv = peak_q * 56 / 1000;
+        cv_rect(176, 23, 56, 5, TRACK);
+        cv_rect(176, 23, lv > 56 ? 56 : lv, 5, peak_q >= 990 ? RGB(255, 90, 70) : AN_BLUE);
+    }
+    cv_blit(0, 204);
+}
+
+static void draw(void)
+{
+    draw_lcd();
+    if (ui.list) draw_list();
+    else { draw_knobs(); draw_lower(); }
+    draw_footer();
 }
 
 static void speak(void)                  /* a screen reader that has just started listening hears the screen */
@@ -820,6 +965,21 @@ void app_frame(void)
     if ((uint32_t)plat_ble_connected() != last_ble) { last_ble = (uint32_t)plat_ble_connected(); ui.redraw = 1; }
     if (ui.msg_until && now >= ui.msg_until) { ui.msg_until = 0; ui.redraw = 1; }
     if (ui.redraw) { ui.redraw = 0; draw(); }
+    else if (ui.view == V_EDIT && !ui.list) {        /* the knobs follow their modulation, ~30 times a second */
+        static uint32_t last_kd;
+        static int32_t last_sig;
+        if (now - last_kd >= 33u) {
+            int32_t sig = 0;
+            last_kd = now;
+            for (int i = 0; i < 4; i++) {
+                fm1anx_slot_info_t k;
+                float live;
+                if (fm1anx_ui_slot_info(&ui.m, ui.m.half * 4 + i, &k) && live_of(&k, &live))
+                    sig = sig * 31 + (int32_t)(live * 2.f) * 7 + (int32_t)((kmod[i].hi - kmod[i].lo) * 2.f);
+            }
+            if (sig != last_sig) { last_sig = sig; draw_knobs(); }
+        }
+    }
 }
 
 /* ------------------------------------------------------------ companion --- */

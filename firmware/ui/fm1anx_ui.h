@@ -54,6 +54,10 @@ const char *fm1anx_ui_page_name(int btn, int page);
 void fm1anx_ui_title(const fm1anx_ui_t *ui, char *out, int n);           /* "OSC VCO1  A 1/4  S1" */
 void fm1anx_ui_label(const fm1anx_ui_t *ui, int slot, char *name, char *val, int n);
 float fm1anx_ui_pickup_pos(const fm1anx_ui_t *ui, int k);                /* where pot k must go to pick up */
+/* a slot as a knob: its range, whether it is a scene byte (live value in the engine's scene), its value in scene
+ * 1 and 2 (the same for common / list cursors), and for a bipolar setting its centre */
+typedef struct { int scene, off, lo, hi, list, w2, bipolar, center, s1, s2; } fm1anx_slot_info_t;
+int fm1anx_ui_slot_info(const fm1anx_ui_t *ui, int slot, fm1anx_slot_info_t *o);
 /* a variation of the voice: its sound settings in both scenes moved by up to amount (0..1) of their range */
 void fm1anx_ui_randomize(an1x_voice_t *v, uint32_t seed, float amount);
 

@@ -88,6 +88,10 @@ typedef struct {
     float tune_semis;            /* pitch bend + scene tune */
     float vol, pan;              /* common volume (0..1), pan (-1..1) */
     uint32_t rng;
+    /* for the screen: what the newest sounding voice really uses, in the parameter's own 0..127 units, after its
+     * envelopes, LFOs and key tracking (Serum-like live knobs); live_age 0 = nothing sounding */
+    float live_cutoff, live_pw[2], live_sync;
+    uint32_t live_age;
 } fm1anx_engine_t;
 
 void fm1anx_init(fm1anx_engine_t *e, float sample_rate, int voices);

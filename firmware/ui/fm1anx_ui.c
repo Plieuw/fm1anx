@@ -441,3 +441,21 @@ void fm1anx_ui_randomize(an1x_voice_t *v, uint32_t seed, float amount)
         }
     }
 }
+
+/* --- what a slot is, for drawing it as a knob -------------------------------------------------------------- */
+int fm1anx_ui_slot_info(const fm1anx_ui_t *ui, int slot, fm1anx_slot_info_t *o)
+{
+    prm_t pc;
+    if (!resolve(ui, slot, &pc) || !ui->v) return 0;
+    o->scene = pc.area == AR_SCENE;
+    o->off = pc.off;
+    o->lo = pc.lo; o->hi = pc.hi;
+    o->list = pc.fmt != FM_NUM && pc.fmt != FM_TEMPO && pc.fmt != FM_VELPCT;
+    o->w2 = pc.w2;
+    o->bipolar = pc.fmt == FM_NUM && pc.disp < 0 && -pc.disp > pc.lo && -pc.disp < pc.hi;
+    o->center = o->bipolar ? -pc.disp : pc.lo;
+    if (pc.area == AR_UI) { o->s1 = o->s2 = ui_cursor_get(ui, &pc); o->scene = 0; }
+    else if (o->scene) { o->s1 = read_raw(ui->v, &pc, 0); o->s2 = read_raw(ui->v, &pc, 1); }
+    else o->s1 = o->s2 = read_raw(ui->v, &pc, 0);
+    return 1;
+}

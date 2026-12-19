@@ -673,6 +673,8 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
     e->porta_s = bg->port_s;
     float glide_k = e->porta_on && e->porta_s > 0.f ? 1.f - expf(-(float)n / (e->porta_s * sr)) : 1.f;
 
+    uint32_t newest = 0;
+    e->live_age = 0;
     for (int vi = 0; vi < e->nvoices; vi++) {
         fm1anx_voice_t *v = &e->voice[vi];
         if (v->aeg.stage == 0) continue;
@@ -727,6 +729,14 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
                   + b.keytrk * ((float)v->note - 60.f) / 12.f + b.vcf_mod_oct * l2;
         float fc = clampf(exp2f(oct), 8.f, fminf(18000.f, sr * 0.45f));   /* AN1x top: self-osc at ~18 kHz */
         vcf_coef_t vc = vcf_coefs(fc, b.res, sr);
+        if (v->age >= newest) {                       /* the screen's live values: the newest voice's */
+            newest = v->age;
+            e->live_age = v->age;
+            e->live_cutoff = clampf((oct - 2.92599941f) * (127.f / 10.5f), 0.f, 127.f);   /* log2(7.6) */
+            e->live_pw[0] = clampf(pw1 * 128.f, 0.f, 127.f);
+            e->live_pw[1] = clampf(pw2 * 128.f, 0.f, 127.f);
+            e->live_sync = clampf(64.f + (b.alg >= 1 ? log2f(sync_mul) * 12.f : 0.f), 0.f, 127.f);
+        }
 
         float amp_vel = 1.f - (b.aeg_vel > 0 ? b.aeg_vel * (1.f - vel) : 0.f);
         float amp = b.volume * amp_vel * (1.f - b.vca_mod * 0.5f * (1.f - l2));

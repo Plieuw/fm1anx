@@ -74,6 +74,16 @@ build (0.1-b2): image 278 KB, SRAM 451 KB of 475 KB used (pool 343 KB, .data+.bs
 Empty slots play the own init voice `Basic Saw` (`firmware/an1x/an1x_init.c`, written from the parameter meanings;
 no Yamaha voice data).
 
+## Screen
+
+The AN1x's green backlit LCD on top: voice number and name, the SCENE 1 / SCENE 2 buttons (the edited scene
+filled), and where you are. Below it a soft-synth panel in AN1x blue, Serum-like: the four settings of the shown half
+as knobs. Each knob shows its value (blue arc, from the centre for bipolar settings), scene 1 and scene 2 as two marks
+outside the track, and its modulation live: the green outer ring spans how far it moved lately, the dot is where it
+sounds now (the newest voice's cutoff with FEG/LFO/key track, PW with PWM, sync pitch; other scene settings with the
+control matrix and Free EG). The other half as small knobs, the SCENE morph as a macro slider, then octave, tempo,
+arp and the level. The engine's display tap (`live_cutoff`, `live_pw`, `live_sync`) only reads: the sound is unchanged.
+
 ## Controls
 
 | Control | HOME (QUICK) | Menu page | STORE |
