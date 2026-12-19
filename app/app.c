@@ -712,6 +712,14 @@ int app_expect(const char *what, int *got)
     else if (!strcmp(what, "arp")) *got = vbuf[vcur].common[0x50] & 1;
     else if (!strcmp(what, "used0")) *got = slot_used(0);
     else if (!strcmp(what, "voices")) *got = eng.nvoices;
+    else if (!strncmp(what, "sum.", 4)) {         /* sum.N: a checksum of voice slot N as stored (host SysEx tests) */
+        int n = atoi(what + 4);
+        const uint8_t *p = n >= 0 && n < (int)(BANK_A_N + BANK_B_N) ? plat_data(slot_off((uint32_t)n)) : 0;
+        uint32_t h = 0;
+        if (!p) return 0;
+        for (uint32_t i = 0; i < offsetof(an1x_voice_t, have); i++) h = h * 31u + p[i];
+        *got = (int)(h & 0x7FFFFFFFu);
+    }
     else return 0;
     return 1;
 }
