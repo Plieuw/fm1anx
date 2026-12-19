@@ -69,5 +69,7 @@ plus the AN1x scene CCs (9 poly mode, 14–37 LFO/VCO/sync/PEG/FM, 39 noise, 50�
 A matrix slot with depth 0 ("Dirct" in the owner's manual) is direct control: once its source has been moved since
 the voice was loaded, the source value sets the target parameter absolutely (0…127, 2-byte targets over their full
 range). Scene slots apply for the scene the morph is closest to. The factory/backup voices use this for the eight
-assign knobs (e.g. Knob 5 → VCF Cutoff, Knob 6 → Resonance, Knob 8 → VarEF Dry:Wet).
+assign knobs. Most common targets in the user's 128-voice backup: Knob 1 AEG Attack, Knob 2 FEG Decay,
+Knob 3 Sync Pitch, Knob 4 VarEF Dry:Wet, Knob 5 VCF Cutoff (87×), Knob 6 Resonance (89×), Knob 7 Dly Return,
+Knob 8 Rev Return; it differs per voice.
 The common slots use their own parameter list: off, Common Volume, Common Pan, Vari Param, Dly Return, Rev Return.

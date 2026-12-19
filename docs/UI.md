@@ -69,7 +69,7 @@ SHIFT+A#4+F#5 = both. This replaces the "part A/B" of other firmware: on the AN1
 
 - **QUICK = the AN1x's eight knobs in Assign mode.** K1–K4 are Knob 1–4, K1–K4 on the second page are Knob 5–8
   (matrix sources 107–114). What each knob does comes from the voice's matrix, exactly as on the AN1x.
-- The display shows per knob the matrix target of the current scene (e.g. `K5 VCF Cutoff`, `K8 VarEF D:W`),
+- The display shows per knob the matrix target of the current scene (e.g. `K5 VCF Cutoff`, `K8 Rev Return`),
   read with `fm1anx_perf_knob_info()`. No matrix slot for a knob: `--`.
 - **Depth 0 = "Dirct" (direct control)**, as in the AN1x manual: the knob sets the parameter absolutely
   (value 0…127 over the knob travel). Other depths modulate around the stored value (−64…+63).
