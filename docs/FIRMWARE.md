@@ -112,6 +112,11 @@ stored" (`*` after the name).
 | user pattern `01 nn 00` | pattern nn+1, in flash |
 | current buffer `10 xx 00` | the edit buffer (parts not sent stay) |
 
+Every AN1x message is answered over USB: `F0 7D 41 4E 58 kind nn code F7` (kind 1 voice stored in slot nn, code 1 = bank B;
+2 pattern; 3 edit buffer; 0x7E too fast; 0x7F refused, code: 1 not AN1x, 2 cut short, 3 checksum, 4 size, 5 address,
+6 no slot in B, 7 flash). The site's `voices/` page (`app/site/voices.html`) sends a file and shows the answers.
+SysEx over Bluetooth and the jack goes the same way as USB's.
+
 A voice write erases one or two sectors (8–17 ms each, sound held). Sent faster than the flash takes them, the
 8 KiB ring overflows: the screen says `SYSEX TOO FAST`. An AN1x itself sends at MIDI speed (0.6 s a voice) and is
 fine; from a computer, leave ~50 ms between voices.

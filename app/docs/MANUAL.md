@@ -84,8 +84,10 @@ Send AN1x bulk dumps to the FM-1 over USB:
 - a user step-SEQ pattern (`01 nn 00`) goes into pattern memory, for the step SEQ's select modes;
 - the current buffer (`10 xx 00`) goes into the voice you are editing.
 
-Each voice is written to flash as it arrives. From a computer, leave about 50 ms between voices; if they come
-faster the screen says `SYSEX TOO FAST`.
+Each voice is written to flash as it arrives. The easiest way is the site's **Load AN1x voices** page: it sends a
+.syx or .mid a message at a time and shows, for each voice, the answer FM1ANX gives (stored in A003, or why not:
+checksum, wrong size, no such slot in bank B). From another SysEx tool, leave about 100 ms between voices; if they
+come faster the screen says `SYSEX TOO FAST`. SysEx works over USB, Bluetooth MIDI and the MIDI jack.
 
 ## MIDI
 

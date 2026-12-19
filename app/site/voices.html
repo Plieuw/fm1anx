@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FM1ANX · load AN1x voices</title>
+<!-- fm1anx: sends AN1x voice SysEx (.syx, or a .mid with the SysEx inside) to an FM-1 running FM1ANX over Web MIDI,
+     one message at a time, waiting for FM1ANX's answer to each (F0 7D 41 4E 58 kind nn code F7). plieuwski -->
+<style>
+  :root { --lcd: #9ec44a; --ink: #16260e; --panel: #0c121e; --track: #26344a; --blue: #2e80e6; --lblue: #78bcff;
+          --grn: #96e860; --txt: #cedcee; --dim: #687a94; --bad: #ff6a5a; }
+  body { margin: 0; background: var(--panel); color: var(--txt); font: 15px/1.5 system-ui, sans-serif; }
+  main { max-width: 640px; margin: 0 auto; padding: 16px; }
+  .lcd { background: var(--lcd); color: var(--ink); border-radius: 6px; padding: 10px 14px; box-shadow: inset 0 0 0 2px #84a83a; }
+  .lcd h1 { margin: 0; font-size: 20px; letter-spacing: .5px; }
+  .lcd p { margin: 2px 0 0; font-size: 13px; }
+  section { margin-top: 16px; padding: 12px 14px; border: 1px solid var(--track); border-radius: 8px; }
+  h2 { font-size: 14px; margin: 0 0 8px; color: var(--lblue); text-transform: uppercase; letter-spacing: 1px; }
+  button { background: var(--blue); color: #fff; border: 0; border-radius: 6px; padding: 8px 14px; font: inherit; cursor: pointer; }
+  button:disabled { background: var(--track); color: var(--dim); cursor: default; }
+  select, input[type=file] { font: inherit; color: var(--txt); background: #141c2c; border: 1px solid var(--track); border-radius: 6px; padding: 6px; max-width: 100%; }
+  .bar { height: 8px; background: var(--track); border-radius: 4px; overflow: hidden; margin: 10px 0; }
+  .bar div { height: 100%; width: 0; background: linear-gradient(90deg, var(--blue), var(--grn)); }
+  #log { height: 220px; overflow: auto; background: #080d16; border-radius: 6px; padding: 8px; font: 13px/1.45 ui-monospace, monospace; white-space: pre-wrap; }
+  .ok { color: var(--grn); } .bad { color: var(--bad); } .small { color: var(--dim); font-size: 13px; }
+  #status { min-height: 1.5em; }
+</style>
+</head>
+<body>
+<main>
+  <div class="lcd"><h1>FM1ANX · AN1x voices</h1><p>Send an AN1x voice set to your FM-1 over USB</p></div>
+
+  <section>
+    <h2>1 · FM-1</h2>
+    <p class="small">Chrome or Edge on a computer, the FM-1 running FM1ANX, connected by USB. Close other pages and apps that use its MIDI port.
+      On the FM-1, choose a voice in the bank the voices should go to: <b>A</b> (128) or <b>B</b> (64).</p>
+    <button id="connect">Connect</button>
+    <select id="port" hidden></select>
+    <p id="status" role="status"></p>
+  </section>
+
+  <section>
+    <h2>2 · Voices</h2>
+    <p><input type="file" id="file" accept=".syx,.mid,.midi"></p>
+    <p id="builtin" hidden><button id="usebuiltin" class="plain">Use the built-in set</button> <span id="builtinname" class="small"></span></p>
+    <p id="fileinfo" class="small"></p>
+    <button id="send" disabled>Send to the FM-1</button>
+    <div class="bar"><div id="bar"></div></div>
+    <div id="log" aria-live="polite"></div>
+  </section>
+  <p class="small">FM1ANX answers every AN1x message: stored, or why not. Nothing is uploaded anywhere: the file stays on this computer.
+    <a href="../" style="color:var(--lblue)">Back to FM1ANX</a></p>
+</main>
+<script>
+"use strict";
+const BUILTIN = /*BUILTIN*/null;       /* a private page may carry a set: { name, msgs: [base64 SysEx, ...] } */
+const $ = (id) => document.getElementById(id);
+let midi = null, out = null, msgs = [], setName = "", sending = false;
+const acks = [];
+let ackWait = null;
+
+function log(t, cls) {
+  const el = $("log"), d = document.createElement("div");
+  d.textContent = t; if (cls) d.className = cls;
+  el.append(d); el.scrollTop = el.scrollHeight;
+}
+const say = (t) => { $("status").textContent = t; };
+
+/* every F0 43 .. 5C .. F7 message: from a .syx as it is, or from the SysEx events of a Standard MIDI File */
+function anxMessages(b) {
+  const res = [];
+  const isMid = b[0] === 0x4D && b[1] === 0x54 && b[2] === 0x68 && b[3] === 0x64;
+  for (let i = 0; i < b.length; i++) {
+    if (b[i] !== 0xF0) continue;
+    if (isMid) {
+      let s = i + 1, n = 0;
+      while (s < b.length) { const c = b[s++]; n = (n << 7) | (c & 0x7F); if (c < 0x80) break; }
+      if (s + n > b.length || b[s + n - 1] !== 0xF7) continue;
+      const m = new Uint8Array(n + 1); m[0] = 0xF0; m.set(b.subarray(s, s + n), 1);
+      if (m[1] === 0x43 && m[3] === 0x5C) { res.push(m); i = s + n - 1; }
+    } else {
+      const e = b.indexOf(0xF7, i + 1);
+      if (e < 0) break;
+      const m = b.slice(i, e + 1);
+      if (m[1] === 0x43 && m[3] === 0x5C) res.push(m);
+      i = e;
+    }
+  }
+  return res;
+}
+function describe(m) {                 /* what a message is, by its address */
+  const ah = m[6], am = m[7];
+  if (ah === 0x11) return `user voice ${am + 1}`;
+  if (ah === 0x01) return `pattern ${am + 1}`;
+  if (ah === 0x10) return "edit buffer";
+  return `address ${ah.toString(16)} ${am.toString(16)}`;
+}
+function name10(m) {                   /* a user voice's name: the first 10 data bytes */
+  if (m[6] !== 0x11 && !(m[6] === 0x10 && m[7] === 0)) return "";
+  return String.fromCharCode(...m.slice(9, 19)).replace(/[^\x20-\x7e]/g, "").trim();
+}
+function setMsgs(list, name) {
+  msgs = list; setName = name;
+  const v = list.filter((m) => m[6] === 0x11).length, p = list.filter((m) => m[6] === 0x01).length;
+  $("fileinfo").textContent = list.length ? `${name}: ${list.length} AN1x messages (${v} voices, ${p} patterns)` : `${name}: no AN1x SysEx in it`;
+  $("send").disabled = !(out && msgs.length) || sending;
+}
+
+const ERR = { 1: "not AN1x", 2: "cut short", 3: "checksum", 4: "wrong size", 5: "address not handled", 6: "no such slot in bank B (B holds 64)", 7: "flash write failed" };
+function onMidi(e) {
+  const d = e.data;
+  if (d.length >= 9 && d[0] === 0xF0 && d[1] === 0x7D && d[2] === 0x41 && d[3] === 0x4E && d[4] === 0x58) {
+    const a = { kind: d[5], nn: d[6], code: d[7] };
+    if (ackWait) { const w = ackWait; ackWait = null; w(a); } else acks.push(a);
+  }
+}
+const waitAck = (ms) => new Promise((res) => {
+  if (acks.length) return res(acks.shift());
+  const t = setTimeout(() => { ackWait = null; res(null); }, ms);
+  ackWait = (a) => { clearTimeout(t); res(a); };
+});
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function ports() {
+  const sel = $("port"), list = [...midi.outputs.values()].filter((o) => o.state !== "disconnected" && !/bluetooth/i.test(o.name || ""));
+  const keep = out && out.id;
+  sel.replaceChildren(...list.map((o) => { const op = document.createElement("option"); op.value = o.id; op.textContent = o.name; return op; }));
+  const best = list.find((o) => o.id === keep) || list.find((o) => /fm1anx/i.test(o.name)) || list.find((o) => /fm-?1|felucca/i.test(o.name)) || list[0];
+  sel.hidden = !list.length;
+  pick(best);
+}
+function pick(o) {
+  out = o || null;
+  if (o) $("port").value = o.id;
+  for (const i of midi.inputs.values()) i.onmidimessage = (out && (i.name === out.name || i.name.replace(/\s+\d+$/, "") === out.name.replace(/\s+\d+$/, ""))) ? onMidi : null;
+  say(out ? `Port: ${out.name}${/fm1anx/i.test(out.name) ? "" : "  (not named FM1ANX: is FM1ANX running?)"}` : "No MIDI output. Connect the FM-1 by USB.");
+  $("send").disabled = !(out && msgs.length) || sending;
+}
+$("connect").addEventListener("click", async () => {
+  if (!navigator.requestMIDIAccess) { say("This browser has no Web MIDI: use Chrome or Edge on a computer."); return; }
+  try { midi = await navigator.requestMIDIAccess({ sysex: true }); }
+  catch (e) { say("MIDI with SysEx was not allowed. Allow it for this page (the lock or MIDI icon by the address) and press Connect again."); return; }
+  midi.onstatechange = () => ports();
+  ports();
+});
+$("port").addEventListener("change", () => pick(midi.outputs.get($("port").value)));
+$("file").addEventListener("change", async () => {
+  const f = $("file").files[0];
+  if (f) setMsgs(anxMessages(new Uint8Array(await f.arrayBuffer())), f.name);
+});
+if (BUILTIN) {
+  $("builtin").hidden = false;
+  $("builtinname").textContent = BUILTIN.name;
+  $("usebuiltin").addEventListener("click", () => setMsgs(BUILTIN.msgs.map((b) => Uint8Array.from(atob(b), (c) => c.charCodeAt(0))), BUILTIN.name));
+}
+
+$("send").addEventListener("click", async () => {
+  if (!out || !msgs.length) return;
+  sending = true; $("send").disabled = true; acks.length = 0;
+  let ok = 0, bad = 0, silent = 0, answering = false;
+  log(`Sending ${setName} to ${out.name}`);
+  for (let i = 0; i < msgs.length; i++) {
+    const m = msgs[i];
+    try { out.send(m); } catch (e) { log(`${describe(m)}: not sent (${e.message})`, "bad"); bad++; continue; }
+    const a = await waitAck(answering ? 1500 : (i === 0 ? 3000 : 400));
+    if (a && a.kind === 1) { ok++; answering = true; log(`${a.code ? "B" : "A"}${String(a.nn + 1).padStart(3, "0")}  ${name10(m)}  stored`, "ok"); }
+    else if (a && a.kind === 2) { ok++; answering = true; log(`pattern ${a.nn + 1} stored`, "ok"); }
+    else if (a && a.kind === 3) { ok++; answering = true; log("edit buffer loaded", "ok"); }
+    else if (a && a.kind === 0x7E) { bad++; answering = true; log("FM1ANX: too fast, it dropped bytes. Waiting, then going on more slowly.", "bad"); await sleep(1000); }
+    else if (a && a.kind === 0x7F) { bad++; answering = true; log(`${describe(m)} ${name10(m)}: refused, ${ERR[a.code] || "code " + a.code}`, "bad"); }
+    else {
+      silent++;
+      if (i === 0) log("No answer from FM1ANX. Check that the FM-1 runs FM1ANX (0.1-b10 or later answers) on this port. Going on, slowly.", "bad");
+      await sleep(250);
+    }
+    $("bar").style.width = `${((i + 1) * 100) / msgs.length}%`;
+    say(`${i + 1} of ${msgs.length}`);
+  }
+  log(`Done: ${ok} stored${bad ? `, ${bad} refused` : ""}${silent ? `, ${silent} without an answer` : ""}.`, bad || silent ? "bad" : "ok");
+  say(ok ? "Done. Turn PRESET on the FM-1 to play them." : "Nothing was stored: see the log.");
+  sending = false; $("send").disabled = false;
+});
+</script>
+</body>
+</html>

@@ -55,10 +55,11 @@
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     ui.say("Waiting for FM1ANX to start…");
     let out = null;
-    for (let t = 0; t < 40 && !out; t++) {
+    for (let t = 0; t < 40 && !out; t++) {   /* FM1ANX's port: by its name, else an FM-1's usual one, else the only one */
       await sleep(500);
-      for (const o of midi.outputs.values())
-        if (o.state !== "disconnected" && /fm1anx/i.test(o.name || "") && !/bluetooth/i.test(o.name || "")) out = o;
+      const outs = [...midi.outputs.values()].filter((o) => o.state !== "disconnected" && !/bluetooth/i.test(o.name || ""));
+      out = outs.find((o) => /fm1anx/i.test(o.name || "")) || (t > 10 && (outs.find((o) => /fm-?1|felucca/i.test(o.name || ""))
+            || (outs.length === 1 ? outs[0] : null))) || null;
     }
     if (!out) { ui.say("FM1ANX's MIDI port did not show up: send the file yourself (50-100 ms between messages)."); return; }
     await sleep(2500);                   /* its first start sets up its store */

@@ -106,6 +106,10 @@ static void midi_in(void)                /* render: every packet that came in (S
             else if (st == 0xFCu) fm1anx_perf_stop(&pf);
             break;
         }
+        if (port != PORT_USB) {          /* SysEx over Bluetooth or the jack: its packets' bytes into the same ring */
+            uint32_t cin = pkt & 0x0Fu, nb = cin == 0x4u || cin == 0x7u ? 3u : cin == 0x6u ? 2u : cin == 0x5u ? 1u : 0u;
+            for (uint32_t i = 0; i < nb; i++) app_sysex_byte((uint8_t)(pkt >> (8u + 8u * i)));
+        }
         if (st != 0xF8u && st != 0xFEu) midi_count++;
     }
 }
@@ -337,38 +341,69 @@ void app_sysex_byte(uint8_t b)           /* USB interrupt: keep it short */
     anx_sx_w = w + 1;
 }
 
+/* the answer to every AN1x message, so a loader page can show what landed (and where it went wrong):
+ *   F0 7D 41 4E 58 kind nn code F7   ("ANX"; 7D: the ID for non-commercial use)
+ *   kind 1 user voice stored in slot nn (0-127 bank A, then B), 2 pattern nn stored, 3 edit buffer, 0x7E too fast,
+ *   0x7F refused: code = the parser's result (1 not AN1x, 2 truncated, 3 checksum, 4 size, 5 address), 6 no slot,
+ *   7 flash */
+static void sysex_ack(int kind, int nn, int code)
+{
+    uint8_t m[9] = {0xF0, 0x7D, 0x41, 0x4E, 0x58, (uint8_t)(kind & 127), (uint8_t)(nn & 127), (uint8_t)(code & 127), 0xF7};
+    plat_midi_send(0x04u | (uint32_t)m[0] << 8 | (uint32_t)m[1] << 16 | (uint32_t)m[2] << 24, TO_USB);
+    plat_midi_send(0x04u | (uint32_t)m[3] << 8 | (uint32_t)m[4] << 16 | (uint32_t)m[5] << 24, TO_USB);
+    plat_midi_send(0x07u | (uint32_t)m[6] << 8 | (uint32_t)m[7] << 16 | (uint32_t)m[8] << 24, TO_USB);
+}
+
+static uint32_t sx_in_bytes, sx_ok, sx_bad;      /* for the screen and the host checks */
+
 static void sysex_poll(void)
 {
+    static const char *const ERR[] = {"OK", "NOT AN1X", "CUT SHORT", "CHECKSUM", "WRONG SIZE", "ADDRESS ?"};
     an1x_sysex_info_t info;
     int budget = 4096;
-    if (anx_sx_over) { anx_sx_over = 0; app_say("SYSEX", "TOO FAST"); }
+    if (anx_sx_over) { anx_sx_over = 0; app_say("SYSEX", "TOO FAST"); sysex_ack(0x7E, 0, 0); }
     while (anx_sx_r != anx_sx_w && budget--) {
         uint8_t b = anx_sx_ring[anx_sx_r % ANX_SX_RING];
         if (b == 0xF0u) memcpy(&anx_sx_voice, &vbuf[vcur], sizeof anx_sx_voice);   /* parts not sent stay as they are */
         anx_sx_r++;
+        sx_in_bytes++;
         if (!an1x_sysex_rx_byte(&anx_sx_rx, b, &anx_sx_voice, &info)) continue;
-        if (info.result != AN1X_OK) { app_say("SYSEX", "ERROR"); continue; }
+        if (info.result != AN1X_OK) {
+            if (info.result == AN1X_ERR_NOT_AN1X) continue;        /* other gear's SysEx: not ours, no word */
+            sx_bad++;
+            app_say("SYSEX", info.result < 6 ? ERR[info.result] : "ERROR");
+            sysex_ack(0x7F, info.user_voice >= 0 ? info.user_voice : 0, info.result);
+            continue;
+        }
         if (info.user_pattern >= 0) {
             if (flash_write(PAT_OFF + (uint32_t)info.user_pattern * AN1X_SEQ_SIZE, info.data, AN1X_SEQ_SIZE) == 0) {
                 char t[8] = "P"; int_text(info.user_pattern + 1, t + 1);
                 app_say("PATTERN IN", t);
-            }
+                sx_ok++;
+                sysex_ack(2, info.user_pattern, 0);
+            } else { sx_bad++; app_say("SYSEX", "FLASH ERR"); sysex_ack(0x7F, info.user_pattern, 7); }
         } else if (info.user_voice >= 0) {
             uint32_t bank0 = set.voice < BANK_A_N ? 0u : BANK_A_N, nmax = bank0 ? BANK_B_N : BANK_A_N, idx;
             char t[6], nm[AN1X_NAME_LEN + 1];
-            if ((uint32_t)info.user_voice >= nmax) { app_say("SYSEX", "NO SLOT"); continue; }
+            if ((uint32_t)info.user_voice >= nmax) { sx_bad++; app_say("SYSEX", "NO SLOT IN B"); sysex_ack(0x7F, info.user_voice, 6); continue; }
             idx = bank0 + (uint32_t)info.user_voice;
             anx_sx_voice.have |= info.updated;
-            if (flash_write(slot_off(idx), &anx_sx_voice, sizeof anx_sx_voice)) { app_say("SYSEX", "FLASH ERR"); continue; }
+            if (flash_write(slot_off(idx), &anx_sx_voice, sizeof anx_sx_voice)) {
+                sx_bad++; app_say("SYSEX", "FLASH ERR"); sysex_ack(0x7F, info.user_voice, 7); continue;
+            }
             voice_label(idx, t);
             an1x_voice_name(&anx_sx_voice, nm);
             app_say(t, nm);
+            sx_ok++;
+            sysex_ack(1, (int)idx & 127, idx >= BANK_A_N);
             if (idx == set.voice && !ui.vdirty && render_has_taken()) voice_load(idx);
         } else if (info.updated) {       /* the current buffer: straight into the edit buffer */
             memcpy(&vbuf[vcur], &anx_sx_voice, sizeof anx_sx_voice);
             post(AEV_REFRESH, 0, 0, 0.f);
             ui.vdirty = 1;
+            sx_ok++;
             app_say("SYSEX", "EDIT BUF");
+            sysex_ack(3, 0, info.updated);
         }
     }
 }
@@ -1006,6 +1041,8 @@ int app_expect(const char *what, int *got)
     else if (!strcmp(what, "arp")) *got = vbuf[vcur].common[0x50] & 1;
     else if (!strcmp(what, "used0")) *got = slot_used(0);
     else if (!strcmp(what, "voices")) *got = eng.nvoices;
+    else if (!strcmp(what, "sx_ok")) *got = (int)sx_ok;
+    else if (!strcmp(what, "sx_bad")) *got = (int)sx_bad;
     else if (!strcmp(what, "list")) *got = ui.list ? ui.lp : -99;
     else if (!strcmp(what, "lbank")) *got = ui.lbank;
     else if (!strcmp(what, "pitch")) *got = vbuf[vcur].scene[0][AN1X_S_VCO1 + AN1X_VCO_PITCH];

@@ -78,6 +78,7 @@ jobs:
         run: |
           base/.venv/bin/python base/tools/make_site.py app "app/build/fm1anx-$V.fwsc" "$V" site
           python3 tools/patch_installer.py site
+          mkdir -p site/voices && cp app/site/voices.html site/voices/index.html
           if [ "${{ vars.PUBLISH_SITE }}" = "false" ]; then
             rm -rf site && mkdir site
             printf '%s\n' '<!doctype html><meta charset="utf-8"><title>fm1anx</title>' \

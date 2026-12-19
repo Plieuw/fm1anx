@@ -12,6 +12,8 @@ This is version {{VERSION}}. You install it at your own risk, and the installer 
 - [Try it in the browser](emu/). Play it right here, with sound. It runs the same code as the FM-1.
 - [Install](install/) it from Chrome or Edge, with the FM-1 connected by USB. The installer can also load an AN1x
   voice file of yours (.syx, or .mid with AN1x SysEx as on AN1x voice disks) into bank A right after the install.
+- [Load AN1x voices](voices/): send an AN1x voice set (.syx or .mid) to FM1ANX any time; it shows each voice as
+  it is stored.
 - The [Manual](manual/) explains the screen, the controls, storing voices and SysEx.
 - [Download {{PKG}}](firmware/{{PKG}}) for the command-line installer of fm1-base: `python3 tools/fm1_install.py {{PKG}}`.
 - The [Source](https://github.com/Plieuw/fm1anx) is GPL-3.0. It's built on fm1-base and felucca-bsp (MPL-2.0),
