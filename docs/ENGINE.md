@@ -75,6 +75,6 @@ Listening test: `make build/reso_demo && ./build/reso_demo x reso.wav` (saw C2, 
 
 ## Not yet built
 - Control matrix (16 slots per scene): meaning of the source/destination numbers still unknown
-- Common: portamento, unison/layer, effects (variation, delay, reverb)
+- Common: portamento, unison/layer (effects: see FX.md)
 - Free EG, arp, step seq (data is already loaded)
 - FM-1 platform layer: audio output, keys, knobs, display, BLE MIDI, written new

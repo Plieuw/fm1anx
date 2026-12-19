@@ -23,7 +23,7 @@ The AN1x v1.04 firmware serves only as a reference for structure and feel (see `
 - **Scene A/B morph**: every engine parameter lives twice and is blended per block by a morph value (mod wheel / knob / ribbon via MIDI)
 - Free EG: 4-lane knob recorder, synced to tempo
 - Arp (classic modes + a few pattern-based types) and a step SEQ with a CC lane
-- Variation FX (dist/overdrive/chorus/phaser), delay, reverb, as CPU allows
+- [x] Effects: 17 variation, 3-band EQ, 9 delay, 12 reverb types (FX.md)
 
 ## Phase 3: FM-1 integration
 - Own platform layer, written new (no HAWK CHUA code): audio out, keys, knobs, display, BLE MIDI

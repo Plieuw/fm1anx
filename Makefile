@@ -5,9 +5,9 @@ build/test_sysex: tests/test_sysex.c firmware/an1x/an1x_sysex.c firmware/an1x/an
 	@mkdir -p build
 	$(CC) $(CFLAGS) -I firmware/an1x tests/test_sysex.c firmware/an1x/an1x_sysex.c -o $@
 
-build/render: tests/render.c firmware/engine/fm1anx_engine.c firmware/engine/fm1anx_engine.h firmware/an1x/an1x_sysex.c
+build/render: tests/render.c firmware/engine/fm1anx_engine.c firmware/engine/fm1anx_engine.h firmware/engine/fm1anx_fx.c firmware/engine/fm1anx_fx.h firmware/an1x/an1x_sysex.c
 	@mkdir -p build
-	$(CC) $(CFLAGS) -I firmware/an1x -I firmware/engine tests/render.c firmware/engine/fm1anx_engine.c firmware/an1x/an1x_sysex.c -lm -o $@
+	$(CC) $(CFLAGS) -I firmware/an1x -I firmware/engine tests/render.c firmware/engine/fm1anx_engine.c firmware/engine/fm1anx_fx.c firmware/an1x/an1x_sysex.c -lm -o $@
 
 render: build/render
 

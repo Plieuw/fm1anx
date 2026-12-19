@@ -515,6 +515,10 @@ static void render_block(fm1anx_engine_t *e, float *out, int n)
             out[i] += o;
         }
         if (v->aeg.stage == 0) { v->note = -1; v->gate = 0; }
+        /* denormal guard (see fm1anx_fx.c) */
+        float *st[] = { &v->o1.lp, &v->o2.lp, &v->hpf, &v->fb, &v->dc_x, &v->dc_y, &v->vcf.low, &v->vcf.band,
+                        &v->vcf.y[0], &v->vcf.y[1], &v->vcf.y[2], &v->vcf.y[3] };
+        for (unsigned k = 0; k < sizeof st / sizeof st[0]; k++) if (fabsf(*st[k]) < 1e-15f) *st[k] = 0.f;
     }
     for (int i = 0; i < n; i++) out[i] = soft(out[i] * e->out_gain * 3.f) * (1.f / 1.1f);
 }

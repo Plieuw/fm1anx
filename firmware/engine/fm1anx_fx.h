@@ -1,0 +1,84 @@
+/* fm1anx_fx.h - AN1x / XG-era Yamaha effect chain, written from scratch:
+ *   VCO engine (mono) -> Variation (insertion) -> 3-band EQ -> Delay + Reverb (send/return)
+ * 1997 Yamaha effect-DSP style: delay memory is 16-bit (saturating), chorus taps
+ * use linear interpolation, reverb after Dattorro (JAES 1997) with per-type sizes.
+ * No malloc: the whole state is one struct (~270 KB at 48 kHz with the defaults
+ * below); place it in PSRAM on the FM-1 or lower the lengths.
+ * plieuwski
+ */
+#ifndef FM1ANX_FX_H
+#define FM1ANX_FX_H
+
+#include <stdint.h>
+#include "an1x_voice.h"
+
+#ifndef FM1ANX_FX_DLY_LEN
+#define FM1ANX_FX_DLY_LEN 36000      /* per channel, 0.75 s at 48 kHz */
+#endif
+#ifndef FM1ANX_FX_VAR_LEN
+#define FM1ANX_FX_VAR_LEN 4096       /* chorus/flanger/pitch, ~85 ms */
+#endif
+#ifndef FM1ANX_FX_REV_LEN
+#define FM1ANX_FX_REV_LEN 60000      /* all reverb delay lines together */
+#endif
+
+typedef struct { int16_t *buf; uint32_t len, w; } fx_line_t;
+typedef struct { float b0, b1, b2, a1, a2, z1, z2; } fx_biquad_t;
+
+enum { FX_VAR_CHORUS1, FX_VAR_CHORUS2, FX_VAR_FLANGER, FX_VAR_SYMPHONIC, FX_VAR_PHASER,
+       FX_VAR_AUTOPAN, FX_VAR_ROTARY, FX_VAR_PITCH, FX_VAR_EXCITER, FX_VAR_COMP, FX_VAR_WAH,
+       FX_VAR_DIST, FX_VAR_OVERDRIVE, FX_VAR_AMPSIM, FX_VAR_DIST_ROT, FX_VAR_COMP_DIST,
+       FX_VAR_WAH_DIST, FX_VAR_COUNT };
+enum { FX_DLY_LCR, FX_DLY_LR, FX_DLY_ECHO, FX_DLY_CROSS, FX_DLY_TEMPO,
+       FX_DLY_ER1, FX_DLY_ER2, FX_DLY_GATE, FX_DLY_REVERSE, FX_DLY_COUNT };
+enum { FX_REV_HALL1, FX_REV_HALL2, FX_REV_HALL3, FX_REV_ROOM1, FX_REV_ROOM2, FX_REV_STAGE1,
+       FX_REV_STAGE2, FX_REV_PLATE, FX_REV_WHITEROOM, FX_REV_TUNNEL, FX_REV_CANYON,
+       FX_REV_BASEMENT, FX_REV_COUNT };
+
+/* decoded settings in real units (filled from the AN1x common block, or by hand) */
+typedef struct {
+    int   var_type; float var_wet, var_rate, var_depth, var_fb, var_delay_ms, var_drive, var_tone;
+    int   eq_on; float eq_f[3], eq_g[3], eq_q;
+    int   dly_type; float dly_return, dly_ms[4], dly_fb, dly_fb2, dly_clevel, dly_damp;
+    int   rev_type; float rev_return, rev_time, rev_damp, rev_diffusion, rev_predelay_ms,
+          rev_er, rev_hpf_hz, rev_lpf_hz;
+    int   serial;                    /* delay feeds reverb */
+} fm1anx_fx_settings_t;
+
+typedef struct {
+    float sr;
+    fm1anx_fx_settings_t s;
+    /* variation */
+    int16_t var_mem[2][FM1ANX_FX_VAR_LEN];
+    fx_line_t var_l, var_r;
+    float lfo, lfo2, env, ap[2][10], ap_fb, wah_low, wah_band, pitch_ph, rot_horn, rot_drum,
+          rot_xover, ex_hp, ex_lp, cab[2], pre_hp;
+    /* eq */
+    fx_biquad_t eq[2][3];
+    /* delay */
+    int16_t dly_mem[2][FM1ANX_FX_DLY_LEN];
+    fx_line_t dly_l, dly_r;
+    float dly_lp[2];
+    /* reverb (Dattorro-style tank) */
+    int16_t rev_mem[FM1ANX_FX_REV_LEN];
+    fx_line_t rl[14];
+    float rev_bw, rev_damp_st[2], rev_tank_fb[2], rev_lfo, rev_hp[2], rev_lp[2];
+    float rev_size, rev_decay, rev_damp_k, rev_er_gain, rev_diff_in, rev_diff_tank;
+    float rot_horn_ph, rot_drum_ph, rot_speed;
+    /* precomputed coefficients (fm1anx_fx_apply) */
+    float k_rev_hg, k_rev_lg, k_dist_hp, k_cab, k_xover, k_ex, k_att3, k_rel150, k_att4, k_rel80, k_rot_slew;
+    /* block LFO values, linearly interpolated per sample */
+    float bl_s0[2], bl_c0[2], bl_l2[2], bl_horn_s[2], bl_horn_c[2], bl_drum[2], bl_rev[2], bl_phc, bl_wah_f;
+    int   rev_built_type; float rev_built_sr;
+} fm1anx_fx_t;
+
+void fm1anx_fx_init(fm1anx_fx_t *fx, float sample_rate);
+/* decode the AN1x common block (variation, EQ, delay, reverb) into settings */
+void fm1anx_fx_from_patch(fm1anx_fx_t *fx, const an1x_voice_t *patch);
+void fm1anx_fx_apply(fm1anx_fx_t *fx);                 /* after editing fx->s by hand */
+/* variation dry/wet from scene byte 0x42 (1 dry, 64 D=W, 127 wet); call per block */
+void fm1anx_fx_set_var_drywet(fm1anx_fx_t *fx, float raw);
+/* mono in -> stereo out (in may alias outl) */
+void fm1anx_fx_process(fm1anx_fx_t *fx, const float *in, float *outl, float *outr, int n);
+
+#endif

@@ -10,7 +10,8 @@ a multimode filter, Free EG and above all **scene morphing**. The DSP engine is 
 - `docs/VOICE_FORMAT.md`: the AN1x voice block, field by field
 - `docs/SYSEX.md`: loading AN1x patches (.syx) via SysEx
 - `docs/ENGINE.md`: the engine and how each AN1x parameter is mapped
-- `firmware/engine/`: the synth engine (`make render` renders a .syx patch to WAV)
+- `docs/FX.md`: the effects (variation, EQ, delay, reverb) in XG-era Yamaha style
+- `firmware/engine/`: the synth engine + effects (`make render` renders a .syx patch to a stereo WAV)
 - `firmware/an1x/`: AN1x voice struct + SysEx receiver (`make test`)
 - `tools/an1x_extract.py`: inspect your own AN1x firmware dump (un-swap, voices, strings)
 

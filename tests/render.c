@@ -1,5 +1,5 @@
 /* Host renderer: play an AN1x voice from a .syx through the fm1anx engine.
- *   ./build/render file.syx VOICE out.wav     (VOICE = 1..128)
+ *   ./build/render file.syx VOICE out.wav [dry]   (VOICE = 1..128, stereo, with AN1x effects unless "dry")
  * Plays: a chord, a short melody, then one held note while morphing scene 1 -> 2.
  * Prints peak/RMS/NaN count and render speed.
  */
@@ -10,6 +10,7 @@
 #include <time.h>
 #include "an1x_sysex.h"
 #include "fm1anx_engine.h"
+#include "fm1anx_fx.h"
 
 #define SR 48000
 
@@ -42,9 +43,14 @@ int main(int argc, char **argv)
     static fm1anx_engine_t eng;
     fm1anx_init(&eng, SR, 8);
     fm1anx_set_patch(&eng, &patch);
+    static fm1anx_fx_t fx;
+    fm1anx_fx_init(&fx, SR);
+    int use_fx = !(argc > 4 && strcmp(argv[4], "dry") == 0);
+    if (use_fx) fm1anx_fx_from_patch(&fx, &patch);
 
     const int total = SR * 12;
     float *out = calloc((size_t)total, sizeof(float));
+    float *outr = calloc((size_t)total, sizeof(float));
     struct { float t; int on, note, vel; } ev[] = {
         {0.0f,1,48,100},{0.0f,1,55,90},{0.0f,1,60,90},{0.0f,1,64,80},
         {2.0f,0,48,0},{2.0f,0,55,0},{2.0f,0,60,0},{2.0f,0,64,0},
@@ -63,25 +69,34 @@ int main(int argc, char **argv)
         fm1anx_set_morph(&eng, t < 7.f ? 0.f : (t - 7.f) / 3.f);    /* morph sweep 7..10 s */
         int m = total - pos < FM1ANX_BLOCK ? total - pos : FM1ANX_BLOCK;
         fm1anx_render(&eng, out + pos, m);
+        if (use_fx) {
+            fm1anx_fx_set_var_drywet(&fx, eng.s.v[0x42]);    /* scene byte 0x42 = variation D:W */
+            fm1anx_fx_process(&fx, out + pos, out + pos, outr + pos, m);
+        } else memcpy(outr + pos, out + pos, sizeof(float) * (size_t)m);
     }
     double secs = (double)(clock() - t0) / CLOCKS_PER_SEC;
 
     double peak = 0, rms = 0; int nans = 0;
     for (int i = 0; i < total; i++) {
         if (!isfinite(out[i])) { nans++; out[i] = 0; }
-        double a = fabs(out[i]); if (a > peak) peak = a; rms += out[i] * out[i];
+        if (!isfinite(outr[i])) { nans++; outr[i] = 0; }
+        double a = fmax(fabs(out[i]), fabs(outr[i])); if (a > peak) peak = a; rms += out[i] * out[i];
     }
     rms = sqrt(rms / total);
 
     FILE *f = fopen(argv[3], "wb");
-    fwrite("RIFF", 1, 4, f); put32(f, 36 + total * 2); fwrite("WAVEfmt ", 1, 8, f);
-    put32(f, 16); put16(f, 1); put16(f, 1); put32(f, SR); put32(f, SR * 2); put16(f, 2); put16(f, 16);
-    fwrite("data", 1, 4, f); put32(f, total * 2);
-    for (int i = 0; i < total; i++) put16(f, (int)lrintf(fmaxf(-1.f, fminf(1.f, out[i])) * 32767.f));
+    fwrite("RIFF", 1, 4, f); put32(f, 36 + total * 4); fwrite("WAVEfmt ", 1, 8, f);
+    put32(f, 16); put16(f, 1); put16(f, 2); put32(f, SR); put32(f, SR * 4); put16(f, 4); put16(f, 16);
+    fwrite("data", 1, 4, f); put32(f, total * 4);
+    for (int i = 0; i < total; i++) {
+        put16(f, (int)lrintf(fmaxf(-1.f, fminf(1.f, out[i])) * 32767.f));
+        put16(f, (int)lrintf(fmaxf(-1.f, fminf(1.f, outr[i])) * 32767.f));
+    }
     fclose(f);
 
-    printf("%3s %-10s peak %.2f rms %.3f nan %d  speed %.0fx realtime\n",
-           argv[2], name, peak, rms, nans, 12.0 / secs);
-    free(out);
+    printf("%3s %-10s var %2d dly %d(%.2f) rev %2d(%.2f) peak %.2f rms %.3f nan %d  speed %.0fx realtime\n",
+           argv[2], name, fx.s.var_type, fx.s.dly_type, fx.s.dly_return, fx.s.rev_type, fx.s.rev_return,
+           peak, rms, nans, 12.0 / secs);
+    free(out); free(outr);
     return nans != 0;
 }
