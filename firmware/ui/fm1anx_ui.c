@@ -4,7 +4,7 @@
 #include "fm1anx_ui.h"
 #include "fm1anx_perf.h"
 #include "fm1anx_fmt.h"
-#include <string.h>
+#include "fm1anx_mem.h"
 
 enum { AR_NONE, AR_SCENE, AR_COMMON, AR_SEQ, AR_UI };
 enum { FM_NUM, FM_LIST, FM_NOTE, FM_MXSRC, FM_MXPAR, FM_CMXPAR, FM_FEPAR, FM_TEMPO, FM_VELPCT, FM_FELEN, FM_FESW,

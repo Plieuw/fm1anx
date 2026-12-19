@@ -265,32 +265,32 @@ static void edited(int flags)
  *   current buffer (10 xx 00): into the edit buffer
  *   user voice nn (11 nn 00): into slot nn of the bank shown (A 1-128, B 1-64)
  *   user pattern nn (01 nn 00): into pattern memory */
-#define SX_RING 8192u
-static uint8_t sx_ring[SX_RING];
-static volatile uint32_t sx_w, sx_r;
-static volatile uint8_t sx_over;
-static uint8_t sx_buf[AN1X_SYSEX_MAX];
-static an1x_sysex_rx_t sx_rx;
-static an1x_voice_t sx_voice;
+#define ANX_SX_RING 8192u
+static uint8_t anx_sx_ring[ANX_SX_RING];
+static volatile uint32_t anx_sx_w, anx_sx_r;
+static volatile uint8_t anx_sx_over;
+static uint8_t anx_sx_buf[AN1X_SYSEX_MAX];
+static an1x_sysex_rx_t anx_sx_rx;
+static an1x_voice_t anx_sx_voice;
 
 void app_sysex_byte(uint8_t b)           /* USB interrupt: keep it short */
 {
-    uint32_t w = sx_w;
-    if (w - sx_r >= SX_RING) { sx_over = 1; return; }
-    sx_ring[w % SX_RING] = b;
-    sx_w = w + 1;
+    uint32_t w = anx_sx_w;
+    if (w - anx_sx_r >= ANX_SX_RING) { anx_sx_over = 1; return; }
+    anx_sx_ring[w % ANX_SX_RING] = b;
+    anx_sx_w = w + 1;
 }
 
 static void sysex_poll(void)
 {
     an1x_sysex_info_t info;
     int budget = 4096;
-    if (sx_over) { sx_over = 0; app_say("SYSEX", "TOO FAST"); }
-    while (sx_r != sx_w && budget--) {
-        uint8_t b = sx_ring[sx_r % SX_RING];
-        if (b == 0xF0u) memcpy(&sx_voice, &vbuf[vcur], sizeof sx_voice);   /* parts not sent stay as they are */
-        sx_r++;
-        if (!an1x_sysex_rx_byte(&sx_rx, b, &sx_voice, &info)) continue;
+    if (anx_sx_over) { anx_sx_over = 0; app_say("SYSEX", "TOO FAST"); }
+    while (anx_sx_r != anx_sx_w && budget--) {
+        uint8_t b = anx_sx_ring[anx_sx_r % ANX_SX_RING];
+        if (b == 0xF0u) memcpy(&anx_sx_voice, &vbuf[vcur], sizeof anx_sx_voice);   /* parts not sent stay as they are */
+        anx_sx_r++;
+        if (!an1x_sysex_rx_byte(&anx_sx_rx, b, &anx_sx_voice, &info)) continue;
         if (info.result != AN1X_OK) { app_say("SYSEX", "ERROR"); continue; }
         if (info.user_pattern >= 0) {
             if (flash_write(PAT_OFF + (uint32_t)info.user_pattern * AN1X_SEQ_SIZE, info.data, AN1X_SEQ_SIZE) == 0) {
@@ -302,14 +302,14 @@ static void sysex_poll(void)
             char t[6], nm[AN1X_NAME_LEN + 1];
             if ((uint32_t)info.user_voice >= nmax) { app_say("SYSEX", "NO SLOT"); continue; }
             idx = bank0 + (uint32_t)info.user_voice;
-            sx_voice.have |= info.updated;
-            if (flash_write(slot_off(idx), &sx_voice, sizeof sx_voice)) { app_say("SYSEX", "FLASH ERR"); continue; }
+            anx_sx_voice.have |= info.updated;
+            if (flash_write(slot_off(idx), &anx_sx_voice, sizeof anx_sx_voice)) { app_say("SYSEX", "FLASH ERR"); continue; }
             voice_label(idx, t);
-            an1x_voice_name(&sx_voice, nm);
+            an1x_voice_name(&anx_sx_voice, nm);
             app_say(t, nm);
             if (idx == set.voice && !ui.vdirty && render_has_taken()) voice_load(idx);
         } else if (info.updated) {       /* the current buffer: straight into the edit buffer */
-            memcpy(&vbuf[vcur], &sx_voice, sizeof sx_voice);
+            memcpy(&vbuf[vcur], &anx_sx_voice, sizeof anx_sx_voice);
             post(AEV_REFRESH, 0, 0, 0.f);
             ui.vdirty = 1;
             app_say("SYSEX", "EDIT BUF");
@@ -345,7 +345,7 @@ void app_init(void)
     slot_read(set.voice, &vbuf[0]);
     fm1anx_perf_set_patch(&pf, &vbuf[0]);
     fm1anx_ui_init(&ui.m, &vbuf[0]);
-    an1x_sysex_rx_init(&sx_rx, sx_buf, sizeof sx_buf);
+    an1x_sysex_rx_init(&anx_sx_rx, anx_sx_buf, sizeof anx_sx_buf);
     {
         uint8_t ss = vbuf[0].common[0x0B];
         ui.morph_i = ss == 2 ? 64 : 0;

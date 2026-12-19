@@ -1,7 +1,7 @@
 /* an1x_sysex.c - see an1x_sysex.h. No malloc, no libc beyond memcpy.
  * plieuwski
  */
-#include <string.h>
+#include "fm1anx_mem.h"
 #include "an1x_sysex.h"
 
 static void decode_free_eg(uint8_t *dst, const uint8_t *src, size_t steps);

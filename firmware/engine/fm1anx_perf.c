@@ -2,7 +2,7 @@
  * plieuwski
  */
 #include "fm1anx_math.h"
-#include <string.h>
+#include "fm1anx_mem.h"
 #include "fm1anx_perf.h"
 
 static inline float clampf(float x, float lo, float hi) { return x < lo ? lo : x > hi ? hi : x; }

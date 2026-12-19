@@ -2,7 +2,7 @@
  * (no Yamaha voice data): one saw through an open 24 dB lowpass, organ-like AEG, effects dry.
  * Used for empty bank slots and as the INIT job.
  * plieuwski */
-#include <string.h>
+#include "fm1anx_mem.h"
 #include "an1x_voice.h"
 #include "an1x_init.h"
 

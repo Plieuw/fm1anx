@@ -3,7 +3,7 @@
  * plieuwski
  */
 #include "fm1anx_math.h"
-#include <string.h>
+#include "fm1anx_mem.h"
 #include "fm1anx_engine.h"
 
 #define PI_F 3.14159265f
