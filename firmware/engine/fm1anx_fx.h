@@ -37,7 +37,8 @@ enum { FX_REV_HALL1, FX_REV_HALL2, FX_REV_HALL3, FX_REV_ROOM1, FX_REV_ROOM2, FX_
 
 /* decoded settings in real units (filled from the AN1x common block, or by hand) */
 typedef struct {
-    int   var_type; float var_wet, var_rate, var_depth, var_fb, var_delay_ms, var_drive, var_tone;
+    int   var_type; float var_wet;
+    uint8_t var_p[16];               /* variation parameters in XG order, 7-bit data (P1 = var_p[0]) */
     int   eq_on; float eq_f[3], eq_g[3], eq_q;
     int   dly_type; float dly_return, dly_ms[4], dly_fb, dly_fb2, dly_clevel, dly_damp;
     int   rev_type; float rev_return, rev_time, rev_damp, rev_diffusion, rev_predelay_ms,
@@ -51,8 +52,14 @@ typedef struct {
     /* variation */
     int16_t var_mem[2][FM1ANX_FX_VAR_LEN];
     fx_line_t var_l, var_r;
-    float lfo, lfo2, env, ap[2][10], ap_fb, wah_low, wah_band, pitch_ph, rot_horn, rot_drum,
-          rot_xover, ex_hp, ex_lp, cab[2], pre_hp;
+    float env, ap[2][16], ap_fb[2], wah_low, wah_band, pitch_ph, ex_lp, pre_hp, dist_lp, comp_gain;
+    uint32_t lfo_ph;                 /* 32-bit LFO phase, read through a 256-entry sine ROM table */
+    /* derived from var_p by fm1anx_fx_apply (XG tables) */
+    float v_rate, v_depth, v_fb, v_dly, v_drive, v_edge, v_out, v_lpf_k, v_hpf_k, v_thr, v_ratio,
+          v_att, v_rel, v_mix, v_semis, v_q, v_cut, v_offset;
+    int   v_dir, v_amp, v_stages, v_eq_on;
+    fx_biquad_t v_eq[2][2], v_deq[2];
+    float v_makeup, wet_dc[2][2];    /* compressor make-up, DC cut (AC coupling) after nonlinear types */
     /* eq */
     fx_biquad_t eq[2][3];
     /* delay */
@@ -64,11 +71,10 @@ typedef struct {
     fx_line_t rl[14];
     float rev_bw, rev_damp_st[2], rev_tank_fb[2], rev_lfo, rev_hp[2], rev_lp[2];
     float rev_size, rev_decay, rev_damp_k, rev_er_gain, rev_diff_in, rev_diff_tank;
-    float rot_horn_ph, rot_drum_ph, rot_speed;
     /* precomputed coefficients (fm1anx_fx_apply) */
-    float k_rev_hg, k_rev_lg, k_dist_hp, k_cab, k_xover, k_ex, k_att3, k_rel150, k_att4, k_rel80, k_rot_slew;
-    /* block LFO values, linearly interpolated per sample */
-    float bl_s0[2], bl_c0[2], bl_l2[2], bl_horn_s[2], bl_horn_c[2], bl_drum[2], bl_rev[2], bl_phc, bl_wah_f;
+    float k_rev_hg, k_rev_lg;
+    /* block LFO values (start, end of block), linearly interpolated per sample */
+    float bl_s0[2], bl_c0[2], bl_saw[2], bl_rev[2], bl_phc[2], bl_wah_f;
     int   rev_built_type; float rev_built_sr;
 } fm1anx_fx_t;
 

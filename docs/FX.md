@@ -20,9 +20,39 @@ engine (mono) ─► Variation (insertion, D:W per scene) ─► 3-band EQ ─�
 ## Types
 | Block | Types |
 |---|---|
-| Variation (17) | Chorus 1/2, Flanger, Symphonic, Phaser (8 stages), Auto Pan, Rotary Sp (horn/drum split at 800 Hz, Doppler + AM, slow/fast with inertia), Pitch Change, Aural Exciter, Compressor, Wah (auto), Dist, Overdrive, Amp Sim, Dist→Rotary, Comp→Dist, Wah→Dist |
+| Variation (17) | Chorus 1/2, Flanger, Symphonic, Phaser, Auto Pan, Rotary Sp, Pitch Change, Aural Exciter, Compressor, Wah, Dist, Overdrive, Amp Sim, Dist→Rotary, Comp→Dist, Wah→Dist (see below) |
 | Delay (9) | Delay LCR, Delay LR, Echo, Cross Delay, Tempo Delay, Early Ref 1/2, Gate Reverb, Reverse Gate |
 | Reverb (12) | Hall 1/2/3, Room 1/2, Stage 1/2, Plate, White Room, Tunnel, Canyon, Basement |
+
+## Variation, built like an XG variation block (1997)
+
+The variation follows the XG effect structure of the Yamaha generation of that time (MU90 / AN1x):
+every type has fixed parameters in XG order, as 7-bit data that goes through the official XG data tables:
+
+- **table #1 LFO frequency** (0.00 to 39.7 Hz, 128 steps; resolution gets coarser at higher speeds) and **table #2 modulation delay offset** (0.1 ms steps up to 10 ms, then up to 50 ms): taken exactly from Yamaha's XG data list.
+- **table #3 EQ frequency** (20·10^(i/20) Hz, matching the published points 32 Hz, 500 Hz, 2 kHz, 10 kHz, 16 kHz).
+- The LFO reads a **256-entry sine ROM table** from a 32-bit phase, updated per block and interpolated.
+- Wet paths through **16-bit delay memory**, feedback saturated like a fixed-point accumulator.
+- Modulation types have their own **2-band shelving EQ** on the wet signal (XG P6–P9), flat unless set.
+- Distortion **without oversampling** (aliasing as on hardware of that time), with XG "edge" (clip curve soft → hard) and AC coupling afterwards.
+- Rotary: the **single-rotor** XG rotary speaker (Doppler + AM, rotation from table #1), not a later 2-way Leslie.
+
+| Type | Parameters (XG order, from the AN1x common block) |
+|---|---|
+| Chorus 1/2, Flanger | P1 LFO freq, P2 LFO depth, P3 FB level (−63..+63), P4 delay offset (table #2). Chorus 1 L/R 90°, Chorus 2 180° |
+| Symphonic | P1 LFO freq, P2 depth, P3 delay offset (4-phase celeste) |
+| Phaser | P1 LFO freq, P2 depth, P3 phase shift offset, P4 FB level. Stereo, 8 stages, L/R 90° |
+| Auto Pan | P1 LFO freq, P2 L/R depth, P3 F/R depth, P4 direction (L↔R, L→R, L←R, Lturn, Rturn, L/R) |
+| Rotary | P1 rotation (table #1), P2 depth |
+| Pitch Change | P1 pitch (−24..+24), two taps with triangular crossfade |
+| Aural Exciter | P1 HPF cutoff (table #3), P2 drive, P3 mix |
+| Compressor | P1 attack, P2 release, P3 threshold (dB), P4 ratio (1.0/1.5/2/3/5/7/10/20), P5 output level, plus make-up |
+| Wah | P1 LFO freq, P2 depth, P3 cutoff offset, P4 resonance (Chamberlin, 2×) |
+| Dist / Overdrive / Amp Sim | P1 drive, P2 EQ low freq, P3 EQ low gain, P4 LPF cutoff, P5 output, P6 edge. Amp Sim: stack/combo/tube voicing |
+
+In the backup the parameters sit as 2-byte pairs. **The low byte is the XG data** (for example chorus delay offset 66 = 6.6 ms, flanger 39 = 3.9 ms).
+On some parameters the high byte is set; its meaning is not known yet, and it is ignored.
+Test: all 17 types on a saw (no NaN, levels −7 to +5 dB, tails die out); all 128 voices with FX are stable.
 
 ## AN1x parameters → effects
 
@@ -30,7 +60,7 @@ engine (mono) ─► Variation (insertion, D:W per scene) ─► 3-band EQ ─�
 |---|---|---|
 | scene 0x42 | **Variation dry/wet** (1 dry, 64 D=W, 127 wet), morphs with the scene | sure: Init Normal 1, Strings/EP 64, Organ 127 |
 | common 0x1A | Variation type (list above, 0-based) | sure: Init Organ = 6 = Rotary |
-| 0x1C… 14-bit pairs | Variation P1 rate (XG LFO index), P2 depth, P3 feedback (not decoded yet, 0.15), P4 delay offset (0.1 ms) | likely |
+| 0x1C… 2-byte pairs | Variation P1–P6 in XG order, low byte = XG data (see table above) | likely, matches XG order for all types in the backup |
 | 0x28–0x2E | EQ: low freq, low gain, mid freq, mid gain, mid Q, high freq, high gain (freq index → 20·10^(i/20) Hz, gain 64 = 0, ±12 dB) | likely: Init Strings/Brass boost low/high |
 | 0x2F | delay → reverb serial | estimate |
 | 0x30 / 0x31 | Delay type / return | sure (types 0–4 in use, return varies) |
