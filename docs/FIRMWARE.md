@@ -33,6 +33,8 @@ The device build needs the JieLi toolchain (`jl-update.oss-cn-shenzhen.aliyuncs.
 `fm1anx-0.1-bN.fwsc` (N = run number), the browser emulator, and the site from fm1-base's `make_site.py`
 (front page `app/site/landing.md`, manual `app/docs/MANUAL.md`, web installer, emulator), deployed to
 https://plieuw.github.io/fm1anx/ (install: `/install/`, Chrome or Edge, FM-1 over USB).
+`tools/patch_installer.py` makes the install page find the FM-1 as HAWK CHUA's does: the names of the other
+plieuwski firmwares count as FM-1 names, and when nothing answers every other (non-Bluetooth) port is asked too.
 
 ## Threads
 

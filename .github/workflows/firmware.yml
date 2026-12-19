@@ -74,7 +74,9 @@ jobs:
           . "$RUNNER_TEMP/emsdk/emsdk_env.sh"
           base/.venv/bin/python base/tools/build.py app --web
       - name: Install site
-        run: base/.venv/bin/python base/tools/make_site.py app "app/build/fm1anx-$V.fwsc" "$V" site
+        run: |
+          base/.venv/bin/python base/tools/make_site.py app "app/build/fm1anx-$V.fwsc" "$V" site
+          python3 tools/patch_installer.py site
       - uses: actions/upload-artifact@v4
         with:
           name: fm1anx-firmware
