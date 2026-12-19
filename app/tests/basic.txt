@@ -88,7 +88,8 @@ spin PRESET -1
 wait 400
 expect voice 0
 expect cutoff 100
-# octave and panic
+# octave (the PRESET list closed first: in it OCT+ is the bank)
+wait 2200
 tap OCT+
 wait 30
 expect octave 1

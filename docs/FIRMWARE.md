@@ -81,7 +81,7 @@ no Yamaha voice data).
 | K1–K4 | assign knobs 1–4 / 5–8 | the 4 settings of the half shown | |
 | SELECT | knobs 1–4 ↔ 5–8 | half A → B → next page | |
 | ALGO = SCENE | morph scene 1 ↔ 2 (65 steps) | same | |
-| PRESET = VOICE | voice A001–A128, B001–B064 (loads after 150 ms rest) | same | destination |
+| PRESET = VOICE | PRESET list (InfeKt-FM1 style): voices of the bank, loads where it settles, stops at the ends; below the first INIT, then RANDOMIZE; list open: OCT−/OCT+ = bank A/B, REC on INIT/RANDOMIZE acts, HOME closes (on RANDOMIZE: undo) | same | destination |
 | FX SEL ENV LFO EDIT GLO ARP | menus FX, OSC, VCF, MOD, MTX, UTL, ARP (again: next page) | | cancel |
 | HOME | tap again: edit scene 1 ↔ 2 | back to HOME | cancel |
 | SAVE | STORE: PRESET picks the slot, SAVE writes | | write |

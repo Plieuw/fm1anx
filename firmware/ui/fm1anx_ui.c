@@ -405,3 +405,39 @@ void fm1anx_ui_label(const fm1anx_ui_t *ui, int slot, char *name, char *val, int
     default:        fm1anx_snprintf(val, (size_t)n, "%d", raw + p->disp); break;
     }
 }
+
+/* --- RANDOMIZE (PRESET list, as InfeKt-FM1): a variation of the voice ------------------------------------------
+ * The sound pages' scene settings (OSC, VCF/VCA, PEG/LFO; not the matrix, setup, FX, arp) of both scenes move by up
+ * to `amount` (0..1) of their range (not volume, VCA feedback or the VCOs' coarse pitch); a list setting (wave, filter type, ...) changes with chance amount / 3.
+ * Same seed, same result. */
+static uint32_t rnd_next(uint32_t *s) { *s = *s * 1664525u + 1013904223u; return *s >> 8; }
+
+void fm1anx_ui_randomize(an1x_voice_t *v, uint32_t seed, float amount)
+{
+    uint32_t s = seed ? seed : 1u;
+    if (amount < 0.f) amount = 0.f;
+    if (amount > 1.f) amount = 1.f;
+    for (int pg = 0; pg < NPAGES; pg++) {
+        const page_t *P = &k_pages[pg];
+        if (P->btn != FM1ANX_BTN_OSC && P->btn != FM1ANX_BTN_VCF && P->p[0].off != AN1X_S_PEG_DECAY) continue;   /* + PEG/LFO */
+        for (int i = 0; i < 8; i++) {
+            const prm_t *p = &P->p[i];
+            if (p->area != AR_SCENE || (p->fmt != FM_NUM && p->fmt != FM_LIST)) continue;
+            if (p->off == AN1X_S_VCA_VOLUME || p->off == AN1X_S_VCA_FEEDBACK ||        /* level and tuning stay */
+                p->off == AN1X_S_VCO1 + AN1X_VCO_PITCH || p->off == AN1X_S_VCO2 + AN1X_VCO_PITCH) continue;
+            for (int sc = 0; sc < 2; sc++) {
+                int x = read_raw(v, p, sc), span = p->hi - p->lo;
+                if (p->fmt == FM_LIST) {
+                    if ((float)(rnd_next(&s) & 0xFFFF) < amount / 3.f * 65536.f)
+                        x = p->lo + (int)(rnd_next(&s) % (uint32_t)(span + 1));
+                } else {
+                    int d = (int)((float)span * amount + 0.5f);
+                    if (d > 0) x += (int)(rnd_next(&s) % (uint32_t)(2 * d + 1)) - d;
+                }
+                if (x < p->lo) x = p->lo;
+                if (x > p->hi) x = p->hi;
+                write_raw(v, p, sc, x);
+            }
+        }
+    }
+}

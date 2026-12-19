@@ -108,6 +108,18 @@ int main(void)
     }
 
     printf("%d pages, 8 settings per page\n", total);
+    {   /* RANDOMIZE: same seed same result, ranges kept, volume and coarse pitch untouched */
+        static an1x_voice_t a, b;
+        memcpy(&a, &v, sizeof a); a.scene[0][AN1X_S_VCA_VOLUME] = 100; a.scene[0][AN1X_S_VCO1 + AN1X_VCO_PITCH] = 64;
+        memcpy(&b, &a, sizeof b);
+        fm1anx_ui_randomize(&a, 42, 0.2f); fm1anx_ui_randomize(&b, 42, 0.2f);
+        if (memcmp(&a, &b, sizeof a)) { printf("FAIL: randomize not repeatable\n"); fails++; }
+        if (a.scene[0][AN1X_S_VCA_VOLUME] != 100 || a.scene[0][AN1X_S_VCO1 + AN1X_VCO_PITCH] != 64) { printf("FAIL: randomize moved volume/pitch\n"); fails++; }
+        int moved = 0;
+        for (int i = 0; i < AN1X_SCENE_SIZE; i++) moved += a.scene[0][i] != v.scene[0][i];
+        if (moved < 10 || a.scene[0][AN1X_S_VCO1] > 6 || a.scene[0][AN1X_S_VCF_TYPE] > 5) { printf("FAIL: randomize moved %d\n", moved); fails++; }
+        printf("randomize: %d scene-1 bytes moved, cutoff %d -> %d\n", moved, v.scene[0][AN1X_S_VCF_CUTOFF], a.scene[0][AN1X_S_VCF_CUTOFF]);
+    }
     if (!fails) printf("all ui tests passed\n");
     return fails != 0;
 }

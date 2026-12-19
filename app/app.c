@@ -186,6 +186,12 @@ static struct {
     fm1anx_ui_t m;                       /* menu model (firmware/ui) */
     int view, qhalf;                     /* HOME: assign knobs 1-4 or 5-8 */
     int sel_pend; uint32_t sel_at;       /* PRESET turned: load after a short rest */
+    /* the PRESET list (as InfeKt-FM1): within the bank, then INIT and RANDOMIZE below the first voice */
+    int list, lp, lbank;                 /* list open; position (-1 INIT, -2 RANDOMIZE, 0.. slot); its bank 0 A, 1 B */
+    uint32_t list_at;                    /* last turn: the list closes 2 s after it (not on INIT / RANDOMIZE) */
+    int ask_init;                        /* INIT: 0 not yet, 1 RESET PATCH? asked (REC loads, HOME cancels), 2 done */
+    an1x_voice_t undo; int has_undo;     /* the voice before INIT / the first RANDOMIZE: HOME on RANDOMIZE takes it back */
+    uint32_t rseed;
     int store_to;
     uint8_t vdirty;                      /* edit buffer differs from its slot */
     float morph; int morph_i;            /* ALGO = SCENE: 0..64 */
@@ -241,6 +247,7 @@ static void voice_load(uint32_t idx)
     fm1anx_ui_set_voice(&ui.m, &vbuf[nb]);
     set.voice = (uint16_t)idx;
     ui.vdirty = 0;
+    ui.has_undo = 0;
     settings_touch();
     {                                    /* the voice decides scene 1 / 2 / control: the knob follows */
         uint8_t ss = vbuf[nb].common[0x0B];
@@ -253,6 +260,54 @@ static void voice_load(uint32_t idx)
 
 /* the old buffer is the render's until it took the patch event: wait for it before loading again */
 static int render_has_taken(void) { return ev_done == ev_w; }
+
+enum { LP_RANDOM = -2, LP_INIT = -1 };
+static int bank_n(int b) { return b ? (int)BANK_B_N : (int)BANK_A_N; }
+static int bank_of(uint32_t idx) { return idx < BANK_A_N ? 0 : 1; }
+static uint32_t idx_of(int b, int lp) { return (uint32_t)(b ? (int)BANK_A_N + lp : lp); }
+
+/* the edit buffer becomes v (a variation, INIT): through the free buffer, as a voice change */
+static void voice_take(const an1x_voice_t *v)
+{
+    uint32_t nb = vcur ^ 1u;
+    memcpy(&vbuf[nb], v, sizeof *v);
+    post(AEV_PATCH, (int)nb, 0, 0.f);
+    vcur = (uint8_t)nb;
+    fm1anx_ui_set_voice(&ui.m, &vbuf[nb]);
+    ui.vdirty = 1;
+    ui.redraw = 1;
+}
+
+static void keep_undo(void)
+{
+    if (ui.has_undo) return;
+    memcpy(&ui.undo, &vbuf[vcur], sizeof ui.undo);
+    ui.has_undo = 1;
+}
+
+static void load_init(void)
+{
+    static an1x_voice_t v;
+    keep_undo();
+    an1x_voice_init(&v);
+    voice_take(&v);
+    ui.ask_init = 2;                                 /* done: not asked again until the list moves */
+    app_say("INIT", "loaded");
+}
+
+static void randomize(void)
+{
+    static an1x_voice_t v;
+    if (!render_has_taken()) return;
+    keep_undo();
+    memcpy(&v, &ui.undo, sizeof v);                 /* each REC: a new variation of the voice it started from */
+    ui.rseed = ui.rseed * 747796405u + 2891336453u + plat_ms();
+    fm1anx_ui_randomize(&v, ui.rseed, 0.12f);
+    voice_take(&v);
+    app_say("RANDOMIZE", "new variation");
+}
+
+static void list_close(void) { ui.list = 0; ui.ask_init = 0; ui.redraw = 1; }
 
 static void edited(int flags)
 {
@@ -399,6 +454,7 @@ static void button(uint32_t k)
 {
     static const int8_t SEC[NB] = { FM1ANX_BTN_FX, FM1ANX_BTN_OSC, FM1ANX_BTN_VCF, FM1ANX_BTN_MOD, FM1ANX_BTN_MTX,
                                     FM1ANX_BTN_UTL, -1, -1, FM1ANX_BTN_ARP, -1, -1, -1, -1, -1 };
+    if (k < NB && SEC[k] >= 0 && ui.list) list_close();
     if (k < NB && SEC[k] >= 0) {         /* a menu: first page, pressed again the next */
         if (ui.view != V_EDIT && ui.m.btn == SEC[k]) ui.view = V_EDIT;   /* back to the page it was on */
         else { ui.view = V_EDIT; fm1anx_ui_button(&ui.m, SEC[k]); }
@@ -407,6 +463,16 @@ static void button(uint32_t k)
     }
     switch (k) {
     case B_HOME:
+        if (ui.list) {
+            if (ui.lp == LP_RANDOM && ui.has_undo && render_has_taken()) {   /* back to the voice before */
+                voice_take(&ui.undo);
+                ui.vdirty = 0;
+                ui.has_undo = 0;
+                app_say("RANDOMIZE", "undone");
+            }
+            list_close();
+            break;
+        }
         if (ui.view != V_HOME) ui.view = V_HOME;
         else {                           /* on HOME: edit scene 1 <-> 2 */
             int t = ui.m.target == FM1ANX_EDIT_S1 ? FM1ANX_EDIT_S2 : FM1ANX_EDIT_S1;
@@ -427,8 +493,22 @@ static void button(uint32_t k)
         app_say("MODE", v->common[0x51] ? "STEP SEQ" : "ARPEGGIO");
         break;
     }
-    case B_REC: ui.rec_t = plat_ms() | 1u; break;     /* on release: hold; held 1 s: Bluetooth */
+    case B_REC:
+        if (ui.list && ui.lp == LP_INIT) { if (render_has_taken()) load_init(); break; }
+        if (ui.list && ui.lp == LP_RANDOM) { randomize(); break; }
+        ui.rec_t = plat_ms() | 1u; break;           /* on release: hold; held 1 s: Bluetooth */
     case B_OCTDN: case B_OCTUP:
+        if (ui.list) {                               /* list open: OCT- / OCT+ = bank */
+            int b = k == B_OCTUP ? 1 : 0;
+            if (b != ui.lbank) {
+                ui.lbank = b;
+                if (ui.lp >= bank_n(b)) ui.lp = bank_n(b) - 1;
+                if (ui.lp >= 0) { ui.sel_pend = (int)idx_of(b, ui.lp); ui.sel_at = plat_ms(); }
+                ui.list_at = plat_ms();
+                app_say("BANK", b ? "B" : "A");
+            }
+            break;
+        }
         if ((ui.btn | 1u << k) >> B_OCTDN & (ui.btn | 1u << k) >> B_OCTUP & 1u) {   /* both: panic */
             post(AEV_PANIC, 0, 0, 0.f);
             app_say("PANIC", "");
@@ -508,7 +588,21 @@ static void input(void)
     if ((e = plat_enc(EN_PRESET)) != 0) {
         int n = (int)(BANK_A_N + BANK_B_N);
         if (ui.view == V_STORE) ui.store_to = ((ui.store_to + e) % n + n) % n;
-        else { ui.sel_pend = (((ui.sel_pend >= 0 ? ui.sel_pend : (int)set.voice) + e) % n + n) % n; ui.sel_at = now; }
+        else {                           /* the list: within the bank, stops at its ends; below the first INIT, RANDOMIZE */
+            int a = e < 0 ? -e : e;
+            if (!ui.list) { ui.list = 1; ui.lbank = bank_of(set.voice); ui.lp = (int)(set.voice - (ui.lbank ? BANK_A_N : 0u)); }
+            {
+                int to = clamp(ui.lp + (a >= 3 ? e * 4 : e), LP_RANDOM, bank_n(ui.lbank) - 1);
+                if (ui.lp > 0 && to < 0) to = 0;         /* stops at the first voice; INIT / RANDOMIZE a turn further */
+                if (to == LP_RANDOM && ui.lp != LP_RANDOM) ui.has_undo = 0;   /* variations of the voice found there */
+                ui.lp = to;
+            }
+            ui.list_at = now;
+            ui.ask_init = 0;
+            if (ui.lp >= 0) { ui.sel_pend = (int)idx_of(ui.lbank, ui.lp); ui.sel_at = now; }
+            else ui.sel_pend = -1;
+            (void)n;
+        }
         ui.redraw = 1;
     }
     for (k = 0; k < 4u; k++) {
@@ -525,6 +619,11 @@ static void input(void)
             ui.redraw = 1;
         }
     }
+    if (ui.list && ui.lp == LP_INIT && !ui.ask_init && now - ui.list_at > 150u && render_has_taken()) {
+        if (ui.vdirty) { ui.ask_init = 1; app_say("RESET PATCH?", "REC yes, HOME no"); }   /* an edited voice: ask */
+        else load_init();
+    }
+    if (ui.list && ui.lp >= 0 && now - ui.list_at > 2000u && ui.sel_pend < 0) list_close();
     if (ui.sel_pend >= 0 && now - ui.sel_at > 150u && render_has_taken()) {
         int idx = ui.sel_pend;
         ui.sel_pend = -1;
@@ -586,7 +685,12 @@ static void draw(void)
     cv_blit(0, 0);
     /* title strip */
     cv_begin(240, 20, C_BLACK);
-    if (ui.view == V_EDIT) fm1anx_ui_title(&ui.m, t, sizeof t);
+    if (ui.list) {
+        if (ui.lp == LP_INIT) fm1anx_snprintf(t, sizeof t, "%s", ui.ask_init == 1 ? "RESET PATCH?  REC yes, HOME no" : "INIT  (REC: again)");
+        else if (ui.lp == LP_RANDOM) fm1anx_snprintf(t, sizeof t, "RANDOMIZE  REC new, HOME undo");
+        else fm1anx_snprintf(t, sizeof t, "PRESET  bank %c   OCT-/+ bank", ui.lbank ? 'B' : 'A');
+    }
+    else if (ui.view == V_EDIT) fm1anx_ui_title(&ui.m, t, sizeof t);
     else if (ui.view == V_STORE) memcpy(t, "STORE: PRESET picks, SAVE", 26);
     else {
         memcpy(t, ui.qhalf ? "QUICK  knob 5-8  " : "QUICK  knob 1-4  ", 18);
@@ -595,6 +699,35 @@ static void draw(void)
     cv_text(4, 3, &FONT_S, t, C_WHITE);
     cv_rect(0, 19, 240, 1, C_LINE);
     cv_blit(0, 34);
+    if (ui.list) {                       /* the PRESET list: 6 rows, the cursor on the third */
+        for (int band = 0; band < 2; band++) {
+            cv_begin(240, 80, C_BLACK);
+            for (i = 0; i < (band ? 2 : 4); i++) {
+                int lp = ui.lp - 2 + band * 4 + i, y = i * 20, cur = lp == ui.lp;
+                if (lp < LP_RANDOM || lp >= bank_n(ui.lbank)) continue;
+                if (lp == LP_RANDOM) memcpy(name, "RANDOMIZE", 10);
+                else if (lp == LP_INIT) memcpy(name, "INIT", 5);
+                else {
+                    uint32_t idx = idx_of(ui.lbank, lp);
+                    voice_label(idx, name);
+                    name[4] = ' ';
+                    if (slot_used(idx)) an1x_voice_name((const an1x_voice_t *)plat_data(slot_off(idx)), name + 5);
+                    else memcpy(name + 5, "(empty)", 8);
+                }
+                if (cur) cv_rect(0, y, 240, 20, C_HI);
+                cv_text(10, y + 2, &FONT_S, name, cur ? C_BLACK : (lp >= 0 && idx_of(ui.lbank, lp) == set.voice) ? C_WHITE : C_AMB);
+            }
+            if (band) {
+                int32_t x0 = 30, w = 180, px = x0 + ui.morph_i * w / 64;
+                cv_text(4, 62, &FONT_XS, "S1", ui.morph_i == 0 ? C_HI : C_GRAY);
+                cv_text(220, 62, &FONT_XS, "S2", ui.morph_i == 64 ? C_HI : C_GRAY);
+                cv_rect(x0, 67, w, 2, C_LINE);
+                cv_rect(px - 2, 62, 5, 12, C_HI);
+            }
+            cv_blit(0, band ? 140 : 56);
+        }
+        goto footer;
+    }
     /* the 4 settings on K1-K4 */
     cv_begin(240, 80, C_BLACK);
     for (i = 0; i < 4; i++) {
@@ -627,6 +760,7 @@ static void draw(void)
         cv_rect(px - 2, 62, 5, 12, C_HI);
     }
     cv_blit(0, 140);
+footer:
     /* footer: octave, tempo, arp, level */
     cv_begin(240, 18, C_BLACK);
     {
@@ -712,6 +846,10 @@ int app_expect(const char *what, int *got)
     else if (!strcmp(what, "arp")) *got = vbuf[vcur].common[0x50] & 1;
     else if (!strcmp(what, "used0")) *got = slot_used(0);
     else if (!strcmp(what, "voices")) *got = eng.nvoices;
+    else if (!strcmp(what, "list")) *got = ui.list ? ui.lp : -99;
+    else if (!strcmp(what, "lbank")) *got = ui.lbank;
+    else if (!strcmp(what, "pitch")) *got = vbuf[vcur].scene[0][AN1X_S_VCO1 + AN1X_VCO_PITCH];
+    else if (!strcmp(what, "asked")) *got = ui.ask_init;
     else if (!strncmp(what, "sum.", 4)) {         /* sum.N: a checksum of voice slot N as stored (host SysEx tests) */
         int n = atoi(what + 4);
         const uint8_t *p = n >= 0 && n < (int)(BANK_A_N + BANK_B_N) ? plat_data(slot_off((uint32_t)n)) : 0;

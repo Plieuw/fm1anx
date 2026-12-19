@@ -54,5 +54,7 @@ const char *fm1anx_ui_page_name(int btn, int page);
 void fm1anx_ui_title(const fm1anx_ui_t *ui, char *out, int n);           /* "OSC VCO1  A 1/4  S1" */
 void fm1anx_ui_label(const fm1anx_ui_t *ui, int slot, char *name, char *val, int n);
 float fm1anx_ui_pickup_pos(const fm1anx_ui_t *ui, int k);                /* where pot k must go to pick up */
+/* a variation of the voice: its sound settings in both scenes moved by up to amount (0..1) of their range */
+void fm1anx_ui_randomize(an1x_voice_t *v, uint32_t seed, float amount);
 
 #endif

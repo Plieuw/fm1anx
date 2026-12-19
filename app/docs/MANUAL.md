@@ -19,7 +19,7 @@ two scenes, and the SCENE knob (ALGO) morphs all of a voice's sound between them
 
 | Control | What it does |
 |---|---|
-| PRESET | choose the voice (it loads when you stop turning) |
+| PRESET | the PRESET list: voices of the bank, loads where it stops (see Presets) |
 | ALGO | SCENE: morph scene 1 ↔ scene 2 |
 | SELECT | on a menu page: half A → half B → next page. On HOME: QUICK knobs 1–4 ↔ 5–8 |
 | K1–K4 | the four settings shown. Turn fast for bigger steps |
@@ -29,7 +29,7 @@ two scenes, and the SCENE knob (ALGO) morphs all of a voice's sound between them
 | PLAY | arpeggio / step SEQ on or off |
 | SEQ | arpeggio ↔ step SEQ |
 | REC | hold on or off. Held 1 second: Bluetooth on or off |
-| OCT− / OCT+ | octave −2 … +2. Both together: all notes off |
+| OCT− / OCT+ | octave −2 … +2 (in the PRESET list: bank A / B). Both together: all notes off |
 | MASTER | volume |
 
 The keys play with velocity, and pressing a held key harder is aftertouch. Notes go out over USB and Bluetooth MIDI.
@@ -56,6 +56,20 @@ Every page has 8 settings, as the AN1x's knob groups: half A on K1–K4, then ha
 
 On HOME, K1–K4 are the AN1x's assign knobs 1–4 (SELECT: 5–8). What each one moves comes from the voice's control
 matrix, and its name shows beside it.
+
+## Presets
+
+Turn PRESET: the list opens on the voice you play and shows the bank's names. The voice loads where you stop
+turning; a fast turn jumps several at a time and stops at the bank's first and last voice. The list closes by itself
+two seconds later, or with HOME or a menu button.
+
+- **OCT− / OCT+** while the list is open: bank A (128 voices) or bank B (64).
+- **INIT** (one turn below the first voice): the starting voice Basic Saw. If you edited the voice, it asks
+  `RESET PATCH?` first: REC loads INIT, HOME keeps your voice.
+- **RANDOMIZE** (below INIT): every REC makes a new variation of the voice you arrived with (its sound settings in
+  both scenes, not volume or tuning). HOME takes it back to how it was.
+
+Store anything you like with SAVE.
 
 ## Storing
 

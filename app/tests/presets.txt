@@ -1,0 +1,87 @@
+# the PRESET list (as InfeKt-FM1): browse within the bank, OCT-/OCT+ = bank, INIT and RANDOMIZE below the first voice
+wait 800
+# store an edited voice in A001 and A002 (different cutoffs), so the list has something to go to
+tap ENV
+wait 30
+spin SELECT 1
+wait 30
+spin K1 -2
+wait 30
+tap SAVE
+wait 30
+tap SAVE
+wait 300
+tap ENV
+wait 30
+spin K1 -2
+wait 30
+tap SAVE
+wait 30
+spin PRESET 1
+wait 30
+tap SAVE
+wait 300
+expect voice 1
+expect cutoff 106
+# PRESET: the list opens, loads where it settles
+spin PRESET -1
+wait 300
+expect list 0
+expect voice 0
+expect cutoff 108
+shot list.png
+# stops at the bank's end (no wrap): fast turn to the last of bank A
+spin PRESET 200
+wait 300
+expect list 127
+expect voice 127
+# OCT+ in the list: bank B (its first slots are empty: the init voice)
+tap OCT+
+wait 300
+expect lbank 1
+expect voice 191
+expect octave 0
+tap OCT-
+wait 300
+expect lbank 0
+# back to A001, below it INIT (unedited voice: loads at once), below that RANDOMIZE
+spin PRESET -200
+wait 300
+expect list 0
+spin PRESET -1
+wait 400
+expect list -1
+expect asked 2
+expect cutoff 110
+shot init.png
+spin PRESET -1
+wait 300
+expect list -2
+tap REC
+wait 300
+expect vdirty 1
+expect pitch 64
+shot random.png
+tap REC
+wait 300
+expect pitch 64
+# HOME on RANDOMIZE: back to the voice before (INIT here), the list closes
+tap HOME
+wait 300
+expect list -99
+expect cutoff 110
+# an edited voice: INIT asks first (REC loads it, HOME would cancel)
+tap ENV
+wait 30
+spin K2 3
+wait 30
+expect vdirty 1
+spin PRESET -1
+wait 400
+expect list -1
+expect asked 1
+shot reset.png
+tap REC
+wait 300
+expect asked 2
+expect cutoff 110
