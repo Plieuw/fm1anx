@@ -29,6 +29,11 @@ The device build needs the JieLi toolchain (`jl-update.oss-cn-shenzhen.aliyuncs.
 
 ## Install site (GitHub Actions)
 
+**Beta:** not published. Pages shows a placeholder until the repository variable `PUBLISH_SITE` is `true`; the
+package goes only to the branch `beta-enc`, AES-encrypted with its key sealed by `tools/beta_pub.pem` (the private
+key is plieuwski's, never in the repository). No workflow artifact is uploaded.
+
+
 `.github/workflows/firmware.yml` builds on every push to `main`: tests (`tests/run_fm1_tests.sh`), the release package
 `fm1anx-0.1-bN.fwsc` (N = run number), the browser emulator, and the site from fm1-base's `make_site.py`
 (front page `app/site/landing.md`, manual `app/docs/MANUAL.md`, web installer, emulator), deployed to
