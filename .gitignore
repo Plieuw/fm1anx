@@ -6,3 +6,4 @@ dumps/
 build/
 firmware.json
 app/web/
+__pycache__/
