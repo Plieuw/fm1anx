@@ -1,0 +1,54 @@
+/* fm1anx: menu model for the FM-1 panel, laid out the AN1x way.
+ *
+ * Every menu page holds 8 knob settings, like an AN1x edit page on its 8 knobs.
+ * The FM-1 has 4 pots (K1-K4), so a page has two halves: A = settings 1-4, B = settings 5-8.
+ *   - menu button:          first page of that section; pressed again: next page
+ *   - SELECT (+1 / -1):     A -> B -> next page A ... (and back)
+ *   - K1-K4:                the 4 settings of the shown half, with pickup (no value jumps)
+ * Platform independent: the platform layer feeds buttons/pots and draws the labels.
+ * plieuwski */
+#ifndef FM1ANX_UI_H
+#define FM1ANX_UI_H
+
+#include <stdint.h>
+#include "an1x_voice.h"
+
+enum { FM1ANX_BTN_FX, FM1ANX_BTN_OSC, FM1ANX_BTN_VCF, FM1ANX_BTN_MOD, FM1ANX_BTN_MTX, FM1ANX_BTN_UTL,
+       FM1ANX_BTN_ARP, FM1ANX_BTN_COUNT };
+
+enum { FM1ANX_EDIT_S1 = 1, FM1ANX_EDIT_S2 = 2, FM1ANX_EDIT_BOTH = 3 };
+
+/* return flags of a value change */
+#define FM1ANX_UI_CHANGED 1     /* voice data changed (scene data is read live by the engine) */
+#define FM1ANX_UI_REFRESH 2     /* common/seq/matrix/FX changed: call fm1anx_perf_refresh() */
+
+typedef struct {
+    an1x_voice_t *v;
+    int btn, page, half;        /* section, page within section, 0 = A (1-4), 1 = B (5-8) */
+    int target;                 /* edit target for scene settings */
+    uint8_t armed[4];           /* pot has picked up the current value */
+    float last_pot[4];
+} fm1anx_ui_t;
+
+void fm1anx_ui_init(fm1anx_ui_t *ui, an1x_voice_t *v);
+void fm1anx_ui_set_voice(fm1anx_ui_t *ui, an1x_voice_t *v);
+void fm1anx_ui_button(fm1anx_ui_t *ui, int btn);
+void fm1anx_ui_select(fm1anx_ui_t *ui, int dir);
+void fm1anx_ui_set_target(fm1anx_ui_t *ui, int target);
+
+/* pot k (0-3) moved to pos 0..1. Returns FM1ANX_UI_* flags (0 = nothing, e.g. not picked up yet). */
+int  fm1anx_ui_pot(fm1anx_ui_t *ui, int k, float pos);
+
+/* direct access to the 8 settings of the current page (slot 0-7), raw stored value */
+int  fm1anx_ui_get(const fm1anx_ui_t *ui, int slot);
+int  fm1anx_ui_set(fm1anx_ui_t *ui, int slot, int raw);
+int  fm1anx_ui_slot_used(const fm1anx_ui_t *ui, int slot);
+
+/* display */
+int  fm1anx_ui_page_count(int btn);
+const char *fm1anx_ui_page_name(int btn, int page);
+void fm1anx_ui_title(const fm1anx_ui_t *ui, char *out, int n);           /* "OSC VCO1  A 1/4  S1" */
+void fm1anx_ui_label(const fm1anx_ui_t *ui, int slot, char *name, char *val, int n);
+float fm1anx_ui_pickup_pos(const fm1anx_ui_t *ui, int k);                /* where pot k must go to pick up */
+
+#endif

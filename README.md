@@ -13,6 +13,7 @@ a multimode filter, Free EG and above all **scene morphing**. The DSP engine is 
 - `docs/UI.md`: panel, menus and buttons on the FM-1 (AN1x structure)
 - `docs/PERFORMANCE.md`: arp, step sequencer, Free EG, control matrix, unison/dual/split, portamento
 - `docs/FX.md`: the effects (variation, EQ, delay, reverb) in XG-era Yamaha style
+- `firmware/ui/`: menu model, 8 settings per page in two halves on K1–K4 (`make test` includes the UI test)
 - `firmware/engine/`: the synth engine + effects (`make render` renders a .syx patch to a stereo WAV)
 - `firmware/an1x/`: AN1x voice struct + SysEx receiver (`make test`)
 - `tools/an1x_extract.py`: inspect your own AN1x firmware dump (un-swap, voices, strings)

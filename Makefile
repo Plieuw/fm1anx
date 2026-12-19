@@ -22,10 +22,11 @@ build/test_perf: tests/test_perf.c $(ENGINE_SRC) $(ENGINE_HDR)
 	@mkdir -p build
 	$(CC) $(CFLAGS) -I firmware/an1x -I firmware/engine tests/test_perf.c $(ENGINE_SRC) -lm -o $@
 
-test: build/test_sysex build/test_osc build/test_perf
+test: build/test_sysex build/test_osc build/test_perf build/test_ui
 	./build/test_sysex
 	./build/test_osc
 	./build/test_perf
+	./build/test_ui
 
 clean:
 	rm -rf build
@@ -35,3 +36,8 @@ clean:
 build/reso_demo: tests/reso_demo.c firmware/engine/fm1anx_engine.c firmware/engine/fm1anx_engine.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) -I firmware/an1x -I firmware/engine tests/reso_demo.c firmware/engine/fm1anx_engine.c -lm -o $@
+
+UI_SRC = firmware/ui/fm1anx_ui.c
+build/test_ui: tests/test_ui.c $(UI_SRC) firmware/ui/fm1anx_ui.h $(ENGINE_SRC) $(ENGINE_HDR)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Ifirmware/an1x -Ifirmware/engine -Ifirmware/ui -o $@ tests/test_ui.c $(UI_SRC) $(ENGINE_SRC) -lm

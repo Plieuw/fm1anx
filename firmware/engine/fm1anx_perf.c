@@ -246,19 +246,16 @@ void fm1anx_perf_init(fm1anx_perf_t *pf, fm1anx_engine_t *e, fm1anx_fx_t *fx, fl
     pf->src[FM1ANX_SRC_RBNX - FM1ANX_SRC_AT] = 0.5f;
 }
 
-void fm1anx_perf_set_patch(fm1anx_perf_t *pf, const an1x_voice_t *patch)
+/* Decode everything the performance layer reads from the voice. keep_play = 1: live edit from the menu
+ * (notes, arp/seq position, morph and direct-control state stay). */
+static void decode_patch(fm1anx_perf_t *pf, const an1x_voice_t *patch, int keep_play)
 {
     const uint8_t *c = patch->common;
     fm1anx_engine_t *e = pf->e;
-    stop_all_steps(pf);
-    fm1anx_all_off(e);
-    pf->p = patch;
-    fm1anx_set_patch(e, patch);
     if (pf->fx) { fm1anx_fx_from_patch(pf->fx, patch); pf->fx_base_dly = pf->fx->s.dly_return; pf->fx_base_rev = pf->fx->s.rev_return; }
 
     /* layer (0x0B-0x0F), tempo (0x10-0x11), split (0x12), portamento switch (0x13) */
-    pf->morph = c[0x0B] == 2 ? 1.f : 0.f;                       /* 1 scene 1, 2 scene 2, 3 scene control */
-    fm1anx_set_morph(e, pf->morph);
+    if (!keep_play) { pf->morph = c[0x0B] == 2 ? 1.f : 0.f; fm1anx_set_morph(e, pf->morph); } /* 1 sc1, 2 sc2, 3 control */
     e->layer_mode = c[0x0C] <= 5 ? c[0x0C] : 0;
     e->pan_mode = c[0x0D] <= 2 ? c[0x0D] : 0;
     e->layer_pan = clampf(c[0x0E] / 32.f, 0.f, 1.f);            /* separation */
@@ -280,7 +277,7 @@ void fm1anx_perf_set_patch(fm1anx_perf_t *pf, const an1x_voice_t *patch)
     int vel = (c[0x58] << 7) | c[0x59], gate = (c[0x5A] << 7) | c[0x5B];
     pf->vel_pct = vel <= 200 ? vel / 100.f : 1.f;
     pf->gate_pct = gate >= 1 && gate <= 200 ? gate / 100.f : 1.f;
-    pf->transpose = 0;
+    if (!keep_play) pf->transpose = 0;
     pf->seq_base = patch->seq[0] <= 9 ? patch->seq[0] : 7;
     pf->seq_len = patch->seq[1] >= 1 && patch->seq[1] <= 16 ? patch->seq[1] : 16;
     pf->seq_loop = patch->seq[2] & 3;
@@ -299,7 +296,7 @@ void fm1anx_perf_set_patch(fm1anx_perf_t *pf, const an1x_voice_t *patch)
         pf->fe_sw[t] = c[0x61 + 2 * t] & 3;                       /* 0 off, 1 scene 1, 2 scene 2, 3 both */
         pf->fe_dest[t] = (pf->fe_sw[t] && d >= 1 && d <= 56) ? k_fe_list[d] : T_OFF;
     }
-    pf->fe_pos = 0.0; pf->fe_dir = 1; pf->fe_pass = 0; pf->fe_done = 0;
+    if (!keep_play) { pf->fe_pos = 0.0; pf->fe_dir = 1; pf->fe_pass = 0; pf->fe_done = 0; }
 
     /* control matrix: 16 slots per scene (source, param, depth 64 = 0) + 2 common slots */
     for (int sc = 0; sc < 2; sc++)
@@ -310,9 +307,24 @@ void fm1anx_perf_set_patch(fm1anx_perf_t *pf, const an1x_voice_t *patch)
     for (int k = 0; k < 2; k++) {
         pf->cmx[k].src = c[0x14 + 3 * k]; pf->cmx[k].dest = c[0x15 + 3 * k]; pf->cmx[k].depth = (float)((int)c[0x16 + 3 * k] - 64);
     }
+}
+
+void fm1anx_perf_set_patch(fm1anx_perf_t *pf, const an1x_voice_t *patch)
+{
+    fm1anx_engine_t *e = pf->e;
+    stop_all_steps(pf);
+    fm1anx_all_off(e);
+    pf->p = patch;
+    fm1anx_set_patch(e, patch);
+    decode_patch(pf, patch, 0);
     for (int i = 0; i < AN1X_SCENE_SIZE; i++) e->over[i] = -1;
     memset(pf->moved, 0, sizeof pf->moved); memset(pf->direct_over, 0, sizeof pf->direct_over);
     pf->nchord = pf->nheld = pf->nsus = 0; pf->keys_down = 0; pf->step = 0; pf->running = 0; pf->seq_pos = 0;
+}
+
+void fm1anx_perf_refresh(fm1anx_perf_t *pf)
+{
+    if (pf->p) decode_patch(pf, pf->p, 1);
 }
 
 /* --- input --------------------------------------------------------------------------- */
@@ -406,6 +418,15 @@ void fm1anx_perf_set_morph(fm1anx_perf_t *pf, float m) { pf->morph = clampf(m, 0
 void fm1anx_perf_set_source(fm1anx_perf_t *pf, int src, float v)
 {
     if (src >= FM1ANX_SRC_AT && src < FM1ANX_SRC_END) { pf->src[src - FM1ANX_SRC_AT] = v; pf->moved[src] = 1; }
+}
+
+const char *fm1anx_perf_mx_name(int param) { return param >= 0 && param < 52 ? k_mx_name[param] : "?"; }
+
+int fm1anx_perf_fe_offset(int d)
+{
+    if (d < 1 || d > 56 || k_fe_list[d] < 0) return -1;
+    int t = k_fe_list[d];
+    return (t & 0x80) ? tgt_off(t) - 1 : t;
 }
 
 int fm1anx_perf_knob_info(const fm1anx_perf_t *pf, int knob, int *param, int *depth, const char **name)

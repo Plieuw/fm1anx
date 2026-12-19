@@ -65,6 +65,8 @@ typedef struct {
 
 void fm1anx_perf_init(fm1anx_perf_t *pf, fm1anx_engine_t *e, fm1anx_fx_t *fx, float sample_rate);
 void fm1anx_perf_set_patch(fm1anx_perf_t *pf, const an1x_voice_t *patch);
+/* Re-read common/seq/matrix/FX settings after a live edit, without stopping notes or the arp/seq. */
+void fm1anx_perf_refresh(fm1anx_perf_t *pf);
 
 /* MIDI-style input */
 void fm1anx_perf_note_on(fm1anx_perf_t *pf, int note, int vel);
@@ -83,6 +85,8 @@ void fm1anx_perf_set_tempo(fm1anx_perf_t *pf, float bpm);
 
 /* What an assign knob (1..8) does in the current scene: matrix param number (0 = none),
  * depth (-64..+63, 0 = direct control) and a display name. For the QUICK page. */
+const char *fm1anx_perf_mx_name(int param);      /* matrix param 0..51 (46..51 = common list) */
+int fm1anx_perf_fe_offset(int d);                 /* Free EG track param 1..56 -> scene offset, -1 = off */
 int fm1anx_perf_knob_info(const fm1anx_perf_t *pf, int knob, int *param, int *depth, const char **name);
 
 /* render: arp/seq timing, Free EG, matrix, engine, effects */
