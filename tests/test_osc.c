@@ -1,6 +1,6 @@
 /* Oscillator test: BLIT-SWS saw/pulse, hard sync, FM through zero.
  * Includes the engine source to reach its static oscillator functions.
- * Checks: finite output, no DC, amplitude in range, and for saw/pulse the
+ * Checks: finite output, no DC, amplitude in range, and for saw/pulse the (era-level, bounded)
  * aliasing below 16 kHz via a direct DFT on non-harmonic bins.
  */
 #include "../firmware/engine/fm1anx_engine.c"
@@ -76,10 +76,12 @@ static void stats(const char *name, float lo, float hi)
 int main(void)
 {
     bl_init();
-    run(0, 1500.f, 0.5f, 0, 0);    stats("saw 1500 Hz", -1.3f, 1.3f);
-    double a = alias_db(1500.f);   printf("   alias below 16 kHz: %.0f dB\n", a); CHECK(a < -90, "saw aliasing %.0f dB", a);
-    run(1, 1500.f, 0.3f, 0, 0);    stats("pulse 30% 1500 Hz", -1.3f, 1.9f);
-    a = alias_db(1500.f);          printf("   alias below 16 kHz: %.0f dB\n", a); CHECK(a < -90, "pulse aliasing %.0f dB", a);
+    /* 1997-DSP aliasing on purpose (AN1x: ~-60 dB on a C4 saw): bounded, not absent.
+     * 1510 Hz is not a divisor of 48 kHz, so the aliases do not fall on harmonics. */
+    run(0, 1510.f, 0.5f, 0, 0);    stats("saw 1510 Hz", -1.3f, 1.3f);
+    double a = alias_db(1510.f);   printf("   alias below 16 kHz: %.0f dB\n", a); CHECK(a < -30 && a > -90, "saw aliasing %.0f dB", a);
+    run(1, 1510.f, 0.3f, 0, 0);    stats("pulse 30% 1510 Hz", -1.3f, 1.9f);
+    a = alias_db(1510.f);          printf("   alias below 16 kHz: %.0f dB\n", a); CHECK(a < -30 && a > -90, "pulse aliasing %.0f dB", a);
     run(0, 440.f, 0.5f, 2.37f, 0); stats("hard sync saw x2.37", -1.6f, 1.6f);
     run(0, 220.f, 0.5f, 0, 6.f);   stats("FM through zero, I=6", -2.f, 2.f);
     run(0, 220.f, 0.5f, 3.1f, 6.f);stats("sync + FM through zero", -3.f, 3.f);

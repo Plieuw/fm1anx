@@ -49,7 +49,7 @@ The scene layout and ranges come from the AN1x Data List (see VOICE_FORMAT.md). 
 
 - **BLIT-SWS** after Stilson & Smith, *Alias-Free Digital Synthesis of Classic Analog Waveforms* (CCRMA, ICMC 1996).
   Every waveform = a constant slope plus jumps. Each jump becomes a band-limited impulse
-  from a Blackman-windowed sinc table: 16 taps × 32 phases (interpolated), cutoff 0.9 × Nyquist, short as DSPs could afford then.
+  from a Blackman-windowed sinc table: 8 taps (half-width 4) × 32 phases, cutoff 0.9 × Nyquist. Short on purpose: it leaves about −60 dB of aliasing on a C4 saw and more on high notes, like the AN1x (a 1997 DSP). Hard-sync resets are written as plain steps, so sync aliases strongly, as on the instrument.
   The impulses go through a leaky integrator (0.9995, ~4 Hz).
   Result: aliasing below 16 kHz at −127 dB (saw) and −138 dB (pulse), with a soft top end and some fold-back only near Nyquist.
 - **32-bit integer phase accumulator**, as on an integer DSP. Hard sync resets the phase at the exact fraction of a sample with the right jump.
@@ -79,3 +79,13 @@ The matrix and Free EG come in as offsets per scene byte (`e->mod`) or per voice
 
 ## Not yet built
 - FM-1 platform layer: audio output, keys, knobs, display, BLE MIDI, written new
+
+## Principles
+
+- The owner's manual and Data List come first; the user's recordings are a reference for curves the manual does not give.
+- The recordings include the AN1x's DAC, output stage and a fairly high noise floor. None of that is modelled: no output
+  coloration, no noise floor, no sagging of square tops.
+- 1997 DSP: short tables, fixed curves from tables, saturating accumulators, audible aliasing; no oversampled
+  "modern" anti-aliasing.
+- Edge: 2-pole lowpass per oscillator (coefficient from a 128-entry table, fundamental kept), crossfading into a ROM
+  sine below 24 so that 0 is a sine, as the manual says.

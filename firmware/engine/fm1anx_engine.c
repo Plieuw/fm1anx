@@ -27,8 +27,9 @@ static inline float tc_coef(float seconds, float sr) { return 1.f - expf(-1.f / 
 /* cutoff 0..127 -> Hz */
 /* fitted to AN1x recordings: Init Bass (cutoff 62, res 0) -12 dB point ~400 Hz; 10.5 octaves over the range */
 static inline float cut_hz(float v) { return 7.6f * exp2f(v * (10.5f / 127.f)); }
-/* LFO speed 1..256 -> Hz (estimate: quadratic, 32 ~ 0.8 Hz, 88 ~ 5.9 Hz, 256 = 50 Hz) */
-static inline float lfo_hz(float v) { v = clampf(v, 1.f, 256.f) / 256.f; return 0.03f + v * v * 50.f; }
+/* LFO speed 1..256 -> Hz. Manual gives no Hz; Init (88) runs at ~1.7-1.9 Hz on the recording.
+ * Power curve: 32 ~ 0.13 Hz, 88 ~ 1.9 Hz, 128 ~ 5 Hz, 192 ~ 14 Hz, 256 ~ 30 Hz (estimate) */
+static inline float lfo_hz(float v) { v = clampf(v, 1.f, 256.f) / 256.f; return 0.05f + 30.f * powf(v, 2.6f); }
 /* 2-byte scene value (MSB*128 + LSB) */
 static inline float w2(const float *s, int o) { return s[o] * 128.f + s[o + 1]; }
 
@@ -86,7 +87,8 @@ static inline float eg_tick(fm1anx_env_t *g, const eg_coef_t *c)
 /* --- per-block parameter set (derived from the blended scene) ----------- */
 typedef struct {
     int   wave, pwm_src;
-    float pitch_mul, edge_r, edge_db, edge_g, pw, pwm_depth, pmod;   /* pmod in semitones at full LFO1 */
+    float pitch_mul, pw, pwm_depth, pmod;   /* pmod in semitones at full LFO1 */
+    int   edge_i;
     float level;
 } vco_p_t;
 
@@ -102,63 +104,77 @@ typedef struct {
     float lfo1_hz, lfo2_hz;
 } block_p_t;
 
-static float edge_gain(float r)                  /* fundamental gain vs r (measured, linear interpolation) */
+/* --- edge: 1997-DSP style -------------------------------------------------------------
+ * Owner's manual: higher values are harsher, "a value of 0 results in a sine wave".
+ * Built as a DSP of the time would: a 2-pole lowpass that tracks the note (coefficient from a
+ * 128-entry table), the fundamental kept at its level, and below edge 24 a crossfade into a sine
+ * from a 256-entry ROM table, reaching a pure sine at 0. The darker the wave, the louder the
+ * fundamental (+8.8 dB at the sine end, as on the instrument). */
+static float edge_kc[128], edge_gn[128], edge_sg[128], edge_sine_w[128], sine_rom[257];
+static uint32_t edge_ph[128];
+static int edge_ready;
+
+static void edge_init(void)
 {
-    static const float rr[8] = { 0.f, 0.386f, 0.605f, 0.753f, 0.867f, 0.92f, 0.947f, 1.f };
-    static const float gd[8] = { 8.8f, 8.7f, 8.4f, 7.9f, 6.9f, 5.6f, 4.3f, 0.f };
-    int i = 0; while (i < 6 && r > rr[i + 1]) i++;
-    float t = clampf((r - rr[i]) / (rr[i + 1] - rr[i]), 0.f, 1.f);
-    return exp2f((gd[i] + (gd[i + 1] - gd[i]) * t) * 0.16609640f);
+    if (edge_ready) return;
+    for (int i = 0; i <= 256; i++) sine_rom[i] = sinf(2.f * PI_F * (float)i / 256.f);
+    for (int v = 0; v < 128; v++) {
+        float db = fmaxf(-0.05f * exp2f((100.f - (float)v) * (1.f / 9.6f)), -80.f);   /* dB per harmonic */
+        float target = -3.f * db;                    /* loss at harmonic 4 relative to the fundamental */
+        float kc = 1e9f;
+        if (target > 0.05f) {
+            float lo = 0.05f, hi = 200.f;
+            for (int it = 0; it < 24; it++) {
+                float k = sqrtf(lo * hi), l = 20.f * log10f((1.f + 16.f / (k * k)) / (1.f + 1.f / (k * k)));
+                if (l > target) lo = k; else hi = k;
+            }
+            kc = sqrtf(lo * hi);
+        }
+        edge_kc[v] = kc;
+        /* fundamental gain vs r = 10^(db/20) (+8.8 dB towards the sine), linear interpolation */
+        static const float rr[8] = { 0.f, 0.386f, 0.605f, 0.753f, 0.867f, 0.92f, 0.947f, 1.f };
+        static const float gd[8] = { 8.8f, 8.7f, 8.4f, 7.9f, 6.9f, 5.6f, 4.3f, 0.f };
+        float r = exp2f(db * 0.16609640f);
+        int j = 0; while (j < 6 && r > rr[j + 1]) j++;
+        float g = exp2f((gd[j] + (gd[j + 1] - gd[j]) * clampf((r - rr[j]) / (rr[j + 1] - rr[j]), 0.f, 1.f)) * 0.16609640f);
+        edge_sg[v] = 2.f / PI_F * g;                  /* sine level: a saw fundamental at this edge */
+        edge_gn[v] = g * (1.f + (kc < 1e8f ? 1.f / (kc * kc) : 0.f));   /* + undo the 2-pole loss at f0 */
+        edge_sine_w[v] = v >= 24 ? 0.f : (24.f - (float)v) / 24.f;
+    }
+    for (int v = 0; v < 128; v++) {               /* below 24 the filter stays at 24; the sine is phase-aligned */
+        if (v < 24) { edge_kc[v] = edge_kc[24]; edge_gn[v] = edge_gn[24]; }
+        float th = edge_kc[v] < 1e8f ? -2.f * atanf(1.f / edge_kc[v]) : 0.f;   /* 2-pole phase at f0 */
+        edge_ph[v] = (uint32_t)(int32_t)(th / (2.f * PI_F) * 4294967296.f);
+    }
+    edge_ready = 1;
 }
 
-/* per-block edge setup for one oscillator: closed-form smooth saw where it is band-limited enough,
- * otherwise the BLIT wave through a one-pole matched to the rolloff */
-typedef struct { int closed; float r, lp, g; } edge_t;
+typedef struct { float lp, g, sw, sg; uint32_t ph; } edge_t;
 static edge_t edge_setup(const vco_p_t *p, float f, float sr)
 {
-    edge_t e; e.r = p->edge_r; e.g = p->edge_g; e.closed = 0; e.lp = 1.f;
-    float K = 0.45f * sr / fmaxf(fabsf(f), 1.f);                   /* harmonics below Nyquist */
-    if (p->wave == 0 && K * p->edge_db < -60.f) { e.closed = 1; return e; }   /* r^K < -60 dB */
-    /* two one-poles at kc*f: loss at harmonic 4 vs the fundamental = 3|db| (max ~24 dB), fundamental kept */
-    float target = -3.f * p->edge_db;
-    if (target > 0.05f) {
-        float lo = 0.05f, hi = 200.f;                               /* bisection on kc (harmonic number) */
-        for (int it = 0; it < 18; it++) {
-            float kc = sqrtf(lo * hi), l = 10.f * log10f((1.f + 16.f / (kc * kc)) / (1.f + 1.f / (kc * kc)));
-            if (2.f * l > target) lo = kc; else hi = kc;
-        }
-        float kc = sqrtf(lo * hi), fc = kc * fabsf(f);
-        if (fc < 0.45f * sr) {
-            e.lp = clampf(1.f - expf(-2.f * PI_F * fc / sr), 0.f, 1.f);
-            e.g *= 1.f + 1.f / (kc * kc);                            /* undo the 2-pole loss at the fundamental */
-        }
-    }
+    edge_t e; int v = p->edge_i;
+    float fc = edge_kc[v] * fabsf(f);
+    e.lp = fc < 0.45f * sr ? clampf(1.f - expf(-2.f * PI_F * fc / sr), 0.f, 1.f) : 1.f;
+    e.g = edge_gn[v]; e.sw = edge_sine_w[v]; e.sg = edge_sg[v]; e.ph = edge_ph[v];
     return e;
 }
 
-static inline float edge_closed(float r, uint32_t ph)      /* sum r^(k-1) sin(k phi)/k, scaled to a +-1 saw */
+static inline float rom_sine(uint32_t ph)
 {
-    float phi = (float)ph * (2.f * PI_F / 4294967296.f);
-    if (r < 1e-3f) return sinf(phi) * (2.f / PI_F);
-    return atan2f(r * sinf(phi), 1.f - r * cosf(phi)) * (2.f / PI_F) / r;
+    uint32_t i = ph >> 24; float u = (float)(ph & 0xFFFFFF) * (1.f / 16777216.f);
+    return sine_rom[i] + (sine_rom[i + 1] - sine_rom[i]) * u;
 }
 
 static void vco_params(vco_p_t *p, const float *s, int base, float lvl)
 {
     p->wave      = (int)s[base + AN1X_VCO_WAVE];
     p->pitch_mul = semis((s[base + AN1X_VCO_PITCH] - 64.f) + clampf(s[base + AN1X_VCO_FINE] - 64.f, -50.f, 50.f) * 0.01f);
-    /* edge, fitted to an AN1x edge sweep: harmonic k falls by r^(k-1) (r = 1 at 127: plain wave, r -> 0: sine),
-     * and the fundamental rises up to +8.8 dB as the wave darkens. */
-    /* edge 100 (Init) -> -0.05 dB/harmonic (as recorded), edge 0 -> pure sine (-65 dB 2nd harmonic recorded);
-     * exponential in between: estimate */
-    p->edge_db   = fmaxf(-0.05f * exp2f((100.f - s[base + AN1X_VCO_EDGE]) * (1.f / 9.6f)), -80.f);
-    p->edge_r    = exp2f(p->edge_db * 0.16609640f);                /* 10^(dB/20) */
-    p->edge_g    = edge_gain(p->edge_r);
+    p->edge_i    = (int)clampf(s[base + AN1X_VCO_EDGE] + 0.5f, 0.f, 127.f);
     p->pw        = clampf(s[base + AN1X_VCO_PW] / 128.f, 0.002f, 0.998f); /* 64 = 50 %, extremes ~silent (recorded) */
     p->pwm_depth = bip(s[base + AN1X_VCO_PWM_DEPTH]) * 0.45f;
     p->pwm_src   = (int)s[base + AN1X_VCO_PWM_SRC];
     float pm     = clampf(w2(s, base + AN1X_VCO_PMOD_MSB) - 128.f, -127.f, 127.f) / 127.f;   /* -127..+127 */
-    p->pmod      = (pm < 0.f ? -pm * pm : pm * pm) * 12.f;
+    p->pmod      = (pm < 0.f ? -pm * pm : pm * pm) * 96.f;      /* +-127 -> +-8 oct (recorded: 64 swings octaves) */
     p->level     = lvl * lvl;
 }
 
@@ -244,6 +260,10 @@ static float rnd_bip(uint32_t *r) { *r = *r * 1664525u + 1013904223u; return (fl
  */
 #define BL_PH 32
 #define BL_D  8                                   /* impulse centre = output delay */
+#ifndef BL_W
+#define BL_W  4   /* kernel half-width: 4 samples gives ~-60 dB aliasing on a C4 saw, as the AN1x recordings show
+                     (1997 DSP: short kernels, audible aliasing on high notes) */
+#endif
 #define LEAK  0.9995f                             /* ~4 Hz DC leak of the integrator */
 static float bl_table[BL_PH][FM1ANX_BL_TAPS];
 static int bl_ready;
@@ -255,8 +275,8 @@ static void bl_init(void)
         float fa = (float)p / BL_PH, sum = 0.f;
         for (int j = 0; j < FM1ANX_BL_TAPS; j++) {
             float x = (float)j + fa - BL_D;                     /* -8 .. +8 */
-            float w = (fabsf(x) < BL_D)
-                    ? 0.42f + 0.5f * cosf(PI_F * x / BL_D) + 0.08f * cosf(2.f * PI_F * x / BL_D) : 0.f;
+            float w = (fabsf(x) < BL_W)
+                    ? 0.42f + 0.5f * cosf(PI_F * x / BL_W) + 0.08f * cosf(2.f * PI_F * x / BL_W) : 0.f;
             float xs = 0.9f * PI_F * x;
             float sinc = fabsf(xs) < 1e-6f ? 1.f : sinf(xs) / xs;
             bl_table[p][j] = w * sinc; sum += bl_table[p][j];
@@ -313,6 +333,12 @@ static float wave_value(const wave_desc_t *w, uint32_t ph)
         mean += w->a1 * t * t * 0.5f + w->a1 * t * (1.f - t) + w->a2 * (1.f - t) * (1.f - t) * 0.5f;
     }
     return r - mean;
+}
+
+/* hard-sync reset: written as a plain step (not band-limited), as on the AN1x, whose sync aliases heavily */
+static inline void bl_step_naive(fm1anx_osc_t *o, float weight)
+{
+    o->buf[(o->idx + BL_D) & (FM1ANX_BL_TAPS - 1)] += weight;
 }
 
 static inline void bl_impulse(fm1anx_osc_t *o, float weight, float frac_ago)
@@ -479,6 +505,7 @@ void fm1anx_init(fm1anx_engine_t *e, float sample_rate, int voices)
     e->split_note = 60;
     for (int i = 0; i < AN1X_SCENE_SIZE; i++) e->over[i] = -1;
     bl_init();
+    edge_init();
     for (int i = 0; i < FM1ANX_MAX_VOICES; i++) e->voice[i].note = -1;
 }
 
@@ -719,9 +746,9 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
             v->o2.phase += (uint32_t)inc2;
             bl_events(&v->o2, &w2, o2, inc2);
             float s2 = bl_out(&v->o2, &w2, inc2);
-            if (ed2.closed) s2 = edge_closed(ed2.r, v->o2.phase);
-            else { v->o2.lp += (s2 - v->o2.lp) * ed2.lp; v->o2.lp2 += (v->o2.lp - v->o2.lp2) * ed2.lp; s2 = v->o2.lp2; }
-            s2 *= ed2.g;
+            v->o2.lp += (s2 - v->o2.lp) * ed2.lp; v->o2.lp2 += (v->o2.lp - v->o2.lp2) * ed2.lp;
+            s2 = v->o2.lp2 * ed2.g;
+            if (ed2.sw > 0.f) s2 += (rom_sine(v->o2.phase + ed2.ph) * ed2.sg - s2) * ed2.sw;
 
             /* FM modulator (source 2): VCO2, VCO1 (self), VCO1 sub-octave, or a slow source */
             float fmod;
@@ -750,7 +777,7 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
                     uint32_t pre = o1 + (uint32_t)((float)i1 * (1.f - fa));
                     int32_t after = (int32_t)((float)i1 * fa);   /* movement after the reset */
                     bl_events(&v->o1, &w1, o1, i1 - after);      /* jumps before the reset */
-                    bl_impulse(&v->o1, wave_value(&w1, 0) - wave_value(&w1, pre), fa);
+                    bl_step_naive(&v->o1, wave_value(&w1, 0) - wave_value(&w1, pre));
                     v->o1.phase = (uint32_t)after;
                     bl_events(&v->o1, &w1, 0u, after);           /* FM below zero: crosses back over 0 */
                     synced = 1;
@@ -758,9 +785,9 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
             }
             if (!synced) { v->o1.phase += (uint32_t)i1; bl_events(&v->o1, &w1, o1, i1); }
             float s1 = bl_out(&v->o1, &w1, i1);
-            if (ed1.closed) s1 = edge_closed(ed1.r, v->o1.phase);
-            else { v->o1.lp += (s1 - v->o1.lp) * ed1.lp; v->o1.lp2 += (v->o1.lp - v->o1.lp2) * ed1.lp; s1 = v->o1.lp2; }
-            s1 *= ed1.g;
+            v->o1.lp += (s1 - v->o1.lp) * ed1.lp; v->o1.lp2 += (v->o1.lp - v->o1.lp2) * ed1.lp;
+            s1 = v->o1.lp2 * ed1.g;
+            if (ed1.sw > 0.f) s1 += (rom_sine(v->o1.phase + ed1.ph) * ed1.sg - s1) * ed1.sw;
             v->o2.last = s2; v->o1.last = s1;
 
             /* mixer + VCA feedback */

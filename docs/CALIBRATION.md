@@ -1,5 +1,8 @@
 # Calibration against AN1x recordings
 
+Rule: documentation first, recordings as reference only (they carry the DAC, output stage and noise floor,
+which are not modelled). Curves the manual leaves open are fitted, everything else follows the manual.
+
 Recordings made by the user on their own AN1x (Dec 2026, 44.1 kHz mono). Not committed; analysed locally.
 Settings (confirmed by the user): Init Normal (saw, LPF24), middle C (MIDI 60), cutoff 0, FEG depth +127,
 attack 0 / decay 127 / sustain 0 / release 0 for the decay sweeps; the attack sweep the same with attack 127.
@@ -22,7 +25,8 @@ attack 0 / decay 127 / sustain 0 / release 0 for the decay sweeps; the attack sw
 | sync pitch 9 → 63 (Init Sync) | at value 63 the slave sits at 38× the master (= +63 semitones), at 9 at ~1.7×: the value is semitones above the master | already so (sync pitch = value − 64 semitones) |
 | ring mod (VCO2 +7) | both oscillator fundamentals are as loud as the difference tone: the ring works on unipolar signals, (s1+1)(s2+1); −2.9 dB vs one saw | ring = (s1·s2 + s1 + s2) × 0.47 |
 | FM depth 9 → 63 (VCO2 +12 as modulator) | the strongest component climbs from 264 to 538 Hz before the spectrum turns chaotic: the modulator is unipolar, so depth also raises the carrier pitch; depth 9 barely changes anything | oscillator modulators unipolar (0..1); depth curve cubic (estimate until the value-to-time steps are known) |
-| pmod 64 | vibrato of many octaves (down to sub-audio, up into silence) at ~1.7 Hz | not changed yet: needs the LFO speed used |
+| aliasing (saw C4, narrow pulse, sync) | ~−60 dB alias products on a C4 saw, ~−43 dB on a narrow pulse, ~−12 dB at high sync | BLIT kernel half-width 4 (−61 dB on a C4 saw), naive sync reset |
+| LFO / pmod from Init | Init LFO1 (speed 88) cycles at ~1.7–1.9 Hz; pmod 64 swings several octaves | LFO power curve (88 → 1.9 Hz), pmod ±127 → ±8 octaves quadratic (estimates) |
 | saw edge sweep (manual) | harmonic k falls as r^(k-1) (geometric) from saw to a pure sine (2nd harmonic −65 dB); the fundamental rises +8.8 dB towards the sine | closed-form smooth saw (sum r^(k-1) sin kφ / k) where band-limited, else the BLIT wave through 2 one-poles; fundamental gain table; edge 100 = −0.05 dB/harmonic, edge 0 = sine, exponential in between (estimate) |
 | saw + noise 127 | noise ~13 dB louder than the saw, near-Gaussian, peaks at the mixer ceiling, flat to 16 kHz | noise = sum of 4 uniforms, gain 2.9 at 127; mixer ceiling 8 (~14× saw rms) |
 | all of the above | absolute levels: saw −29 dB rms, ceiling ~−6 dB peak | output gain 0.077: renders now sit at the same level as the recordings (saw −29.3 dB, VCA feedback −8.7, self-oscillation ≈ −19 dB) |
