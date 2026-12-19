@@ -93,6 +93,8 @@ void fm1anx_perf_set_tempo(fm1anx_perf_t *pf, float bpm);
 /* What an assign knob (1..8) does in the current scene: matrix param number (0 = none),
  * depth (-64..+63, 0 = direct control) and a display name. For the QUICK page. */
 const char *fm1anx_perf_mx_name(int param);      /* matrix param 0..51 (46..51 = common list) */
+/* the AN1x CC that sets the scene byte at off (as fm1anx_perf_cc receives it), -1 none: for sending knob moves */
+int fm1anx_perf_cc_of(int off);
 int fm1anx_perf_fe_offset(int d);                 /* Free EG track param 1..56 -> scene offset, -1 = off */
 int fm1anx_perf_knob_info(const fm1anx_perf_t *pf, int knob, int *param, int *depth, const char **name);
 

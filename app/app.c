@@ -89,6 +89,9 @@ static void events(void)                 /* render */
 }
 
 static volatile uint32_t midi_count;
+/* program change: bank select 0 (MSB and LSB 0) = bank A 1-128, anything else = bank B 1-64 */
+static volatile uint8_t bank_msb, bank_lsb;
+static volatile int pc_req;              /* 1 + voice index, for the main loop */
 static void midi_in(void)                /* render: every packet that came in (SysEx comes by app_sysex_byte) */
 {
     uint32_t pkt;
@@ -98,7 +101,12 @@ static void midi_in(void)                /* render: every packet that came in (S
         switch (st & 0xF0u) {            /* omni */
         case 0x90: if (d2) { fm1anx_perf_note_on(&pf, (int)d1, (int)d2); break; } /* fall through */
         case 0x80: fm1anx_perf_note_off(&pf, (int)d1); break;
-        case 0xB0: fm1anx_perf_cc(&pf, (int)d1, (int)d2); break;
+        case 0xB0:
+            if (d1 == 0u) bank_msb = (uint8_t)d2;
+            else if (d1 == 32u) bank_lsb = (uint8_t)d2;
+            else fm1anx_perf_cc(&pf, (int)d1, (int)d2);
+            break;
+        case 0xC0: pc_req = (int)(((bank_msb | bank_lsb) ? BANK_A_N : 0u) + d1) + 1; break;   /* the main loop loads it */
         case 0xD0: fm1anx_perf_aftertouch(&pf, (int)d1); break;
         case 0xE0: fm1anx_perf_pitchbend(&pf, (int)(d1 | d2 << 7)); break;
         case 0xF0:
@@ -387,6 +395,90 @@ static void sysex_ack(int kind, int nn, int code)
 
 static uint32_t sx_in_bytes, sx_ok, sx_bad;      /* for the screen and the host checks */
 
+/* SysEx out (bulk dumps an editor asked for): one message at a time, a few packets a frame */
+static uint8_t sx_out[AN1X_SYSEX_MAX];
+static uint32_t sx_out_n, sx_out_i;
+static int16_t sx_req[130];              /* requests waiting: 0..127 user voice, 200+k current-buffer block, 300+nn pattern */
+static uint32_t sx_req_n;
+static uint32_t sx_sent;                 /* messages sent, for the host checks */
+
+static void sx_out_drain(void)
+{
+    for (int k = 0; k < 96 && sx_out_i < sx_out_n; k++) {
+        uint32_t left = sx_out_n - sx_out_i, nb = left > 3u ? 3u : left, cin;
+        uint32_t pkt = 0;
+        cin = left > 3u ? 0x4u : nb == 3u ? 0x7u : nb == 2u ? 0x6u : 0x5u;
+        for (uint32_t i = 0; i < nb; i++) pkt |= (uint32_t)sx_out[sx_out_i + i] << (8u + 8u * i);
+        plat_midi_send(pkt | cin, TO_USB);
+        sx_out_i += nb;
+    }
+}
+
+static void fe_encode(uint8_t *dst, const uint8_t *fe)   /* Free EG: 2 bytes a step, as the AN1x sends it */
+{
+    for (int i = 0; i < AN1X_FREEEG_SIZE; i++) { dst[2 * i] = (uint8_t)(fe[i] >> 7); dst[2 * i + 1] = fe[i] & 127u; }
+}
+
+static void sx_reply_next(void)          /* the next waiting request, once the last one is out */
+{
+    static uint8_t d[AN1X_USER_VOICE_SYSEX_SIZE];
+    static an1x_voice_t v;
+    if (sx_out_i < sx_out_n || !sx_req_n) return;
+    int r = sx_req[0];
+    for (uint32_t i = 1; i < sx_req_n; i++) sx_req[i - 1] = sx_req[i];
+    sx_req_n--;
+    size_t n = 0;
+    if (r >= 0 && r < 128) {             /* user voice nn: bank A as stored (or built in) */
+        uint32_t o = 0;
+        slot_read((uint32_t)r, &v);
+        memcpy(d, v.common, AN1X_COMMON_SIZE); o += AN1X_COMMON_SIZE;
+        fe_encode(d + o, v.free_eg); o += AN1X_FREEEG_SYSEX_SIZE;
+        memcpy(d + o, v.scene[0], AN1X_SCENE_SIZE); o += AN1X_SCENE_SIZE;
+        memcpy(d + o, v.scene[1], AN1X_SCENE_SIZE); o += AN1X_SCENE_SIZE;
+        memcpy(d + o, v.seq, AN1X_SEQ_SIZE); o += AN1X_SEQ_SIZE;
+        n = an1x_sysex_build_bulk(0, 0x11, (uint8_t)r, 0, d, (uint16_t)o, sx_out, sizeof sx_out);
+    } else if (r >= 200 && r < 205) {    /* the edit buffer's blocks: common, SEQ, scene 1, scene 2, Free EG */
+        const an1x_voice_t *c = &vbuf[vcur];
+        static const uint8_t AM[5] = {0x00, 0x0E, 0x10, 0x11, 0x12};
+        int k = r - 200;
+        if (k == 0) n = an1x_sysex_build_bulk(0, 0x10, 0x00, 0, c->common, AN1X_COMMON_SIZE, sx_out, sizeof sx_out);
+        else if (k == 1) n = an1x_sysex_build_bulk(0, 0x10, 0x0E, 0, c->seq, AN1X_SEQ_SIZE, sx_out, sizeof sx_out);
+        else if (k < 4) n = an1x_sysex_build_bulk(0, 0x10, AM[k], 0, c->scene[k - 2], AN1X_SCENE_SIZE, sx_out, sizeof sx_out);
+        else { fe_encode(d, c->free_eg); n = an1x_sysex_build_bulk(0, 0x10, 0x12, 0, d, AN1X_FREEEG_SYSEX_SIZE, sx_out, sizeof sx_out); }
+    } else if (r >= 300 && r < 428) {    /* user pattern nn */
+        const uint8_t *p = plat_data(PAT_OFF + (uint32_t)(r - 300) * AN1X_SEQ_SIZE);
+        if (p) {
+            for (int i = 0; i < AN1X_SEQ_SIZE; i++) d[i] = p[i] > 127u ? 0u : p[i];
+            n = an1x_sysex_build_bulk(0, 0x01, (uint8_t)(r - 300), 0, d, AN1X_SEQ_SIZE, sx_out, sizeof sx_out);
+        }
+    }
+    sx_out_n = (uint32_t)n;
+    sx_out_i = 0;
+    if (n) sx_sent++;
+}
+
+static void sx_request(int r)
+{
+    if (sx_req_n < sizeof sx_req / sizeof sx_req[0]) sx_req[sx_req_n++] = (int16_t)r;
+}
+
+/* a dump request F0 43 2n 5C AH AM AL F7, as an editor (AN1xEdit) sends it */
+static void sx_handle_request(const uint8_t *m, size_t len)
+{
+    if (len != 8u || m[1] != 0x43u || (m[2] & 0xF0u) != 0x20u || m[3] != AN1X_MODEL_ID) return;
+    uint8_t ah = m[4], am = m[5];
+    if (ah == 0x11u) sx_request(am & 127);
+    else if (ah == 0x01u) sx_request(300 + (am & 127));
+    else if (ah == 0x10u) {
+        if (am == 0x00u) sx_request(200);
+        else if (am == 0x0Eu) sx_request(201);
+        else if (am == 0x10u) sx_request(202);
+        else if (am == 0x11u) sx_request(203);
+        else if (am == 0x12u) sx_request(204);
+        else if (am == 0x7Fu) for (int k = 0; k < 5; k++) sx_request(200 + k);   /* the whole edit buffer */
+    }
+}
+
 static void sysex_poll(void)
 {
     static const char *const ERR[] = {"OK", "NOT AN1X", "CUT SHORT", "CHECKSUM", "WRONG SIZE", "ADDRESS ?"};
@@ -398,7 +490,19 @@ static void sysex_poll(void)
         if (b == 0xF0u) memcpy(&anx_sx_voice, &vbuf[vcur], sizeof anx_sx_voice);   /* parts not sent stay as they are */
         anx_sx_r++;
         sx_in_bytes++;
-        if (!an1x_sysex_rx_byte(&anx_sx_rx, b, &anx_sx_voice, &info)) continue;
+        if (!an1x_sysex_rx_byte(&anx_sx_rx, b, &anx_sx_voice, &info)) {
+            if (b == 0xF7u) sx_handle_request(anx_sx_buf, anx_sx_rx.len);
+            continue;
+        }
+        if ((anx_sx_buf[2] & 0xF0u) == 0x10u) {          /* a parameter change (an editor's knob): quietly */
+            if (info.result == AN1X_OK && info.updated) {
+                memcpy(&vbuf[vcur], &anx_sx_voice, sizeof anx_sx_voice);
+                post(AEV_REFRESH, 0, 0, 0.f);
+                ui.vdirty = 1;
+                ui.redraw = 1;
+            }
+            continue;
+        }
         if (info.result != AN1X_OK) {
             if (info.result == AN1X_ERR_NOT_AN1X) continue;        /* other gear's SysEx: not ours, no word */
             sx_bad++;
@@ -679,6 +783,14 @@ static void input(void)
             int slot = ui.m.half * 4 + (int)k;
             if (!fm1anx_ui_slot_used(&ui.m, slot)) continue;
             edited(fm1anx_ui_set(&ui.m, slot, fm1anx_ui_get(&ui.m, slot) + enc_step(&ui.m, slot, e)));
+            {                            /* as the AN1x: a knob move goes out as its CC (USB and Bluetooth, channel 1) */
+                fm1anx_slot_info_t k;
+                int cc;
+                if (fm1anx_ui_slot_info(&ui.m, slot, &k) && k.scene && !k.w2 && (cc = fm1anx_perf_cc_of(k.off)) > 0) {
+                    int val = ui.m.target == FM1ANX_EDIT_S2 ? k.s2 : k.s1;
+                    plat_midi_send(0x0Bu | 0xB0u << 8 | (uint32_t)cc << 16 | (uint32_t)(val & 127) << 24, TO_USB | TO_BLE);
+                }
+            }
         } else {                         /* HOME: QUICK = the AN1x's 8 assign knobs */
             int q = ui.qhalf * 4 + (int)k;
             set.quick[q] = (uint8_t)clamp(set.quick[q] + enc_step(&ui.m, 0, e), 0, 127);
@@ -1023,6 +1135,13 @@ void app_frame(void)
     sysex_poll();
     speak();
     if (ui.qfollow && render_has_taken()) { ui.qfollow = 0; quick_follow(); ui.redraw = 1; }
+    sx_reply_next();
+    sx_out_drain();
+    if (pc_req && render_has_taken()) {                  /* program change */
+        int idx = pc_req - 1;
+        pc_req = 0;
+        if (idx >= 0 && idx < (int)(BANK_A_N + BANK_B_N)) { if (ui.list) list_close(); voice_load((uint32_t)idx); }
+    }
     if (set_changed_at && now - set_changed_at > 3000u) {   /* settings kept a while after the last change */
         set_changed_at = 0;
         plat_store_save(OBJ_SETTINGS, &set, sizeof set);
@@ -1074,6 +1193,9 @@ int app_expect(const char *what, int *got)
     else if (!strcmp(what, "voices")) *got = eng.nvoices;
     else if (!strcmp(what, "sx_ok")) *got = (int)sx_ok;
     else if (!strcmp(what, "sx_bad")) *got = (int)sx_bad;
+    else if (!strcmp(what, "sx_sent")) *got = (int)sx_sent;
+    else if (!strcmp(what, "midi_in")) *got = (int)midi_count;
+    else if (!strcmp(what, "pc")) *got = pc_req;
     else if (!strcmp(what, "list")) *got = ui.list ? ui.lp : -99;
     else if (!strcmp(what, "lbank")) *got = ui.lbank;
     else if (!strcmp(what, "pitch")) *got = vbuf[vcur].scene[0][AN1X_S_VCO1 + AN1X_VCO_PITCH];

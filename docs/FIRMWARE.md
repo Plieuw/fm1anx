@@ -106,6 +106,18 @@ Encoders turn ×4 when turned fast (3 or more detents in one frame). The keys se
 key's pressure as channel aftertouch; both go out over USB and Bluetooth MIDI. The SAVE light means "edited, not
 stored" (`*` after the name).
 
+## MIDI (as the AN1x)
+
+- In, all channels: notes, pitch bend, channel aftertouch, clock / start / stop, every AN1x CC (mode 1 and the
+  scene CCs of mode 2, `docs/PERFORMANCE.md`), CC1 also morphs the scenes.
+- Program change: a voice; bank select (CC0 / CC32) 0 = bank A 1-128, any other value = bank B 1-64.
+- Out (USB and Bluetooth, channel 1): the keys (velocity, aftertouch), and every knob move of a scene setting
+  that has an AN1x CC, as that CC, like the AN1x's own knobs.
+- SysEx, as an editor (AN1xEdit) uses it: parameter changes (`F0 43 1n 5C 10 ..`) edit the voice at once and
+  quietly; dump requests (`F0 43 2n 5C ah am al F7`) are answered with bulk dumps: user voice `11 nn 00` (bank A as
+  stored or built in), user pattern `01 nn 00`, the edit buffer's blocks `10 00/0E/10/11/12 00` (`10 7F 00`: all
+  five).
+
 ## SysEx in (USB)
 
 | Message | Goes to |

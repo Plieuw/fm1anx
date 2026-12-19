@@ -1,0 +1,25 @@
+# MIDI as the AN1x: program change (bank select 0 = A, else B), a dump request answered with a bulk dump,
+# a parameter change from an editor taken quietly
+wait 800
+# program change 5 -> A006
+midi C0 05
+wait 300
+expect voice 5
+# bank select MSB 1, program 2 -> B003
+midi B0 00 01
+midi C0 02
+wait 300
+expect voice 130
+midi B0 00 00
+# dump request: user voice 3 (F0 43 20 5C 11 02 00 F7), then the edit buffer's common block
+sysex F0 43 20 5C 11 02 00 F7
+wait 200
+expect sx_sent 1
+sysex F0 43 20 5C 10 00 00 F7
+wait 200
+expect sx_sent 2
+# parameter change: scene 1 cutoff (10 10 33) = 44, no message on the screen
+sysex F0 43 10 5C 10 10 33 2C F7
+wait 100
+expect cutoff 44
+expect vdirty 1

@@ -459,6 +459,14 @@ void fm1anx_perf_set_source(fm1anx_perf_t *pf, int src, float v)
     if (src >= FM1ANX_SRC_AT && src < FM1ANX_SRC_END) { pf->src[src - FM1ANX_SRC_AT] = v; pf->moved[src] = 1; }
 }
 
+int fm1anx_perf_cc_of(int off)
+{
+    cc_map_init();
+    for (int cc = 1; cc < 128; cc++)
+        if (k_cc[cc] == off) return cc;       /* one-byte scene settings only (2-byte ones have no plain CC value) */
+    return -1;
+}
+
 const char *fm1anx_perf_mx_name(int param) { return param >= 0 && param < 52 ? k_mx_name[param] : "?"; }
 
 int fm1anx_perf_fe_offset(int d)
