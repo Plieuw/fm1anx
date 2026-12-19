@@ -10,6 +10,7 @@ a multimode filter, Free EG and above all **scene morphing**. The DSP engine is 
 - `docs/VOICE_FORMAT.md`: the AN1x voice block, field by field
 - `docs/SYSEX.md`: loading AN1x patches (.syx) via SysEx
 - `docs/ENGINE.md`: the engine and how each AN1x parameter is mapped
+- `docs/CALIBRATION.md`: what was measured on AN1x recordings and how the engine was fitted
 - `docs/UI.md`: panel, menus and buttons on the FM-1 (AN1x structure)
 - `docs/PERFORMANCE.md`: arp, step sequencer, Free EG, control matrix, unison/dual/split, portamento
 - `docs/FX.md`: the effects (variation, EQ, delay, reverb) in XG-era Yamaha style

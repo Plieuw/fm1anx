@@ -35,8 +35,11 @@ The scene layout and ranges come from the AN1x Data List (see VOICE_FORMAT.md). 
 | FM source 1 / 2 | depth × (fixed/PEG/FEG/LFO1/LFO2); modulator VCO2 / VCO1 / VCO1-sub / PEG / FEG / LFO1 / LFO2 | sure |
 | Sync pitch-mod switch | LFO1 pitch mod to master / slave / both | sure |
 | VCO fine / PW / pmod | ±50 cents / 0–99 % / 2 bytes ±127 (quadratic up to 12 semitones) | range sure, curve estimated |
-| Resonance | 0x0D–0x7F = −12..+102; negative = extra damping | sure |
-| FEG depth | 2 bytes −128..+127 → ±8 octaves | range sure, scale estimated |
+| Resonance | 0x0D–0x7F = −12..+102 → ladder feedback via a table fitted to recordings (0: +0.5 dB bump, +50: +13 dB, +90: ~+30 dB, +102: self-oscillation, −12: negative feedback) | measured (CALIBRATION.md) |
+| FEG depth | 2 bytes −128..+127 → +127 = 15.9 octaves | measured, assumes depth was at max in the recording |
+| Cutoff | 0–127 → 7.6 Hz · 2^(v·10.5/127), top limited at ~18 kHz | measured (Init Bass + sweep) |
+| EG times | attack τ = 0.185 · t(v), decay/release τ = 1.05 · t(v), t(v) = 1 ms · 2^(v·13.3/127) | measured at decay 127, AEG decay 92, attack 127 |
+| VCA feedback | VCA output back into the mixer (positive, loop gain < 1), mixer saturates at 4× a full VCO | measured (res 0), res +102 with feedback still differs |
 | Key track, velocity sense, mod depths | 64 = 0 | sure |
 | Portamento | common switch, time/mode per scene, fingered = only when legato | sure, curve estimated |
 | Pitch bend | range up/down per scene | sure |
@@ -61,9 +64,9 @@ In the firmware I found control curves (for example a bipolar depth S-curve at 0
 The same AN generation of filters is in the **AN200** and **RS7000**. The AN200 even accepts AN1x dumps.
 So the filter is rebuilt with DSP techniques from that time:
 
-- **LPF24 / LPF18:** a digital Moog ladder after Stilson & Smith (CCRMA, ICMC 1996). Four one-pole sections `y = g(x + 0.3·x[n-1]) + (1 − 1.3g)·y`, feedback from the previous output sample (no zero-delay solve, as filters were built then), the feedback hard-clipped like a saturating fixed-point DSP, and no bass compensation (more resonance = thinner low end). LPF18 = the 3rd tap.
+- **LPF24 / LPF18:** a digital Moog ladder after Stilson & Smith (CCRMA, ICMC 1996). Four one-pole sections `y = g(x + 0.3·x[n-1]) + (1 − 1.3g)·y`, feedback from the previous output sample (no zero-delay solve, as filters were built then), the feedback clipped like a saturating fixed-point DSP. Each section is tuned to exactly −3 dB at the cutoff, so the ladder is −12 dB there and self-oscillates at the cutoff. Passband compensation keeps the fundamental level at any resonance (as the AN1x recordings show), and resonance pulls the frequency down by up to ~0.28 octave. LPF18 = the 3rd tap.
 - **LPF12 / BPF / HPF12 / BEF:** Chamberlin state-variable filter (1985), 2× oversampled, band state clipped. Top cutoff capped by the stability limit f < 2 − q, as on old digital filters.
-- Resonance 0..127 → ladder feedback 0..4.1 (self-oscillation from about 120).
+- Resonance: see the table above; self-oscillation only at +102. Details and measurements: CALIBRATION.md.
 
 Listening test: `make build/reso_demo && ./build/reso_demo x reso.wav` (saw C2, cutoff sweep at resonance 0/40/80/110/127 LPF24, then LPF12 and BPF).
 **Next step for authenticity:** a recording of the same sweep on an AN200 or RS7000, so the curve and drive can be matched to it.

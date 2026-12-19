@@ -24,8 +24,9 @@ static inline float note_hz(float n) { return 440.f * exp2f((n - 69.f) * (1.f / 
 static inline float eg_time(float v) { return 0.001f * exp2f(v * (13.3f / 127.f)); }
 /* per-sample one-pole coefficient for a time constant */
 static inline float tc_coef(float seconds, float sr) { return 1.f - expf(-1.f / (seconds * sr)); }
-/* cutoff 0..127 -> 20 Hz .. 20 kHz */
-static inline float cut_hz(float v) { return 20.f * exp2f(v * (10.f / 127.f)); }
+/* cutoff 0..127 -> Hz */
+/* fitted to AN1x recordings: Init Bass (cutoff 62, res 0) -12 dB point ~400 Hz; 10.5 octaves over the range */
+static inline float cut_hz(float v) { return 7.6f * exp2f(v * (10.5f / 127.f)); }
 /* LFO speed 1..256 -> Hz (estimate: quadratic, 32 ~ 0.8 Hz, 88 ~ 5.9 Hz, 256 = 50 Hz) */
 static inline float lfo_hz(float v) { v = clampf(v, 1.f, 256.f) / 256.f; return 0.03f + v * v * 50.f; }
 /* 2-byte scene value (MSB*128 + LSB) */
@@ -55,10 +56,12 @@ typedef struct { float ca, cd, sus, cr; } eg_coef_t;
 static eg_coef_t eg_coefs(const float *s, int a, float sr)
 {
     eg_coef_t c;
-    c.ca  = tc_coef(eg_time(s[a]) * 0.5f, sr);
-    c.cd  = tc_coef(eg_time(s[a + 1]) * 0.35f, sr);
+    /* calibrated on AN1x recordings (Dec 2026): FEG decay 127 -> time constant 10.6 s, Init EP AEG decay 92
+     * -> ~0.8 s (both = eg_time), FEG attack 127 -> full level after ~3 s */
+    c.ca  = tc_coef(eg_time(s[a]) * 0.185f, sr);
+    c.cd  = tc_coef(eg_time(s[a + 1]) * 1.05f, sr);
     c.sus = uni(s[a + 2]);
-    c.cr  = tc_coef(eg_time(s[a + 3]) * 0.35f, sr);
+    c.cr  = tc_coef(eg_time(s[a + 3]) * 1.05f, sr);
     return c;
 }
 
@@ -140,13 +143,13 @@ static void derive(block_p_t *b, const float *s, float sr)
     vco_params(&b->v2, s, AN1X_S_VCO2, uni(s[AN1X_S_VCO2_LEVEL]));
     b->ring       = uni(s[AN1X_S_RING]);
     b->noise      = uni(s[AN1X_S_NOISE]) * uni(s[AN1X_S_NOISE]);
-    b->feedback   = uni(s[AN1X_S_VCA_FEEDBACK]) * 1.6f;
+    b->feedback   = uni(s[AN1X_S_VCA_FEEDBACK]) * 1.2f;   /* positive, loop gain stays below 1 at DC */
     b->feg        = eg_coefs(s, AN1X_S_FEG_A, sr);
     b->hpf_hz     = cut_hz(s[AN1X_S_HPF_CUTOFF]) * (s[AN1X_S_HPF_CUTOFF] > 0.5f ? 1.f : 0.f);
     b->vcf_type   = (int)s[AN1X_S_VCF_TYPE];
     b->cutoff_oct = log2f(cut_hz(s[AN1X_S_VCF_CUTOFF]));
     b->res        = clampf((s[AN1X_S_RESONANCE] - 25.f) / 102.f, -0.12f, 1.f);   /* 0x0D..0x7F = -12..+102 */
-    b->feg_oct    = clampf(w2(s, AN1X_S_FEG_DEPTH) - 128.f, -128.f, 127.f) / 128.f * 8.f;   /* -128..+127 */
+    b->feg_oct    = clampf(w2(s, AN1X_S_FEG_DEPTH) - 128.f, -128.f, 127.f) / 127.f * 15.9f;  /* -128..+127; +127 = 15.9 oct (recording) */
     b->feg_vel    = bip(s[AN1X_S_FEG_VEL]);
     b->keytrk     = bip(s[AN1X_S_VCF_KEYTRK]);
     b->vcf_mod_oct= bip(s[AN1X_S_VCF_MOD]) * 4.f;
@@ -302,7 +305,7 @@ static inline int32_t hz_inc(float hz, float isr)
  *   four one-pole sections  y = g(x + 0.3 x[n-1]) + (1 - 1.3 g) y   (pole + zero at -0.3),
  *   global feedback taken from the PREVIOUS output sample (no zero-delay solve),
  *   feedback hard-clipped like a saturating fixed-point accumulator,
- *   no passband compensation: resonance thins out the bass, as on the old hardware.
+ *   with passband compensation: the AN1x recordings keep the fundamental level at any resonance.
  * LPF12 / BPF / HPF12 / BEF: Chamberlin state-variable filter (1985), 2x oversampled,
  *   band state clipped for the same saturating-DSP edge.
  */
@@ -310,13 +313,32 @@ typedef struct { float g, k, f, q; } vcf_coef_t;
 
 static inline float dsp_sat(float x) { return clampf(x, -1.f, 1.f); }   /* fixed-point style */
 
+/* one-pole g for the Stilson/Smith section y = g(x + 0.3x1) + (1 - 1.3g)y with exactly -3 dB at fc,
+ * so the 4-pole ladder is -12 dB (and self-oscillates) at the nominal cutoff, as measured on the AN1x */
+static float ladder_g(float fc, float sr)
+{
+    float x = fc / sr, xe = x < 0.272f ? x : 0.272f;
+    float w = 2.f * PI_F * xe, c = cosf(w);
+    float A = 0.245f + 0.6f * c, B = 1.3f * (1.f - c), C = 1.f - c;
+    float g = (-B + sqrtf(B * B + 4.f * A * C)) / (2.f * A);
+    if (x > 0.272f) g += (x - 0.272f) * 1.077f;   /* above ~12 kHz @44.1: extend so the top reaches ~18 kHz */
+    return clampf(g, 0.f, 0.87f);
+}
+
 static vcf_coef_t vcf_coefs(float fc, float res, float sr)
 {
     vcf_coef_t c;
-    float f = clampf(fc * 1.16f / (sr * 0.5f), 0.f, 1.f);       /* Stilson/Smith tuning */
     float rp = res > 0.f ? powf(res, 1.3f) : 0.f;
-    c.g = f / 1.3f;
-    c.k = 4.1f * rp * (1.f - 0.15f * f * f);                     /* ~4 = self-oscillation */
+    /* ladder feedback per displayed resonance (-12..+102), fitted to AN1x LPF24 recordings:
+     * 0 -> slight bump (+0.5 dB), +50 -> +13 dB, +90 -> ~+30 dB, +102 -> self-oscillation,
+     * -12 -> negative feedback, -12 dB point ~0.65 oct lower than at 0 */
+    static const float kd[5] = { -12.f, 0.f, 50.f, 90.f, 102.f }, kk[5] = { -0.32f, 0.45f, 2.8f, 3.87f, 4.15f };
+    float d = res * 102.f;
+    int i = 0; while (i < 3 && d > kd[i + 1]) i++;
+    c.k = kk[i] + (kk[i + 1] - kk[i]) * clampf((d - kd[i]) / (kd[i + 1] - kd[i]), 0.f, 1.f);
+    /* resonance pulls the ladder frequency down: on the AN1x the res-0 cutoff sits ~0.8 oct above the
+     * res-102 self-oscillation pitch for the same setting */
+    c.g = ladder_g(fc * exp2f(0.28f * (1.f - fmaxf(c.k, 0.f) * (1.f / 4.15f))), sr);
     c.f = 2.f * sinf(PI_F * clampf(fc, 20.f, sr * 0.45f) / (2.f * sr));   /* SVF at 2x rate */
     c.q = 2.f * (1.f - 0.995f * rp) - (res < 0.f ? res * 4.f : 0.f);      /* negative resonance: extra damping */
     if (c.q < 0.01f) c.q = 0.01f;
@@ -330,7 +352,7 @@ static vcf_coef_t vcf_coefs(float fc, float res, float sr)
 static inline float vcf_tick(fm1anx_vcf_t *f, float x, const vcf_coef_t *c, int type)
 {
     if (type <= 1) {                                       /* ladder */
-        float in = x - c->k * dsp_sat(f->y[3]);
+        float in = x * (1.f + c->k) - c->k * clampf(f->y[3], -2.f, 2.f);   /* compensated; clip sets self-osc level */
         float a = 1.f - 1.3f * c->g;
         for (int i = 0; i < 4; i++) {
             float y = c->g * (in + 0.3f * f->x[i]) + a * f->y[i];
@@ -611,7 +633,7 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
         float velf = 1.f + b.feg_vel * (vel - 1.f) * (b.feg_vel > 0 ? 1.f : -1.f);
         float oct = b.cutoff_oct + b.feg_oct * fegl * velf
                   + b.keytrk * ((float)v->note - 60.f) / 12.f + b.vcf_mod_oct * l2;
-        float fc = clampf(exp2f(oct), 20.f, sr * 0.45f);
+        float fc = clampf(exp2f(oct), 8.f, fminf(18000.f, sr * 0.45f));   /* AN1x top: self-osc at ~18 kHz */
         vcf_coef_t vc = vcf_coefs(fc, b.res, sr);
 
         float amp_vel = 1.f - (b.aeg_vel > 0 ? b.aeg_vel * (1.f - vel) : 0.f);
@@ -671,11 +693,13 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
             v->o2.last = s2; v->o1.last = s1;
 
             /* mixer + VCA feedback */
+            /* saturating mixer accumulator: one VCO at full level uses 1/4 of the headroom; strong VCA feedback
+             * drives it into hard symmetric clipping (a square at the note pitch, +22 dB, as recorded on the AN1x) */
             float mix = s1 * b.v1.level + s2 * b.v2.level + s1 * s2 * b.ring
                       + white(&e->noise) * b.noise + v->fb * b.feedback;
 
-            /* DC cut (~10 Hz): ring mod of correlated VCOs and sync/FM produce DC */
-            { float y0 = mix - v->dc_x + 0.9987f * v->dc_y; v->dc_x = mix; v->dc_y = y0; mix = y0; }
+            /* DC cut (~10 Hz): ring mod of correlated VCOs and sync/FM produce DC; then the saturation */
+            { float y0 = mix - v->dc_x + 0.9987f * v->dc_y; v->dc_x = mix; v->dc_y = y0; mix = clampf(y0, -4.f, 4.f); }
 
             /* HPF (one-pole) */
             if (hpf_g > 0.f) { v->hpf += (mix - v->hpf) * hpf_g; mix -= v->hpf; }
@@ -687,7 +711,7 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
             v->peg -= v->peg * b.peg_coef;
 
             float o = y * a * amp;
-            v->fb = soft(o * 2.f);
+            v->fb = y * a;                                  /* VCA output (before volume) back into the mixer */
             outl[i] += o * gl; outr[i] += o * gr;
         }
         if (v->aeg.stage == 0) { v->note = -1; v->gate = 0; }

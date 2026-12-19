@@ -11,6 +11,7 @@ usage:
   an1x_extract.py FW.BIN voice N            # hexdump voice block N (1-128, or i1..i8 for Init voices)
   an1x_extract.py FW.BIN strings [LO HI]    # printable strings with offsets (default UI region)
   an1x_extract.py FW.BIN syx OUT.syx        # factory voices as AN1x user-voice SysEx (local test file)
+  an1x_extract.py FW.BIN initsyx OUT.syx    # the 8 Init voices as user voices 1-8 (local test file)
 """
 import re
 import sys
@@ -71,12 +72,14 @@ def main(a):
             else FACTORY_NAME0 + (int(n) - 1) * VOICE_SIZE
         print(f'# {name(d, off)}  @0x{off:x}  (name appears to open the block)')
         hexdump(d, off, VOICE_SIZE)
-    elif cmd == 'syx':
-        # Local test file: factory voices as AN1x user-voice bulk messages (11 nn 00),
-        # same format as a real AN1x backup (0x796 bytes). Keep it local, never commit it.
+    elif cmd in ('syx', 'initsyx'):
+        # Local test file: factory voices (syx) or the 8 Init voices (initsyx, as user voices 1-8) as
+        # AN1x user-voice bulk messages (11 nn 00), same format as a real AN1x backup (0x796 bytes).
+        # Keep it local, never commit it.
         out = bytearray()
-        for i in range(128):
-            b = FACTORY_NAME0 + i * VOICE_SIZE
+        base0, count = (FACTORY_NAME0, 128) if cmd == 'syx' else (INIT_NAME0, 8)
+        for i in range(count):
+            b = base0 + i * VOICE_SIZE
             blk = d[b:b + VOICE_SIZE]
             common, free_eg = blk[0:0x68], blk[0x68:0x368]
             s1, s2, seq = blk[0x368:0x3DC], blk[0x3DC:0x450], blk[0x450:0x496]
@@ -84,7 +87,7 @@ def main(a):
             data = bytes(common + eg + s1 + s2 + seq)                    # = real AN1x order
             out += bulk(0x11, i, 0x00, data)
         open(a[2], 'wb').write(out)
-        print(f'wrote {a[2]} (128 voices, {len(out)} bytes)')
+        print(f'wrote {a[2]} ({count} voices, {len(out)} bytes)')
     elif cmd == 'strings':
         lo = int(a[2], 16) if len(a) > 2 else UI_LO
         hi = int(a[3], 16) if len(a) > 3 else UI_HI
