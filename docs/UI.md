@@ -1,0 +1,150 @@
+# fm1anx: panel, menus and buttons on the FM-1
+
+UI design for fm1anx on the M-VAVE FM-1. The **hardware layout** follows the proven FM-1 conventions
+(as in the InfeKt-FM1 firmware: 4 pots, K1–K4, 12 buttons, OCT−/OCT+, 27 keys F3–G5).
+The **structure** follows the Yamaha AN1x: two scenes with morph, VCO → VCF → VCA, PEG/LFO,
+Free EG, control matrix, arp/step SEQ, 4-block effects.
+Parameter names, ranges and order come from the AN1x Data List (see VOICE_FORMAT.md, PERFORMANCE.md).
+
+```
+ MASTER  SELECT        ┌──────────┐     K1   K2   K3   K4
+ VOICE   SCENE         │ DISPLAY  │    [FX ][OSC][VCF][MOD][MTX][UTL]
+ [OCT−] [OCT+]         └──────────┘    [HOM][STO][ARP][SEQ][PLY][REC]
+ ┌───────────────────────── 27 keys F3 – G5 ─────────────────────────┐
+```
+
+## 1. Controls
+
+| Control (FM-1 print) | fm1anx | Like the AN1x |
+|---|---|---|
+| MASTER | Main volume | MASTER VOLUME |
+| PRESET → **VOICE** | Choose voice (HOME/PLAY only). List open: OCT−/OCT+ = bank | VOICE / BANK |
+| SELECT | Step through pages/blocks, lists, values | page buttons |
+| ALGO → **SCENE** | **Scene control: morph scene 1 ↔ scene 2** (also CC1). SHIFT+SCENE = tempo | SCENE CONTROL slider |
+| K1–K4 | The four parameters of the lit block | knob row |
+| OCT− / OCT+ | Octave ±2 · in SEQ: steps 1–16 / transpose · together 0.3 s = PANIC | OCTAVE |
+| SHIFT | = OCT− held 0.5 s (as on the FM-1) | SHIFT |
+
+**SCENE knob = the AN1x feel.** Fully left = scene 1, fully right = scene 2, in between = morph of all
+parameters (switches jump at the middle). The display shows a morph bar `S1 ━━━●━━━━ S2`.
+The knob position is ignored for voices with Scene select = 1 or 2 until it is turned (pickup).
+
+## 2. Buttons
+
+| Row | Button (FM-1 print) | fm1anx page | Content (pages with SELECT, K1–K4 each) |
+|---|---|---|---|
+| top | FX → **FX** | EFFECT | VARIATION (type, D:W, P1–P2) · VARIATION 2 (P3–P6) · EQ (low f/g, mid f/g/Q, high f/g) · DELAY (type, return, time L/R) · DELAY 2 (C, FB, …) · REVERB (type, return, time, damp) · REVERB 2 (diffusion, init dly, Er:Rev, HPF/LPF) · CONNECT (serial/parallel) |
+| | SEL → **OSC** | VCO | VCO1 (wave, coarse, fine, edge) · VCO1 PW (PW, PWM depth, PWM source, pmod) · VCO2 (same) · VCO2 PW · SYNC (algorithm, sync pitch, depth, source) · FM (depth, source 1, source 2, sync mod sw) · MIXER (VCO1, VCO2, ring, noise) |
+| | ENV → **VCF** | FILTER/AMP | VCF (type, cutoff, resonance, HPF) · VCF MOD (FEG depth, key track, FEG vel, mod depth) · FEG (A, D, S, R) · AEG (A, D, S, R) · VCA (volume, feedback, AEG vel, mod depth) |
+| | LFO → **MOD** | PEG/LFO | LFO1 (wave, speed, delay, reset) · LFO2 (speed) · PEG (depth, decay, switch) · PORTA (time, mode) · BEND (up, down) |
+| | EDIT → **MTX** | MATRIX / FREE EG | MATRIX (slot 1–16, source, param, depth: one slot per page; lit = in use) · FREE EG (trigger, loop, length, key track) · FREE EG TRK (track 1–4: param, scene switch) |
+| | GLO → **UTL** | COMMON / UTILITY | LAYER (mode, pan, separation, unison detune) · SPLIT (split point, portamento sw) · SCENE (copy 1→2, 2→1, swap, initial scene) · CATEGORY/NAME · MIDI · SYSEX · BLUETOOTH · AUDIO · KEY LIGHTS · ABOUT |
+| bottom | HOME | PLAY screen | Name, category, morph bar, layer, BPM, ARP/SEQ, voices/CPU · menus: back · **tap: edit scene 1 ↔ 2** |
+| | SAVE → **STO** | STORE | Store voice (incl. scenes, seq pattern, Free EG) → slot → name |
+| | ARP | ARP/SEQ settings | ARP (type 30, subdivide 10, hold, kbd mode) · PLAY EF (swing, gate, velocity) · TEMPO (BPM / MIDI) · SCENE SW (1/2/both) |
+| | SEQ | step SEQ | step editor (see §6) |
+| | PLAY → **PLY** | ARP/SEQ ON | Arp/Seq on/off (CC90). SHIFT+PLY: arp ↔ step SEQ. Blinks on the beat |
+| | REC | REC / HOLD | HOME: hold (arp/seq latch) · FREE EG: record · SEQ: step record · lists: confirm · held 1 s: BT on/off |
+
+**Edit target.** Every scene parameter is edited in the chosen scene: **S1**, **S2** or **S1+2**
+(the display shows it in the title strip). Tap on HOME: S1 ↔ S2; SHIFT+A#4 = S1, SHIFT+F#5 = S2,
+SHIFT+A#4+F#5 = both. This replaces the "part A/B" of other firmware: on the AN1x the two scenes are the core.
+
+## 3. Menu use (same logic as the FM-1 conventions)
+
+1. Menu button → lit block = K1–K4, the next block dimmed below; title strip: page, position (2/7) and edit target (S1/S2).
+2. SELECT steps through the blocks. At the end: **EDIT ALL** (REC opens every parameter of the menu as a list) and **BACK**.
+3. List knobs (wave, filter type, source, destination): the first detent shows the list, turning further changes it.
+4. Press the same menu button again: next main group (for example OSC: VCO1 → VCO2 → SYNC/FM → MIXER).
+5. **Value display as on the AN1x:** ±64 values as −64…+63, cents, %, BPM, note names, list names from the Data List.
+6. **Compare:** SHIFT+STO = hear the stored version (as COMPARE on the AN1x).
+
+## 4. Playing (HOME)
+
+| HOME page (SELECT) | K1 | K2 | K3 | K4 |
+|---|---|---|---|---|
+| QUICK (default) | Cutoff | Resonance | FEG depth | AEG release |
+| KNOB 1–4 | Knob 1 | Knob 2 | Knob 3 | Knob 4 |
+| KNOB 5–8 | Knob 5 (factory: cutoff) | Knob 6 (resonance) | Knob 7 | Knob 8 (var D:W) |
+| PLAY EF | Swing | Gate | Velocity | Tempo |
+
+- QUICK changes the parameters of the edit target directly (like the AN1x's dedicated knobs).
+- KNOB 1–8 are **matrix sources** (sources 107–114): what they do comes from the voice's matrix, as on the AN1x.
+- Pitch bend / ribbon: the FM-1 has no ribbon. Ribbon X/Z via MIDI CC13/12; pitch bend via MIDI.
+
+**SHIFT combinations**
+
+| Combination | Function |
+|---|---|
+| SHIFT + HOME | UNDO (5 steps) |
+| SHIFT + A#4 / F#5 | Edit scene 1 / scene 2 (both together: S1+2) |
+| SHIFT + C#5 | Poly mode of the edit target: poly → mono → legato |
+| SHIFT + D#5 | Layer mode: single → unison → dual → dual unison → split → split unison |
+| SHIFT + key (in UTL › SPLIT) | Set split point |
+| SHIFT + SCENE | Tempo 40–240 / MIDI |
+| SHIFT + PLY | Arp ↔ step SEQ |
+| SHIFT + SEQ | Stop the sequencer |
+| SHIFT + STO | Compare with the stored version |
+| OCT− + OCT+ (0.3 s) | PANIC: notes, hold, arp/seq, delay/reverb tails off |
+
+## 5. Voices and storing
+
+- **Banks A–F × 128 voices**, all user voices. An AN1x .syx (user voice 11 nn 00, one voice or a whole backup)
+  is loaded via SysEx over USB/BT and lands in the chosen bank (UTL › SYSEX › RECEIVE → bank).
+  UTL › SYSEX › SEND sends a voice or bank back as AN1x SysEx (so it also works with AN1x librarians).
+- Below the first voice: **INIT** with 8 types (Normal, Bass, Brass, Strings, EP, Organ, Sync, PWM: fm1anx's own starting settings), then **RANDOM** (variation of the current voice).
+- STO → slot (SELECT, bank with OCT−/OCT+) → REC → name (10 characters, AN1x length; SELECT = character, K1 = cursor, K2 = Aa) → category (K1, the AN1x categories) → REC.
+- Edits stay in RAM (dot in the list) until STO or power-off.
+
+## 6. Step SEQ (SEQ)
+
+The **16 white keys F3–G5 = steps 1–16**, exactly the AN1x pattern length.
+
+| State | K1 | K2 | K3 | K4 |
+|---|---|---|---|---|
+| no step held | Length 1–16 | Base unit (3/8 … 1/32) | Loop (fwd, back, alt A, alt B) | CC number (off, 1–95, AT) |
+| step held | Note | Velocity (0 = rest) | Gate (1–200 %) | CC value |
+
+- Tap a white key: step on/off (rest = velocity 0). Lit = in use, the running step blinks.
+- REC: **step record**: play a note, it goes into the current step, cursor moves on (OCT−/OCT+ = octave).
+- PLY starts the pattern. Keyboard mode (ARP › kbd mode) decides how keys play it: normal, or note-shift (keys left of the split transpose from C3).
+- SAVE on the SEQ page stores the voice including the pattern (on the AN1x the pattern belongs to the voice).
+
+## 7. Free EG (MTX › FREE EG)
+
+- 4 tracks, each with a parameter (the 56 from the Data List) and a scene switch (off/S1/S2/both).
+- **Record (like the AN1x):** choose FREE EG TRK, REC = record standby (display: REC STBY), the first key or REC starts.
+  K1–K4 now control tracks 1–4. Their movement is recorded over the length (½–8 bars at tempo, or 1–16 s). REC again = stop.
+- Playback by trigger (free / keyboard / all), loop (off, fwd, fwd-half, alt, alt-half) and key track.
+- SHIFT+HOME during Free EG: undo the last recording.
+
+## 8. Matrix (MTX › MATRIX)
+
+- Per page one slot: K1 = slot (1–16, scene of the edit target), K2 = source (CC1–95, AT, PB, key track, velocity,
+  key random, MW, FV, FC, FS, ribbon X/Z, Knob 1–8), K3 = param (the 45 of the Data List), K4 = depth (−64…+63).
+- Slot list: lit = depth ≠ 0. The two **common** slots (volume, pan, effect returns) sit at the end of the list.
+- Shortcut: on a parameter page, hold SHIFT and turn a pot → "assign to Knob n" (sets a free slot).
+
+## 9. Display (HOME)
+
+```
+┌──────────────────────────────┐
+│ A012  Padbells        [Pd]   │  bank/slot, name (10), category
+│ S1 ━━━━━━●━━━━━━━━━ S2   e:S1│  morph bar, edit target
+│ DUAL  ARP UpOct2  120 BPM  ● │  layer mode, arp/seq + type, tempo, beat
+│ VOI 6/8  CPU 41%  HOLD  OCT 0│
+└──────────────────────────────┘
+```
+
+## 10. Key lights
+
+- Normal: the keys light when played. Layer SPLIT: left of the split point dimmed in scene-1 colour, right in scene-2 colour.
+- SEQ: steps in use lit, current step blinks.
+- A#4 / F#5 (scene 1 / 2) light while SHIFT is held, the active edit target brighter.
+
+## 11. Consistency with the FM-1 conventions
+Kept on purpose, so FM-1 users find their way around straight away: SHIFT = OCT− held, PANIC = OCT−+OCT+, UNDO = SHIFT+HOME,
+SELECT steps with EDIT/BACK at the end, list knobs with a first-detent preview, REC = confirm/hold, SAVE lit while there are unsaved changes,
+banks A–F × 128, 16 white keys as steps.
+Changed for the AN1x: ALGO → **scene morph**, part A/B → **scene 1/2**, menu buttons → the AN1x sections, PLAY → ARP/SEQ ON,
+matrix and Free EG under EDIT, LAYER/SPLIT under UTL, and step SEQ/Free EG laid out the AN1x way.
