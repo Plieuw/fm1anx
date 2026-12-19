@@ -7,43 +7,58 @@
 
 static inline float clampf(float x, float lo, float hi) { return x < lo ? lo : x > hi ? hi : x; }
 
-/* --- parameter maps ------------------------------------------------------------
- * Matrix destinations: the firmware list starting "Param Off, Scene Tune, PEG Decay ..." (0..49).
- * Values >= 0 are scene bytes; negative values are special targets. */
-enum { T_OFF = -1, T_TUNE = -2, T_PORT = -3, T_CVOL = -4, T_CPAN = -5, T_VARP = -6, T_DLY = -7, T_REV = -8 };
-static const int8_t k_mx_dest[50] = {
-    T_OFF, T_TUNE, 0x03, 0x04, T_PORT, 0x07, 0x09, 0x0B, 0x10, 0x11, 0x14,
-    0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1F,             /* VCO1 pitch, fine, edge, PW, PWM depth, pmod */
-    0x21, 0x22, 0x23, 0x24, 0x25, 0x28,             /* VCO2 */
-    0x29, 0x2A, 0x2B, 0x2C,                         /* levels, ring, noise */
-    0x2D, 0x2E, 0x2F, 0x30,                         /* FEG ADSR */
-    0x31, 0x33, 0x34, 0x36, 0x39,                   /* HPF, cutoff, resonance, FEG depth, VCF mod */
-    0x3A, 0x3B, 0x3C, 0x3D,                         /* AEG ADSR */
-    0x3E, 0x3F, 0x41, 0x42,                         /* feedback, VCA volume, VCA mod, variation D:W */
+/* --- parameter maps (AN1x Data List) -------------------------------------------------
+ * Targets >= 0 are scene bytes; T2(x) marks the low byte of a 2-byte value (amount x2);
+ * negative values are special targets. */
+enum { T_OFF = -1, T_TUNE = -2, T_CVOL = -4, T_CPAN = -5, T_VARP = -6, T_DLY = -7, T_REV = -8 };
+#define T2(x) ((x) | 0x80)
+static inline int tgt_off(int t) { return t & 0x7F; }
+static inline float tgt_scale(int t) { return (t & 0x80) ? 2.f : 1.f; }
+
+/* Control matrix parameters 0..51: off, Scene Tune, Pitch Up, Pitch Down, PEG Decay, PEG Depth, Port Time,
+ * LFO1 Speed, LFO1 Delay, LFO2 Speed, Sync Pitch, SyncPit Dp, FM Depth, VCO1 Pitch/Fine/Edge/PW/PWM Dp/Pmod Dp,
+ * VCO2 (same), VCO1/VCO2 Level, Ring, Noise, FEG ADSR, HPF, Cutoff, Resonance, FEG Depth, VCF Mod Dp,
+ * AEG ADSR, VCA Feedback, VCA Volume, VCA Mod Dp, Var D:W, then the common targets. */
+static const int16_t k_mx_dest[52] = {
+    T_OFF, T_TUNE, AN1X_S_PB_UP, AN1X_S_PB_DOWN, 0x03, 0x04, 0x07,
+    T2(0x0B), 0x0C, T2(0x0E), 0x10, 0x11, 0x14,
+    0x18, 0x19, 0x1A, 0x1B, 0x1C, T2(0x1F),
+    0x21, 0x22, 0x23, 0x24, 0x25, T2(0x28),
+    0x29, 0x2A, 0x2B, 0x2C, 0x2D, 0x2E, 0x2F, 0x30, 0x31, 0x33, 0x34, T2(0x36), 0x39,
+    0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x41, 0x42,
     T_OFF, T_CVOL, T_CPAN, T_VARP, T_DLY, T_REV };
 
-/* Free EG destinations: the long firmware list "Param Off, PEG Decay, PEG Depth, PEG Sw ..."
- * (scene order), read with an offset of one: track dest d -> list entry d-1. */
-static const int8_t k_fe_list[56] = {
-    T_OFF, 0x03, 0x04, 0x05, T_OFF /* LFO1 wave */, 0x07, 0x09, 0x0B, 0x0F, 0x10, 0x11, 0x12, 0x13,
-    0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1F,
-    0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x28, 0x29, 0x2A, 0x2B, 0x2C,
-    0x2D, 0x2E, 0x2F, 0x30, 0x31, 0x32, 0x33, 0x34, 0x36, 0x37, 0x38, 0x39,
+/* Free EG track parameters 1..56 (0 = off): "PEG Decay ... VCA Mod Dp" in scene order */
+static const int16_t k_fe_list[57] = {
+    T_OFF, T_OFF, 0x03, 0x04, 0x05, 0x09, T2(0x0B), 0x0C, T2(0x0E), 0x0F, 0x10, 0x11, 0x12, 0x13,
+    0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, T2(0x1F),
+    0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, T2(0x28), 0x29, 0x2A, 0x2B, 0x2C,
+    0x2D, 0x2E, 0x2F, 0x30, 0x31, 0x32, 0x33, 0x34, T2(0x36), 0x37, 0x38, 0x39,
     0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x40, 0x41 };
 
-/* Assignable parameter list (firmware: "off, Mod Dpt, Breath, ScneSel ..."), used for the
- * seq CC lane number and for incoming CCs that are not handled directly. */
-static const int8_t k_cc_list[76] = {
-    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,   /* 0..13: handled elsewhere / not scene */
-    0x07, 0x0B, 0x1F, 0x39, 0x09, 0x18, 0x10, 0x11, 0x12, 0x04, 0x05, 0x03, 0x2F, 0x30, 0x38, 0x3C,
-    0x0F, 0x13, 0x14, 0x15, 0x16, -1, 0x2C, 0x17, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x28, 0x31,
-    0x32, 0x37, 0x40, 0x3F, 0x3E, -1, -1, 0x29, 0x2A, 0x2B, 0x34, 0x3D, 0x3A, 0x33, 0x3B, 0x1A,
-    0x19, 0x1B, 0x1C, 0x41, 0x36, 0x2D, 0x2E, -1, 0x1D, 0x26, -1, -1, -1, -1 };
+/* MIDI CC -> scene parameter (Data List: control change mode 1 + AN1x mode 2). -1 = not a scene parameter. */
+static int16_t k_cc[128];
+static void cc_map_init(void)
+{
+    static int done; if (done) return; done = 1;
+    for (int i = 0; i < 128; i++) k_cc[i] = T_OFF;
+    k_cc[5] = 0x07;                                        /* portamento time */
+    k_cc[71] = 0x34; k_cc[72] = 0x3D; k_cc[73] = 0x3A; k_cc[74] = 0x33; k_cc[75] = 0x3B;
+    k_cc[9] = 0x00; k_cc[14] = 0x08; k_cc[15] = 0x09; k_cc[16] = T2(0x0B); k_cc[17] = T2(0x0E);
+    k_cc[18] = T2(0x1F); k_cc[19] = 0x39; k_cc[20] = 0x0C; k_cc[21] = 0x18; k_cc[22] = 0x10; k_cc[23] = 0x11;
+    k_cc[24] = 0x12; k_cc[25] = 0x04; k_cc[26] = 0x05; k_cc[27] = 0x03; k_cc[29] = 0x30; k_cc[30] = 0x38;
+    k_cc[31] = 0x3C; k_cc[33] = 0x0F; k_cc[34] = 0x13; k_cc[35] = 0x14; k_cc[36] = 0x15; k_cc[37] = 0x16;
+    k_cc[39] = 0x2C; k_cc[50] = 0x17; k_cc[51] = 0x20; k_cc[52] = 0x21; k_cc[53] = 0x22; k_cc[54] = 0x23;
+    k_cc[55] = 0x24; k_cc[56] = 0x25; k_cc[57] = T2(0x28); k_cc[58] = 0x31; k_cc[59] = 0x32; k_cc[60] = 0x37;
+    k_cc[61] = 0x40; k_cc[62] = 0x3F; k_cc[63] = 0x3E; k_cc[68] = 0x29; k_cc[69] = 0x2A; k_cc[70] = 0x2B;
+    k_cc[76] = 0x1A; k_cc[77] = 0x19; k_cc[78] = 0x1B; k_cc[79] = 0x1C; k_cc[80] = 0x41; k_cc[81] = T2(0x36);
+    k_cc[82] = 0x2D; k_cc[83] = 0x2E; k_cc[85] = 0x06; k_cc[86] = 0x1D; k_cc[87] = 0x26;
+}
 
-/* arp subdivision (common 0x5D): 1/4, 1/6, 1/8, 1/12, 1/16, in quarter notes */
-static const float k_subdiv[5] = { 1.f, 2.f / 3.f, 0.5f, 1.f / 3.f, 0.25f };
-/* Free EG length (common 0x56), bars of 4/4 */
-static const float k_fe_bars[9] = { 0.25f, 0.5f, 1.f, 1.5f, 2.f, 3.f, 4.f, 6.f, 8.f };
+/* Subdivide / SEQ base unit 0..9: 3/8, 1/4, 3/16, 1/6, 1/8, 3/32, 1/12, 1/16, 1/24, 1/32 (in quarter notes) */
+static const float k_subdiv[10] = { 1.5f, 1.f, 0.75f, 2.f / 3.f, 0.5f, 0.375f, 1.f / 3.f, 0.25f, 1.f / 6.f, 0.125f };
+/* Free EG length bars (values 2..9) */
+static const float k_fe_bars[8] = { 0.5f, 1.f, 1.5f, 2.f, 3.f, 4.f, 6.f, 8.f };
 
 /* Arp pattern types 15..29 (Techno-A .. BassLineD). The AN1x's own patterns are not in
  * the firmware text, so these are original patterns written for fm1anx, in the spirit
@@ -85,20 +100,46 @@ static void remove_note(int8_t *list, uint8_t *vel, int *n, int note)
     *n = j;
 }
 
-static int seq_mode_active(const fm1anx_perf_t *pf)
+static int playmode_active(const fm1anx_perf_t *pf)
 {
     if (!pf->arp_on) return 0;
     int scene = pf->morph < 0.5f ? 1 : 2;
     return (pf->arp_scene & scene) != 0;
 }
 
+/* which notes go to the arp/seq, which are played normally (keyboard modes) */
+static int routes_to_playmode(const fm1anx_perf_t *pf, int note)
+{
+    if (!pf->arp_seq) return 1;                                  /* arp: chord (and chord&normal) */
+    if (pf->kbd_mode == 1 || pf->kbd_mode == 3) return note < pf->split_note;   /* note-shift: left of split */
+    return 1;
+}
+static int plays_normally(const fm1anx_perf_t *pf, int note)
+{
+    if (!pf->arp_seq) return pf->kbd_mode == 1;                  /* arp chord&normal: also sounds */
+    if (pf->kbd_mode == 1 || pf->kbd_mode == 3) return note >= pf->split_note;
+    return 0;
+}
+
+static float cur_bpm(const fm1anx_perf_t *pf)
+{
+    if (pf->clk_period > 0.0 && pf->t_now - pf->clk_last < 0.5) return (float)(60.0 / (pf->clk_period * 24.0));
+    return pf->bpm;
+}
+
 static double step_samples(const fm1anx_perf_t *pf, int step)
 {
-    float bpm = pf->bpm;
-    if (pf->clk_period > 0.0 && pf->t_now - pf->clk_last < 0.5) bpm = (float)(60.0 / (pf->clk_period * 24.0));
-    double q = 60.0 / bpm * pf->sr * k_subdiv[pf->subdiv];
-    double s = pf->swing;                                        /* swing on pairs of steps */
+    double q = 60.0 / cur_bpm(pf) * pf->sr * k_subdiv[pf->arp_seq ? pf->seq_base : pf->subdiv];
+    if (!pf->arp_seq) return q;                                  /* swing is a step-SEQ play effect */
+    double s = pf->swing;
     return (step & 1) ? q * 2.0 * (1.0 - s) : q * 2.0 * s;
+}
+
+static int scale_vel(const fm1anx_perf_t *pf, int v, int played)
+{
+    if (pf->vel_pct <= 0.f) v = played;                          /* "real": velocity from the keyboard */
+    else v = (int)((float)v * pf->vel_pct + 0.5f);
+    return v < 1 ? 1 : v > 127 ? 127 : v;
 }
 
 static void play(fm1anx_perf_t *pf, int note, int vel, double len)
@@ -107,32 +148,48 @@ static void play(fm1anx_perf_t *pf, int note, int vel, double len)
     for (int i = 0; i < pf->nact; i++)                           /* same note still sounding: end it */
         if (pf->act[i].note == note) { fm1anx_note_off(pf->e, note); pf->act[i] = pf->act[--pf->nact]; break; }
     if (pf->nact >= FM1ANX_MAX_ACTIVE) { fm1anx_note_off(pf->e, pf->act[0].note); pf->act[0] = pf->act[--pf->nact]; }
-    fm1anx_note_on(pf->e, note, vel < 1 ? 1 : vel > 127 ? 127 : vel);
+    fm1anx_note_on(pf->e, note, vel);
     pf->act[pf->nact].note = (int8_t)note; pf->act[pf->nact].left = len; pf->nact++;
 }
+
+static void cc_input(fm1anx_perf_t *pf, int cc, int value);
 
 static void stop_all_steps(fm1anx_perf_t *pf)
 {
     for (int i = 0; i < pf->nact; i++) fm1anx_note_off(pf->e, pf->act[i].note);
     pf->nact = 0;
-    if (pf->seq_cc >= 0 && pf->seq_cc < 76 && k_cc_list[pf->seq_cc] >= 0) pf->e->over[k_cc_list[pf->seq_cc]] = -1;
 }
 
 /* --- one arp / seq step ----------------------------------------------------------- */
+static int seq_index(fm1anx_perf_t *pf)
+{
+    int n = pf->seq_len, i;
+    switch (pf->seq_loop) {
+    case 1: i = n - 1 - pf->seq_pos % n; break;                                   /* backward */
+    case 2: { int per = n > 1 ? 2 * n - 2 : 1; int k = pf->seq_pos % per; i = k < n ? k : per - k; break; }   /* alternate A */
+    case 3: { int per = 2 * n; int k = pf->seq_pos % per; i = k < n ? k : per - 1 - k; break; }              /* alternate B */
+    default: i = pf->seq_pos % n; break;                                          /* forward */
+    }
+    pf->seq_pos++;
+    return i;
+}
+
 static void do_step(fm1anx_perf_t *pf, double len)
 {
     if (pf->nchord == 0) return;
     if (pf->arp_seq) {                                           /* step sequencer */
         const uint8_t *q = pf->p->seq;
-        int i = pf->step % pf->seq_len;
+        int i = seq_index(pf);
         int vel = q[22 + i];
-        if (pf->seq_cc >= 0 && pf->seq_cc < 76 && k_cc_list[pf->seq_cc] >= 0)
-            pf->e->over[k_cc_list[pf->seq_cc]] = q[54 + i];     /* CC lane sets its parameter per step */
+        if (pf->seq_cc > 0) {                                     /* CC lane: as if that CC was received */
+            if (pf->seq_cc == 96) fm1anx_perf_aftertouch(pf, q[54 + i]);
+            else cc_input(pf, pf->seq_cc, q[54 + i]);
+        }
         if (vel > 0) {
-            int key = pf->chord[pf->nchord - 1];                 /* transposed by the last key held */
+            int key = pf->kbd_mode >= 1 ? pf->last_key : 60;      /* note-shift: relative to C3 */
             int note = q[6 + i] + (key - 60) + pf->transpose;
-            float gate = q[38 + i] / 64.f * pf->seq_gate;
-            play(pf, note, vel, len * clampf(gate, 0.05f, 4.f));
+            float gate = (q[38 + i] / 64.f) * pf->gate_pct;       /* step gate (64 ~ one step) x play gate */
+            play(pf, note, scale_vel(pf, vel, pf->chord_vel[pf->nchord - 1]), len * clampf(gate, 0.02f, 4.f));
         }
         return;
     }
@@ -149,7 +206,7 @@ static void do_step(fm1anx_perf_t *pf, double len)
         char a = k_pat[t - 15].a[k], g = k_pat[t - 15].g[k];
         int vel = a == 'X' ? 127 : a == 'x' ? 100 : 70;
         float gate = g == 's' ? 0.35f : g == 'n' ? 0.7f : g == 'l' ? 0.95f : 1.2f;
-        play(pf, pf->chord[idx] + 12 * oct + pf->transpose, vel * pf->chord_vel[idx] / 127, len * gate * pf->arp_gate);
+        play(pf, pf->chord[idx] + 12 * oct + pf->transpose, scale_vel(pf, vel * pf->chord_vel[idx] / 127, pf->chord_vel[idx]), len * gate);
         return;
     }
     static const int octs[3] = { 1, 2, 4 };
@@ -163,15 +220,16 @@ static void do_step(fm1anx_perf_t *pf, double len)
     default: pos = (int)(rnd(pf) % (uint32_t)n); break;                       /* random */
     }
     int idx = pos % pf->nchord, oct = pos / pf->nchord;
-    play(pf, pf->chord[idx] + 12 * oct + pf->transpose, pf->chord_vel[idx], len * pf->arp_gate);
+    play(pf, pf->chord[idx] + 12 * oct + pf->transpose, scale_vel(pf, pf->chord_vel[idx], pf->chord_vel[idx]), len * 0.8);
 }
 
 /* --- patch ---------------------------------------------------------------------------- */
 void fm1anx_perf_init(fm1anx_perf_t *pf, fm1anx_engine_t *e, fm1anx_fx_t *fx, float sample_rate)
 {
+    cc_map_init();
     memset(pf, 0, sizeof *pf);
     pf->e = e; pf->fx = fx; pf->sr = sample_rate;
-    pf->bpm = 120.f; pf->bend_range = 2.f; pf->rng = 0x2545F491u;
+    pf->bpm = 120.f; pf->rng = 0x2545F491u; pf->scene_cc = 1; pf->last_key = 60;
     for (int k = 0; k < 8; k++) pf->src[FM1ANX_SRC_KNOB1 + k - FM1ANX_SRC_AT] = 0.5f;   /* knobs centred */
     pf->src[FM1ANX_SRC_RBNX - FM1ANX_SRC_AT] = 0.5f;
 }
@@ -186,43 +244,52 @@ void fm1anx_perf_set_patch(fm1anx_perf_t *pf, const an1x_voice_t *patch)
     fm1anx_set_patch(e, patch);
     if (pf->fx) { fm1anx_fx_from_patch(pf->fx, patch); pf->fx_base_dly = pf->fx->s.dly_return; pf->fx_base_rev = pf->fx->s.rev_return; }
 
-    /* layer, portamento */
-    e->layer_mode = c[0x0C] <= 4 ? c[0x0C] : 0;
-    e->layer_pan = clampf(c[0x0E] / 32.f, 0.f, 1.f);
-    e->separation = c[0x0F] * 0.02f;
-    e->split_note = c[0x12];
-    e->porta_on = c[0x10] & 1;
-    e->porta_s = 0.001f * exp2f(c[0x11] * (12.f / 127.f));
-    pf->morph = c[0x0B] == 2 ? 1.f : 0.f;                       /* scene select: 1 scene 1, 2 scene 2, 3 both */
+    /* layer (0x0B-0x0F), tempo (0x10-0x11), split (0x12), portamento switch (0x13) */
+    pf->morph = c[0x0B] == 2 ? 1.f : 0.f;                       /* 1 scene 1, 2 scene 2, 3 scene control */
     fm1anx_set_morph(e, pf->morph);
+    e->layer_mode = c[0x0C] <= 5 ? c[0x0C] : 0;
+    e->pan_mode = c[0x0D] <= 2 ? c[0x0D] : 0;
+    e->layer_pan = clampf(c[0x0E] / 32.f, 0.f, 1.f);            /* separation */
+    e->separation = c[0x0F] * 0.015f;                           /* unison detune 0..32 (estimate: 1.5 cent/step) */
+    int tempo = (c[0x10] << 7) | c[0x11];
+    pf->bpm = tempo >= 40 && tempo <= 240 ? (float)tempo : 120.f; /* 39 = MIDI clock */
+    pf->split_note = e->split_note = c[0x12];
+    e->porta_on = c[0x13] & 1;
 
-    /* arp / seq */
+    /* arp / step seq (0x50-0x5B) */
     pf->arp_on = c[0x50] & 1;
     pf->arp_seq = c[0x51] & 1;
     pf->arp_type = c[0x52] < 30 ? c[0x52] : 0;
-    pf->arp_hold = c[0x53] & 1;
-    pf->seq_hold = c[0x54] & 1;
+    pf->kbd_mode = c[0x53] & 3;
+    pf->hold = c[0x54] ? 1 : 0;
     pf->arp_scene = c[0x55] >= 1 && c[0x55] <= 3 ? c[0x55] : 3;
-    pf->swing = clampf(c[0x57] / 100.f, 0.5f, 0.75f);
-    pf->arp_gate = clampf(c[0x59] / 100.f, 0.05f, 1.27f);
-    pf->seq_gate = clampf(c[0x5B] / 100.f, 0.05f, 1.27f);
-    pf->subdiv = c[0x5D] <= 4 ? c[0x5D] : 4;
-    pf->bpm = (float)c[0x5E] + 80.f;
-    pf->transpose = (int)c[0x5F] - 64;
+    pf->subdiv = c[0x56] <= 9 ? c[0x56] : 7;
+    pf->swing = clampf(c[0x57] / 100.f, 0.5f, 0.83f);
+    int vel = (c[0x58] << 7) | c[0x59], gate = (c[0x5A] << 7) | c[0x5B];
+    pf->vel_pct = vel <= 200 ? vel / 100.f : 1.f;
+    pf->gate_pct = gate >= 1 && gate <= 200 ? gate / 100.f : 1.f;
+    pf->transpose = 0;
+    pf->seq_base = patch->seq[0] <= 9 ? patch->seq[0] : 7;
     pf->seq_len = patch->seq[1] >= 1 && patch->seq[1] <= 16 ? patch->seq[1] : 16;
-    pf->seq_cc = patch->seq[3] ? patch->seq[3] : -1;
+    pf->seq_loop = patch->seq[2] & 3;
+    pf->seq_cc = patch->seq[3] <= 96 ? patch->seq[3] : 0;
 
-    /* free EG */
-    pf->fe_trig = c[0x0D] <= 2 ? c[0x0D] : 0;
-    pf->fe_pingpong = c[0x13] & 1;
-    pf->fe_bars = k_fe_bars[c[0x56] <= 8 ? c[0x56] : 8];
+    /* free EG (0x5C-0x67) */
+    pf->fe_trig = c[0x5C] <= 2 ? c[0x5C] : 1;
+    pf->fe_loop = c[0x5D] <= 4 ? c[0x5D] : 1;
+    int len = c[0x5E];
+    pf->fe_bars = len >= 2 && len <= 9;
+    pf->fe_len_bars = pf->fe_bars ? k_fe_bars[len - 2] : 0.f;
+    pf->fe_len_s = len <= 80 ? (len < 10 ? 1.f : len / 10.f) : 8.f + (len - 80) * 0.5f;
+    pf->fe_kt = ((int)c[0x5F] - 64) / 64.f;
     for (int t = 0; t < 4; t++) {
-        int d = c[0x60 + 2 * t], on = c[0x61 + 2 * t];
-        pf->fe_dest[t] = (on && d >= 2 && d <= 56) ? k_fe_list[d - 1] : T_OFF;
+        int d = c[0x60 + 2 * t];
+        pf->fe_sw[t] = c[0x61 + 2 * t] & 3;                       /* 0 off, 1 scene 1, 2 scene 2, 3 both */
+        pf->fe_dest[t] = (pf->fe_sw[t] && d >= 1 && d <= 56) ? k_fe_list[d] : T_OFF;
     }
-    pf->fe_pos = 0.0; pf->fe_dir = 1;
+    pf->fe_pos = 0.0; pf->fe_dir = 1; pf->fe_pass = 0; pf->fe_done = 0;
 
-    /* control matrix: 16 slots per scene (src, dest, depth 64 = 0) + 2 common slots */
+    /* control matrix: 16 slots per scene (source, param, depth 64 = 0) + 2 common slots */
     for (int sc = 0; sc < 2; sc++)
         for (int k = 0; k < 16; k++) {
             const uint8_t *m = patch->scene[sc] + AN1X_S_MATRIX + 3 * k;
@@ -232,7 +299,7 @@ void fm1anx_perf_set_patch(fm1anx_perf_t *pf, const an1x_voice_t *patch)
         pf->cmx[k].src = c[0x14 + 3 * k]; pf->cmx[k].dest = c[0x15 + 3 * k]; pf->cmx[k].depth = (float)((int)c[0x16 + 3 * k] - 64);
     }
     for (int i = 0; i < AN1X_SCENE_SIZE; i++) e->over[i] = -1;
-    pf->nchord = pf->nheld = pf->nsus = 0; pf->keys_down = 0; pf->step = 0; pf->running = 0;
+    pf->nchord = pf->nheld = pf->nsus = 0; pf->keys_down = 0; pf->step = 0; pf->running = 0; pf->seq_pos = 0;
 }
 
 /* --- input --------------------------------------------------------------------------- */
@@ -242,12 +309,17 @@ void fm1anx_perf_note_on(fm1anx_perf_t *pf, int note, int vel)
     if (!pf->p) return;
     int first = pf->nheld == 0;
     add_sorted(pf->held, pf->held_vel, &pf->nheld, note, vel);
-    if (pf->fe_trig == 2 || (pf->fe_trig == 1 && first)) { pf->fe_pos = 0.0; pf->fe_dir = 1; }
-    if (seq_mode_active(pf)) {
-        int hold = pf->arp_seq ? pf->seq_hold : pf->arp_hold;
-        if (first && hold) pf->nchord = 0;                       /* new chord replaces the latched one */
-        add_sorted(pf->chord, pf->chord_vel, &pf->nchord, note, vel);
-        if (!pf->running) { pf->running = 1; pf->step = 0; pf->step_left = 0.0; }
+    if (pf->fe_trig == 2 || (pf->fe_trig == 1 && first)) { pf->fe_pos = 0.0; pf->fe_dir = 1; pf->fe_pass = 0; pf->fe_done = 0; }
+    if (playmode_active(pf)) {
+        int to_pm = routes_to_playmode(pf, note), normal = plays_normally(pf, note);
+        if (to_pm) {
+            int none = pf->nchord == 0 || (first && pf->hold);
+            if (first && pf->hold) pf->nchord = 0;               /* a new chord replaces the latched one */
+            add_sorted(pf->chord, pf->chord_vel, &pf->nchord, note, vel);
+            pf->last_key = note;
+            if (!pf->running || none) { pf->running = 1; pf->step = 0; pf->seq_pos = 0; pf->step_left = 0.0; }
+        }
+        if (normal) fm1anx_note_on(pf->e, note, vel);
         return;
     }
     fm1anx_note_on(pf->e, note, vel);
@@ -256,47 +328,58 @@ void fm1anx_perf_note_on(fm1anx_perf_t *pf, int note, int vel)
 void fm1anx_perf_note_off(fm1anx_perf_t *pf, int note)
 {
     remove_note(pf->held, pf->held_vel, &pf->nheld, note);
-    if (pf->running || seq_mode_active(pf)) {
-        int hold = pf->arp_seq ? pf->seq_hold : pf->arp_hold;
-        if (!hold) remove_note(pf->chord, pf->chord_vel, &pf->nchord, note);
-        if (pf->nchord == 0) { pf->running = 0; stop_all_steps(pf); }
-        return;
+    if (playmode_active(pf) || pf->running) {
+        if (routes_to_playmode(pf, note)) {
+            if (!pf->hold) remove_note(pf->chord, pf->chord_vel, &pf->nchord, note);
+            if (pf->nchord == 0) { pf->running = 0; stop_all_steps(pf); }
+        }
+        if (!plays_normally(pf, note)) return;
     }
     if (pf->sustain) { if (pf->nsus < 32) pf->sus_notes[pf->nsus++] = (int8_t)note; return; }
     fm1anx_note_off(pf->e, note);
 }
 
-void fm1anx_perf_cc(fm1anx_perf_t *pf, int cc, int value)
+static void set_target_abs(fm1anx_perf_t *pf, int t, int value)
 {
+    if (t == T_OFF) return;
+    int o = tgt_off(t);
+    if (t & 0x80) { int v = value * 2; pf->e->over[o - 1] = (int16_t)(v >> 7); pf->e->over[o] = (int16_t)(v & 127); }
+    else pf->e->over[o] = (int16_t)value;
+}
+
+static void cc_input(fm1anx_perf_t *pf, int cc, int value)
+{
+    if (cc < 0 || cc > 127) return;
+    pf->cc_val[cc] = (uint8_t)value;
     float v = value / 127.f;
+    if (cc == pf->scene_cc) fm1anx_perf_set_morph(pf, v);       /* scene control (default CC1) */
     switch (cc) {
     case 1:  pf->src[FM1ANX_SRC_MW - FM1ANX_SRC_AT] = v; return;
     case 4:  pf->src[FM1ANX_SRC_FC - FM1ANX_SRC_AT] = v; return;
-    case 5:  pf->e->porta_s = 0.001f * exp2f(value * (12.f / 127.f)); return;
-    case 7:  pf->src[FM1ANX_SRC_FV - FM1ANX_SRC_AT] = v; pf->e->vol = v; return;
+    case 7:  pf->src[FM1ANX_SRC_FV - FM1ANX_SRC_AT] = v; return;
     case 10: pf->e->pan = (value - 64) / 64.f; return;
     case 11: pf->e->vol = v; return;
+    case 12: pf->src[FM1ANX_SRC_RBNZ - FM1ANX_SRC_AT] = v; return;
+    case 13: pf->src[FM1ANX_SRC_RBNX - FM1ANX_SRC_AT] = v; return;
     case 64:
         pf->sustain = value >= 64; pf->src[FM1ANX_SRC_FS - FM1ANX_SRC_AT] = pf->sustain ? 1.f : 0.f;
         if (!pf->sustain) { for (int i = 0; i < pf->nsus; i++) fm1anx_note_off(pf->e, pf->sus_notes[i]); pf->nsus = 0; }
         return;
     case 65: pf->e->porta_on = value >= 64; return;
+    case 90: pf->arp_on = value >= 64; if (!pf->arp_on) { stop_all_steps(pf); pf->running = 0; } return;
+    case 91: if (pf->fx) pf->fx_base_rev = v; return;
+    case 94: if (pf->fx) pf->fx_base_dly = v; return;
     case 120: case 123: stop_all_steps(pf); fm1anx_all_off(pf->e); pf->nheld = pf->nchord = 0; pf->running = 0; return;
     default: break;
     }
-    if (cc >= 16 && cc <= 19) {                                 /* general purpose 1-4: knobs 1-4 */
-        pf->src[FM1ANX_SRC_KNOB1 + cc - 16 - FM1ANX_SRC_AT] = v; return;
-    }
-    if (cc >= 80 && cc <= 83) {                                 /* general purpose 5-8: knobs 5-8 */
-        pf->src[FM1ANX_SRC_KNOB1 + 4 + cc - 80 - FM1ANX_SRC_AT] = v; return;
-    }
-    if (cc < 76 && k_cc_list[cc] >= 0) pf->e->over[k_cc_list[cc]] = (int16_t)value;   /* parameter edit */
+    set_target_abs(pf, k_cc[cc], value);                         /* AN1x parameter CCs (mode 1 + 2) */
 }
+
+void fm1anx_perf_cc(fm1anx_perf_t *pf, int cc, int value) { cc_input(pf, cc, value); }
 
 void fm1anx_perf_pitchbend(fm1anx_perf_t *pf, int value14)
 {
-    float b = clampf((value14 - 8192) / 8192.f, -1.f, 1.f);
-    pf->src[FM1ANX_SRC_PB - FM1ANX_SRC_AT] = b;
+    pf->src[FM1ANX_SRC_PB - FM1ANX_SRC_AT] = clampf((value14 - 8192) / 8192.f, -1.f, 1.f);
 }
 void fm1anx_perf_aftertouch(fm1anx_perf_t *pf, int value) { pf->src[0] = value / 127.f; }
 void fm1anx_perf_set_morph(fm1anx_perf_t *pf, float m) { pf->morph = clampf(m, 0.f, 1.f); fm1anx_set_morph(pf->e, pf->morph); }
@@ -311,12 +394,13 @@ void fm1anx_perf_clock(fm1anx_perf_t *pf)
     }
     pf->clk_last = pf->t_now; pf->clk_count++;
 }
-void fm1anx_perf_start(fm1anx_perf_t *pf) { pf->step = 0; pf->step_left = 0.0; pf->clk_count = 0; }
+void fm1anx_perf_start(fm1anx_perf_t *pf) { pf->step = 0; pf->seq_pos = 0; pf->step_left = 0.0; pf->clk_count = 0; }
 void fm1anx_perf_stop(fm1anx_perf_t *pf) { stop_all_steps(pf); }
 
 /* --- modulation: Free EG + matrix -> engine offsets ------------------------------------ */
 static float src_value(const fm1anx_perf_t *pf, int s)
 {
+    if (s >= 1 && s <= 95) return pf->cc_val[s] / 127.f;         /* MIDI CC sources */
     if (s < FM1ANX_SRC_AT || s >= FM1ANX_SRC_END) return 0.f;
     float v = pf->src[s - FM1ANX_SRC_AT];
     if (s == FM1ANX_SRC_RBNX || (s >= FM1ANX_SRC_KNOB1 && s <= FM1ANX_SRC_KNOB8)) return (v - 0.5f) * 2.f;  /* centred */
@@ -327,10 +411,9 @@ static float src_value(const fm1anx_perf_t *pf, int s)
 static void apply_target(fm1anx_perf_t *pf, int t, float amount, float *tune, float *vol, float *pan, float *dly, float *rev)
 {
     fm1anx_engine_t *e = pf->e;
-    if (t >= 0) { e->mod[t] += amount; return; }
+    if (t >= 0) { e->mod[tgt_off(t)] += amount * tgt_scale(t); return; }
     switch (t) {
     case T_TUNE: *tune += amount / 64.f; break;                 /* +-1 semitone at full depth */
-    case T_PORT: e->porta_s = clampf(e->porta_s * exp2f(amount / 32.f), 0.0005f, 8.f); break;
     case T_CVOL: *vol += amount / 127.f; break;
     case T_CPAN: *pan += amount / 64.f; break;
     case T_DLY:  *dly += amount / 127.f; break;
@@ -339,41 +422,65 @@ static void apply_target(fm1anx_perf_t *pf, int t, float amount, float *tune, fl
     }
 }
 
+static float fe_value(const fm1anx_perf_t *pf, int t)
+{
+    float fp = (float)pf->fe_pos * 191.f; int i0 = (int)fp; float fr = fp - (float)i0; int i1 = i0 < 191 ? i0 + 1 : 191;
+    const uint8_t *tr = pf->p->free_eg + 192 * t;
+    return tr[i0] + (tr[i1] - tr[i0]) * fr;
+}
+
+static void free_eg_advance(fm1anx_perf_t *pf, int n)
+{
+    if (pf->fe_loop == 0 && pf->fe_done) return;
+    double len = pf->fe_bars ? pf->fe_len_bars * 4.0 * 60.0 / cur_bpm(pf) : pf->fe_len_s;
+    float key = pf->nheld ? (float)pf->held[pf->nheld - 1] : 60.f;
+    len *= exp2f(-pf->fe_kt * (key - 60.f) / 12.f);              /* keyboard track: higher keys run faster */
+    pf->fe_pos += pf->fe_dir * (double)n / (len * pf->sr);
+    double lo = (pf->fe_loop == 2 || pf->fe_loop == 4) && pf->fe_pass > 0 ? 0.5 : 0.0;   /* "half": loop 2nd half */
+    if (pf->fe_pos >= 1.0) {
+        pf->fe_pass++;
+        switch (pf->fe_loop) {
+        case 0: pf->fe_pos = 1.0; pf->fe_done = 1; break;                       /* off: play once, hold end */
+        case 3: case 4: pf->fe_pos = 2.0 - pf->fe_pos; pf->fe_dir = -1; break;  /* alternate */
+        default: pf->fe_pos = (pf->fe_loop == 2 ? 0.5 : 0.0) + (pf->fe_pos - 1.0); break;
+        }
+    }
+    if (pf->fe_pos < lo) { pf->fe_pos = lo + (lo - pf->fe_pos); pf->fe_dir = 1; }
+}
+
 static void modulate(fm1anx_perf_t *pf, int n)
 {
     fm1anx_engine_t *e = pf->e;
     memset(e->mod, 0, sizeof e->mod);
     e->nvmod = 0;
-    float tune = pf->src[FM1ANX_SRC_PB - FM1ANX_SRC_AT] * pf->bend_range, vol = 0.f, pan = 0.f, dly = 0.f, rev = 0.f;
+    const uint8_t *sc = pf->p->scene[pf->morph < 0.5f ? 0 : 1];
+    float pb = pf->src[FM1ANX_SRC_PB - FM1ANX_SRC_AT];
+    float tune = pb * (pb >= 0.f ? (float)(sc[AN1X_S_PB_UP] - 64) : -(float)(sc[AN1X_S_PB_DOWN] - 64));
+    float vol = 0.f, pan = 0.f, dly = 0.f, rev = 0.f;
+    float w[2] = { 1.f - pf->morph, pf->morph };
 
-    /* Free EG: 4 tracks x 192 steps, 128 = centre, played over the length in bars */
-    double len = pf->fe_bars * 4.0 * 60.0 / pf->bpm * pf->sr;
-    pf->fe_pos += pf->fe_dir * (double)n / len;
-    if (pf->fe_pos >= 1.0) { if (pf->fe_pingpong) { pf->fe_pos = 2.0 - pf->fe_pos; pf->fe_dir = -1; } else pf->fe_pos -= 1.0; }
-    if (pf->fe_pos < 0.0) { pf->fe_pos = -pf->fe_pos; pf->fe_dir = 1; }
-    float fp = (float)pf->fe_pos * 191.f; int i0 = (int)fp; float fr = fp - (float)i0; int i1 = i0 < 191 ? i0 + 1 : 0;
+    /* Free EG: 4 tracks x 192 steps, 128 = centre */
+    free_eg_advance(pf, n);
     for (int t = 0; t < 4; t++) {
         if (pf->fe_dest[t] == T_OFF) continue;
-        const uint8_t *tr = pf->p->free_eg + 192 * t;
-        float val = tr[i0] + (tr[i1] - tr[i0]) * fr;
-        apply_target(pf, pf->fe_dest[t], (val - 128.f) * 0.5f, &tune, &vol, &pan, &dly, &rev);
+        float sw = pf->fe_sw[t] == 3 ? 1.f : pf->fe_sw[t] == 1 ? w[0] : w[1];
+        apply_target(pf, pf->fe_dest[t], (fe_value(pf, t) - 128.f) * 0.5f * sw, &tune, &vol, &pan, &dly, &rev);
     }
 
     /* matrix: scene slots weighted by the morph, plus the two common slots */
-    float w[2] = { 1.f - pf->morph, pf->morph };
-    for (int sc = 0; sc < 3; sc++) {
-        int nslot = sc < 2 ? 16 : 2;
+    for (int sl = 0; sl < 3; sl++) {
+        int nslot = sl < 2 ? 16 : 2;
         for (int k = 0; k < nslot; k++) {
-            int s = sc < 2 ? pf->mx[sc][k].src : pf->cmx[k].src;
-            int d = sc < 2 ? pf->mx[sc][k].dest : pf->cmx[k].dest;
-            float depth = (sc < 2 ? pf->mx[sc][k].depth : pf->cmx[k].depth) * (sc < 2 ? w[sc] : 1.f);
-            if (depth == 0.f || d >= 50) continue;
+            int s = sl < 2 ? pf->mx[sl][k].src : pf->cmx[k].src;
+            int d = sl < 2 ? pf->mx[sl][k].dest : pf->cmx[k].dest;
+            float depth = (sl < 2 ? pf->mx[sl][k].depth : pf->cmx[k].depth) * (sl < 2 ? w[sl] : 1.f);
+            if (depth == 0.f || s == 0 || d >= 52) continue;
             int t = k_mx_dest[d];
             if (t == T_OFF) continue;
             float amount = depth * 2.f;                          /* full source = +-126 units */
             if (s == FM1ANX_SRC_KEY || s == FM1ANX_SRC_VEL || s == FM1ANX_SRC_RND) {
                 if (t >= 0 && e->nvmod < 16) {
-                    e->vmod[e->nvmod].dest = (uint8_t)t; e->vmod[e->nvmod].amount = amount;
+                    e->vmod[e->nvmod].dest = (uint8_t)tgt_off(t); e->vmod[e->nvmod].amount = amount * tgt_scale(t);
                     e->vmod[e->nvmod].src = s == FM1ANX_SRC_KEY ? FM1ANX_VSRC_KEY : s == FM1ANX_SRC_VEL ? FM1ANX_VSRC_VEL : FM1ANX_VSRC_RND;
                     e->nvmod++;
                 }
@@ -398,8 +505,7 @@ void fm1anx_perf_process(fm1anx_perf_t *pf, float *outl, float *outr, int n)
     while (n > 0) {
         int m = n < FM1ANX_BLOCK ? n : FM1ANX_BLOCK;
         if (pf->p) {
-            /* step clock */
-            for (int i = 0; i < pf->nact; ) {
+            for (int i = 0; i < pf->nact; ) {                    /* step note-offs */
                 pf->act[i].left -= m;
                 if (pf->act[i].left <= 0.0) { fm1anx_note_off(pf->e, pf->act[i].note); pf->act[i] = pf->act[--pf->nact]; }
                 else i++;
@@ -416,7 +522,7 @@ void fm1anx_perf_process(fm1anx_perf_t *pf, float *outl, float *outr, int n)
             modulate(pf, m);
             fm1anx_render_stereo(pf->e, outl, outr, m);
             if (pf->fx) {
-                fm1anx_fx_set_var_drywet(pf->fx, pf->e->s.v[0x42]);
+                fm1anx_fx_set_var_drywet(pf->fx, pf->e->s.v[AN1X_S_VAR_DRYWET]);
                 fm1anx_fx_process_stereo(pf->fx, outl, outr, outl, outr, m);
             }
         } else { memset(outl, 0, sizeof(float) * (size_t)m); memset(outr, 0, sizeof(float) * (size_t)m); }

@@ -23,28 +23,23 @@ Switches (wave, filter type, algorithm, sources, voice mode) jump at morph 0.5.
 On the FM-1 the mod wheel or a knob drives the morph.
 
 ## AN1x parameters → engine
+The scene layout and ranges come from the AN1x Data List (see VOICE_FORMAT.md). Translated into sound:
 
-| AN1x (scene byte) | Engine | Status |
+| Parameter | Engine | Status |
 |---|---|---|
-| 0x00 voice mode | 0 poly, 1 mono, 2 legato (key stack) | from backup (0..2) |
-| 0x03/0x04 PEG decay/depth | pitch EG, ±24 semitones, 64 = 0 | likely |
-| 0x05 PEG target | 1 VCO1, 2 VCO2, 3 both | from backup (1..3) |
-| 0x07 / 0x0B LFO1/LFO2 speed | 0.05 to 50 Hz exp. LFO1 = triangle, LFO2 = sine | wave not yet found |
-| 0x0F algorithm | 0 FM only, 1 to 3 hard sync VCO1 + FM | sync variants (bth/mst/slv) all the same for now |
-| 0x10/0x11/0x12 sync pitch/depth/src | VCO1 = slave, semitones, 64 = 0. Src: 1 PEG 2 FEG 3 LFO1 4 LFO2 | src order estimated |
-| 0x14 FM depth | linear FM VCO2 → VCO1 on the integer phase increment, DX-style index (deviation = I·f_mod), through zero | likely |
-| VCO wave | saw, pulse, saw2, mix, innr1–3, all via BLIT-SWS (see below) | **innr/saw2 approximations** |
-| VCO pitch / fine | 1 semitone/step / ±50 cents | sure / estimated |
-| VCO edge | one-pole LPF at f0·2^(1..9 oct): low = round | AN1x sound, curve estimated |
-| VCO PW / PWM | 64 = 50%, PWM bipolar, same source list | likely |
-| VCO pmod | LFO1 → pitch, quadratic up to 12 semitones | estimated |
-| levels, ring, noise | squared curve | |
-| VCA feedback | output → mixer, with saturation | sure (parameter), amount estimated |
-| FEG / AEG | exp. ADSR, 0..127 → 1 ms to 10 s | curve estimated |
-| HPF, VCF cutoff | 20 Hz to 20 kHz exp. | |
-| resonance | 0 to self-oscillation (curve ^1.3), see VCF below | |
-| FEG depth | unipolar, up to 7 octaves | **estimate** (backup values do not centre on 64) |
-| FEG/AEG velocity, key track, VCF/VCA mod | 64 = 0 | from backup |
+| PEG depth / decay | ±64 semitones / decay time from |value| | range sure, curve estimated |
+| LFO1 | 21 waves (sine/tri with offset and 180° variants, square, saws, S/H, smooth S/H), delay as fade-in per voice, reset on key-on | waves sure, "up" offset estimated |
+| LFO2 | triangle; PWM sources 5/6 = LFO2 phase-shifted / fast | sure / estimated |
+| LFO speed 1–256 | quadratic up to 50 Hz (32 ≈ 0.8 Hz, 88 ≈ 5.9 Hz) | estimate |
+| Algorithm | 0 FM to VCO1 without sync, 1 sync + FM on master and slave, 2 FM master, 3 FM slave | sure |
+| FM source 1 / 2 | depth × (fixed/PEG/FEG/LFO1/LFO2); modulator VCO2 / VCO1 / VCO1-sub / PEG / FEG / LFO1 / LFO2 | sure |
+| Sync pitch-mod switch | LFO1 pitch mod to master / slave / both | sure |
+| VCO fine / PW / pmod | ±50 cents / 0–99 % / 2 bytes ±127 (quadratic up to 12 semitones) | range sure, curve estimated |
+| Resonance | 0x0D–0x7F = −12..+102; negative = extra damping | sure |
+| FEG depth | 2 bytes −128..+127 → ±8 octaves | range sure, scale estimated |
+| Key track, velocity sense, mod depths | 64 = 0 | sure |
+| Portamento | common switch, time/mode per scene, fingered = only when legato | sure, curve estimated |
+| Pitch bend | range up/down per scene | sure |
 
 ## Oscillators and FM: 1996/97 DSP style
 

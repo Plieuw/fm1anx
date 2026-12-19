@@ -253,15 +253,6 @@ static const float k_xg_lfo[128] = {          /* XG table#1, Hz */
     8.41f,8.75f,9.08f,9.42f,9.76f,10.10f,10.80f,11.40f,12.10f,12.80f,13.50f,14.10f,14.80f,15.50f,16.20f,16.80f,
     17.50f,18.20f,19.50f,20.90f,22.20f,23.60f,24.90f,26.20f,27.60f,28.90f,30.30f,31.60f,33.00f,34.30f,37.00f,39.70f };
 
-static float xg_delay_offset_ms(int d)      /* XG table#2: 0.1 ms steps to 10 ms, then to 50 ms */
-{
-    static const float hi[27] = { 10.0f,11.1f,12.2f,13.3f,14.4f,15.5f,17.1f,18.6f,20.2f,21.8f,23.3f,24.9f,26.5f,
-                                  28.0f,29.6f,31.2f,32.8f,34.3f,35.9f,37.5f,39.0f,40.6f,42.2f,43.7f,45.3f,46.9f,48.4f };
-    d = d < 0 ? 0 : d > 127 ? 127 : d;
-    if (d <= 100) return d * 0.1f;
-    return d == 127 ? 50.0f : hi[d - 100];
-}
-
 static float k_sin_rom[257];                 /* 256-entry sine "ROM" + guard point */
 static int k_rom_ready;
 static void rom_init(void)
@@ -288,13 +279,9 @@ static inline float xg_clip(float x, float edge)
 static float dist_block(fm1anx_fx_t *fx, float x)
 {
     fx->pre_hp += (x - fx->pre_hp) * fx->v_hpf_k; x -= fx->pre_hp;      /* DC / rumble cut */
-    x = bq_run(&fx->v_deq[0], x);                                       /* EQ low shelf (P2/P3) */
-    float y;
-    if (fx->v_amp == 3) y = xg_clip(fx->v_drive * x + 0.2f, fx->v_edge) - xg_clip(0.2f, fx->v_edge);  /* tube: asymmetric */
-    else y = xg_clip(fx->v_drive * x, fx->v_edge);
-    fx->dist_lp += (y - fx->dist_lp) * fx->v_lpf_k;                     /* LPF cutoff (P4) */
-    y = fx->dist_lp;
-    if (fx->v_amp == 1 || fx->v_amp == 2) y = bq_run(&fx->v_deq[1], y);  /* stack / combo cabinet voicing */
+    float y = xg_clip(fx->v_drive * x, fx->v_edge);
+    fx->dist_lp += (y - fx->dist_lp) * fx->v_lpf_k;                     /* speaker / cabinet roll-off */
+    y = bq_run(&fx->v_deq[1], bq_run(&fx->v_deq[0], fx->dist_lp));      /* mid + high EQ (P2-P5) */
     return y * fx->v_out;
 }
 
@@ -315,6 +302,10 @@ static void var_process(fm1anx_fx_t *fx, float x, float *ol, float *or_, float u
         float tr = ln_readf(&fx->var_l, base + dep * sr2);
         ln_write(&fx->var_l, sat(x + fx->v_fb * 0.5f * (tl + tr)));
         l = tl; r = tr;
+        if (t != FX_VAR_FLANGER && fx->v_offset > 0.f) {              /* AM type: tremolo on the wet taps */
+            float am = 0.15f * clampf(fx->v_offset, 0.f, 4.f);
+            l *= 1.f - am * (0.5f + 0.5f * s0); r *= 1.f - am * (0.5f - 0.5f * s0);
+        }
         break; }
     case FX_VAR_SYMPHONIC: {
         /* XG symphonic: multi-phase celeste. P1 LFO freq, P2 depth, P3 delay offset */
@@ -355,6 +346,10 @@ static void var_process(fm1anx_fx_t *fx, float x, float *ol, float *or_, float u
     case FX_VAR_ROTARY: case FX_VAR_DIST_ROT: {
         /* XG rotary speaker (single rotor): P1 LFO freq = rotation, P2 depth; Doppler (PM) + AM */
         float in = t == FX_VAR_DIST_ROT ? dist_block(fx, x) : x;
+        if (t == FX_VAR_ROTARY) {
+            if (fx->v_hpf_k > 0.f) { fx->pre_hp += (in - fx->pre_hp) * fx->v_hpf_k; in -= fx->pre_hp; }
+            fx->dist_lp += (in - fx->dist_lp) * fx->v_lpf_k; in = fx->dist_lp;
+        }
         ln_write(&fx->var_l, in);
         float dep = fx->v_depth * 0.0012f * sr, base = dep + 0.002f * sr;
         float tl = ln_readf(&fx->var_l, base + dep * s0), tr = ln_readf(&fx->var_l, base - dep * s0);
@@ -422,85 +417,91 @@ static void var_process(fm1anx_fx_t *fx, float x, float *ol, float *or_, float u
 /* derive the variation's working values from its XG parameter data */
 static void var_apply(fm1anx_fx_t *fx)
 {
+    /* AN1x variation parameters (Data List), values as stored (2-byte, here up to 255):
+       Chorus 1/2: Mod Freq, PM Depth 0-100, AM Type, Dly Offset 0-50.0 ms (0.1 ms)
+       Flanger:    Mod Freq, Mod Depth 0-100, Dly Offset 0-15.5 ms (0.1 ms), FB Level -99..+99 (offset 128)
+       Symphonic:  Mod Freq, Mod Depth 0-100, Dly Offset 0-45.0 ms
+       Rotary:     Speed, Depth 0-100, HPF (thru-8 kHz), LPF (1 k-thru)
+       Compressor: Attack 1-40 ms, Release 10-680 ms, Threshold -48..-6 dB, Ratio 1-20, Out Level 0-100
+       Distortion / Overdrive: Drive 0-100, Mid Freq, Mid Gain, High Freq, High Gain, Out Level 0-100
+       Other types: XG-style order (Phaser freq/depth/offset/FB, Auto Pan freq/LR/FR/direction, ...) */
     const uint8_t *p = fx->s.var_p;
     float sr = fx->sr;
     int t = fx->s.var_type;
     fx->v_rate = k_xg_lfo[p[0] & 0x7F];
-    fx->v_depth = (p[1] & 0x7F) / 127.f;
+    fx->v_depth = clampf(p[1] / 100.f, 0.f, 1.27f);
     fx->v_fb = 0.f; fx->v_dly = 0.f; fx->v_offset = 0.f; fx->v_eq_on = 0; fx->v_amp = 0;
     fx->v_stages = 8; fx->v_mix = 0.f; fx->v_semis = 0.f; fx->v_q = 1.f;
-    fx->v_drive = 1.f; fx->v_edge = 0.f; fx->v_out = 1.f;
+    fx->v_drive = 1.f; fx->v_edge = 0.6f; fx->v_out = 1.f;
     fx->v_hpf_k = 1.f - expf(-2.f * PI_F * 90.f / sr);
     fx->v_lpf_k = 1.f; fx->v_makeup = 1.f;
-    bq_set(&fx->v_deq[0], 0, 200.f, 0.f, 0.707f, sr);                   /* flat until a type sets it */
-    bq_set(&fx->v_deq[1], 1, 1000.f, 0.f, 0.707f, sr);
+    bq_set(&fx->v_deq[0], 1, 1000.f, 0.f, 0.707f, sr);                  /* flat until a type sets it */
+    bq_set(&fx->v_deq[1], 2, 6000.f, 0.f, 0.707f, sr);
     switch (t) {
-    case FX_VAR_CHORUS1: case FX_VAR_CHORUS2: case FX_VAR_FLANGER:
-        fx->v_fb = (float)((p[2] & 0x7F) - 64) / 64.f * 0.9f;             /* -63..+63 */
-        fx->v_dly = xg_delay_offset_ms(p[3]) * 0.001f * sr;
-        fx->v_eq_on = 1;
+    case FX_VAR_CHORUS1: case FX_VAR_CHORUS2:
+        fx->v_dly = clampf(p[3] * 0.1f, 0.f, 50.f) * 0.001f * sr;          /* 0.1 ms steps */
+        fx->v_fb = 0.f;
+        fx->v_offset = (float)(p[2] & 0x0F);                               /* AM type (index) */
+        break;
+    case FX_VAR_FLANGER:
+        fx->v_dly = clampf(p[2] * 0.1f, 0.f, 15.5f) * 0.001f * sr;
+        fx->v_fb = clampf((float)((int)p[3] - 128) / 99.f, -0.99f, 0.99f) * 0.9f;
         break;
     case FX_VAR_SYMPHONIC:
-        fx->v_dly = xg_delay_offset_ms(p[2]) * 0.001f * sr;
-        fx->v_eq_on = 1;
+        fx->v_dly = clampf(p[2] * 0.1f, 0.f, 45.f) * 0.001f * sr;
         break;
     case FX_VAR_PHASER:
         fx->v_offset = (p[2] & 0x7F) / 127.f;
-        fx->v_fb = (float)((p[3] & 0x7F) - 64) / 64.f * 0.85f;
-        fx->v_eq_on = 1;
+        fx->v_fb = clampf((float)((int)p[3] - 128) / 99.f, -0.99f, 0.99f) * 0.85f;
         break;
     case FX_VAR_AUTOPAN:
-        fx->v_offset = (p[2] & 0x7F) / 127.f;                            /* F/R depth */
+        fx->v_depth = (p[1] & 0x7F) / 127.f;
+        fx->v_offset = (p[2] & 0x7F) / 127.f;
         fx->v_dir = p[3] > 5 ? 0 : p[3];
-        fx->v_eq_on = 1;
+        break;
+    case FX_VAR_ROTARY:
+        fx->v_hpf_k = p[2] ? 1.f - expf(-2.f * PI_F * clampf(xg_freq(p[2]), 20.f, 8000.f) / sr) : 0.f;
+        fx->v_lpf_k = (p[3] && p[3] < 60) ? 1.f - expf(-2.f * PI_F * clampf(xg_freq(p[3]), 1000.f, 18000.f) / sr) : 1.f;
         break;
     case FX_VAR_PITCH:
-        fx->v_semis = (float)((int)(p[0] & 0x7F) - 24);                 /* -24..+24 */
+        fx->v_semis = (float)((int)(p[0] & 0x7F) - 24);                    /* estimate */
         break;
     case FX_VAR_EXCITER:
         fx->v_hpf_k = 1.f - expf(-2.f * PI_F * clampf(xg_freq(p[0]), 500.f, 16000.f) / sr);
-        fx->v_drive = (p[1] & 0x7F) / 127.f;
-        fx->v_mix = (p[2] & 0x7F) / 127.f;
+        fx->v_drive = clampf(p[1] / 100.f, 0.f, 1.27f);
+        fx->v_mix = clampf(p[2] / 100.f, 0.f, 1.27f);
         break;
     case FX_VAR_COMP: case FX_VAR_COMP_DIST: {
         static const float ratio[8] = { 1.0f, 1.5f, 2.0f, 3.0f, 5.0f, 7.0f, 10.0f, 20.0f };
-        float att_ms = 1.f + (p[0] & 0x7F) * 2.f, rel_ms = 10.f * powf(1.32f, (float)(p[1] & 0x0F));
+        float att_ms = clampf(1.f + p[0] * 2.f, 1.f, 40.f), rel_ms = clampf(10.f * powf(1.32f, (float)(p[1] & 0x0F)), 10.f, 680.f);
         fx->v_att = 1.f - expf(-1.f / (att_ms * 0.001f * sr));
         fx->v_rel = 1.f - expf(-1.f / (rel_ms * 0.001f * sr));
-        fx->v_thr = powf(10.f, -clampf((float)(p[2] & 0x7F), 6.f, 48.f) / 20.f);
+        fx->v_thr = powf(10.f, clampf(-48.f + (float)p[2], -48.f, -6.f) / 20.f);   /* estimate: 0 = -48 dB */
         fx->v_ratio = ratio[p[3] & 7];
-        fx->v_out = (p[4] ? p[4] : 100) / 100.f;
-        fx->v_makeup = powf(0.5f / fx->v_thr, 1.f - 1.f / fx->v_ratio);      /* level of a -6 dB signal kept */
+        fx->v_out = clampf((p[4] ? p[4] : 100) / 100.f, 0.f, 1.27f);
+        fx->v_makeup = powf(0.5f / fx->v_thr, 1.f - 1.f / fx->v_ratio);
         if (t == FX_VAR_COMP_DIST) { fx->v_drive = 8.f; fx->v_lpf_k = 1.f - expf(-2.f * PI_F * 5000.f / sr); fx->v_out *= 0.5f; }
         break; }
     case FX_VAR_WAH: case FX_VAR_WAH_DIST:
+        fx->v_depth = (p[1] & 0x7F) / 127.f;
         fx->v_cut = (p[2] & 0x7F) / 127.f;
         fx->v_q = p[3] >= 10 ? (p[3] & 0x7F) / 10.f : 2.f;
         if (t == FX_VAR_WAH_DIST) { fx->v_drive = 8.f; fx->v_lpf_k = 1.f - expf(-2.f * PI_F * 5000.f / sr); fx->v_out = 0.5f; }
         break;
     case FX_VAR_DIST: case FX_VAR_OVERDRIVE: case FX_VAR_AMPSIM: case FX_VAR_DIST_ROT: {
-        /* XG distortion: P1 drive, P2 EQ low freq, P3 EQ low gain, P4 LPF cutoff, P5 output, P6 edge */
-        float drive = (p[0] & 0x7F) / 127.f;
+        float drive = clampf(p[0] / 100.f, 0.f, 1.27f);
         fx->v_drive = t == FX_VAR_OVERDRIVE ? 1.f + drive * 12.f : 1.f + drive * 40.f;
-        float eqf = p[1] ? xg_freq(p[1]) : 200.f, eqg = p[2] ? (p[2] - 64) * (12.f / 64.f) : 0.f;
-        bq_set(&fx->v_deq[0], 0, eqf, eqg, 0.707f, sr);
-        float lpf = p[3] >= 34 ? xg_freq(p[3]) : 6000.f;
-        fx->v_lpf_k = 1.f - expf(-2.f * PI_F * clampf(lpf, 1000.f, 18000.f) / sr);
-        fx->v_out = (p[4] ? p[4] : 64) / 127.f * 1.2f;
-        fx->v_edge = t == FX_VAR_OVERDRIVE ? (p[5] & 0x7F) / 127.f * 0.5f : (p[5] ? (p[5] & 0x7F) / 127.f : 0.6f);
-        if (t == FX_VAR_AMPSIM) {
-            fx->v_amp = 1 + (p[1] % 3);                                   /* stack / combo / tube */
-            bq_set(&fx->v_deq[1], 1, fx->v_amp == 1 ? 700.f : 1500.f, fx->v_amp == 1 ? -5.f : 3.f, 0.8f, sr);
-        }
+        fx->v_edge = t == FX_VAR_OVERDRIVE ? 0.2f : 0.7f;
+        float mf = p[1] ? xg_freq(p[1]) : 1000.f, mg = p[2] ? (p[2] - 64) * (12.f / 64.f) : 0.f;   /* mid EQ */
+        float hf = p[3] ? xg_freq(p[3]) : 6000.f, hg = p[4] ? (p[4] - 64) * (12.f / 64.f) : 0.f;   /* high EQ */
+        bq_set(&fx->v_deq[0], 1, clampf(mf, 100.f, 10000.f), mg, 1.0f, sr);
+        bq_set(&fx->v_deq[1], 2, clampf(hf, 500.f, 16000.f), hg, 0.707f, sr);
+        fx->v_lpf_k = 1.f - expf(-2.f * PI_F * (t == FX_VAR_AMPSIM ? 4000.f : 9000.f) / sr);
+        fx->v_out = clampf((p[5] ? p[5] : 64) / 100.f, 0.f, 1.27f) * 0.9f;
+        if (t == FX_VAR_AMPSIM) fx->v_amp = 1;
         if (t == FX_VAR_DIST_ROT) { fx->v_rate = k_xg_lfo[40]; fx->v_depth = 0.8f; }
         break; }
     default: break;
-    }
-    if (fx->v_eq_on) {                     /* XG mod types: EQ low/high, flat unless set (P6-P9) */
-        float lf = p[5] ? xg_freq(p[5]) : 200.f, lg = p[6] ? (p[6] - 64) * (12.f / 64.f) : 0.f;
-        float hf = p[7] ? xg_freq(p[7]) : 6000.f, hg = p[8] ? (p[8] - 64) * (12.f / 64.f) : 0.f;
-        fx->v_eq_on = (lg != 0.f || hg != 0.f);
-        for (int ch = 0; ch < 2; ch++) { bq_set(&fx->v_eq[ch][0], 0, lf, lg, 0.707f, sr); bq_set(&fx->v_eq[ch][1], 2, hf, hg, 0.707f, sr); }
     }
 }
 
@@ -566,17 +567,17 @@ void fm1anx_fx_from_patch(fm1anx_fx_t *fx, const an1x_voice_t *patch)
 {
     const uint8_t *c = patch->common;
     fm1anx_fx_settings_t *s = &fx->s;
-    /* variation: type 0x1A, P1..P6 stored as 2-byte pairs from 0x1C; the low byte is the
-       XG parameter data (the high byte is set on some parameters, meaning not known yet) */
+    /* variation: type 0x1A, P1..P6 as 2-byte values (MSB, LSB) from 0x1C. Stored as the full value;
+       var_apply interprets them per type (AN1x Data List). */
     s->var_type = c[0x1A];
     memset(s->var_p, 0, sizeof s->var_p);
-    for (int i = 0; i < 6; i++) s->var_p[i] = c[0x1D + 2 * i] & 0x7F;
+    for (int i = 0; i < 6; i++) { int v = (c[0x1C + 2 * i] << 7) | c[0x1D + 2 * i]; s->var_p[i] = (uint8_t)(v > 255 ? 255 : v); }
     /* EQ 0x28..0x2E: low f/g, mid f/g, mid Q, high f/g */
     s->eq_f[0] = xg_freq(c[0x28]); s->eq_g[0] = (c[0x29] - 64) * (12.f / 64.f);
     s->eq_f[1] = xg_freq(c[0x2A]); s->eq_g[1] = (c[0x2B] - 64) * (12.f / 64.f);
     s->eq_q    = clampf(c[0x2C] / 10.f, 0.5f, 12.f);
     s->eq_f[2] = xg_freq(c[0x2D]); s->eq_g[2] = (c[0x2E] - 64) * (12.f / 64.f);
-    s->serial  = c[0x2F] & 1;
+    s->serial  = c[0x2F] == 0;                            /* Dly-Rev connection: 0 serial, 1 parallel */
     /* delay: type 0x30, return 0x31, P1..P4 14-bit at 0x32.., P5..P7 at 0x3A.. */
     s->dly_type = c[0x30];
     s->dly_return = c[0x31] / 127.f;

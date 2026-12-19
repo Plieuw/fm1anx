@@ -26,8 +26,10 @@ static inline float eg_time(float v) { return 0.001f * exp2f(v * (13.3f / 127.f)
 static inline float tc_coef(float seconds, float sr) { return 1.f - expf(-1.f / (seconds * sr)); }
 /* cutoff 0..127 -> 20 Hz .. 20 kHz */
 static inline float cut_hz(float v) { return 20.f * exp2f(v * (10.f / 127.f)); }
-/* LFO speed 0..127 -> 0.05 .. ~50 Hz */
-static inline float lfo_hz(float v) { return 0.05f * exp2f(v * (10.f / 127.f)); }
+/* LFO speed 1..256 -> Hz (estimate: quadratic, 32 ~ 0.8 Hz, 88 ~ 5.9 Hz, 256 = 50 Hz) */
+static inline float lfo_hz(float v) { v = clampf(v, 1.f, 256.f) / 256.f; return 0.03f + v * v * 50.f; }
+/* 2-byte scene value (MSB*128 + LSB) */
+static inline float w2(const float *s, int o) { return s[o] * 128.f + s[o + 1]; }
 
 static inline float white(uint32_t *s)
 {
@@ -37,11 +39,15 @@ static inline float white(uint32_t *s)
 
 /* Scene bytes that are switches/indices: jump at morph 0.5 instead of blending */
 static const uint8_t k_switch[] = {
-    AN1X_S_VOICE_MODE, 0x05, 0x06, 0x08, 0x0A, 0x0D, AN1X_S_ALGORITHM, AN1X_S_SYNC_SRC, 0x13, 0x15, 0x16,
-    AN1X_S_VCO1 + AN1X_VCO_WAVE, AN1X_S_VCO1 + AN1X_VCO_PWM_SRC, AN1X_S_VCO1 + AN1X_VCO_RSVD,
-    AN1X_S_VCO2 + AN1X_VCO_WAVE, AN1X_S_VCO2 + AN1X_VCO_PWM_SRC, AN1X_S_VCO2 + AN1X_VCO_RSVD,
-    AN1X_S_VCF_TYPE, 0x35,
+    AN1X_S_VOICE_MODE, AN1X_S_PEG_SW, AN1X_S_PORT_MODE, AN1X_S_LFO_RESET, AN1X_S_LFO1_WAVE, AN1X_S_ALGORITHM,
+    AN1X_S_SYNC_SRC, AN1X_S_SYNC_MODSW, AN1X_S_FM_SRC1, AN1X_S_FM_SRC2,
+    AN1X_S_VCO1 + AN1X_VCO_WAVE, AN1X_S_VCO1 + AN1X_VCO_PWM_SRC,
+    AN1X_S_VCO2 + AN1X_VCO_WAVE, AN1X_S_VCO2 + AN1X_VCO_PWM_SRC,
+    AN1X_S_VCF_TYPE, 0x43,
 };
+/* low bytes of 2-byte values: not clamped per byte (the combined value is clamped) */
+static const uint8_t k_lsb2[] = { AN1X_S_LFO1_SPEED + 1, AN1X_S_LFO2_SPEED + 1,
+    AN1X_S_VCO1 + AN1X_VCO_PMOD_LSB, AN1X_S_VCO2 + AN1X_VCO_PMOD_LSB, AN1X_S_FEG_DEPTH + 1 };
 
 /* --- envelope ----------------------------------------------------------- */
 typedef struct { float ca, cd, sus, cr; } eg_coef_t;
@@ -77,18 +83,18 @@ static inline float eg_tick(fm1anx_env_t *g, const eg_coef_t *c)
 /* --- per-block parameter set (derived from the blended scene) ----------- */
 typedef struct {
     int   wave, pwm_src;
-    float pitch_mul, edge_oct, pw, pwm_depth, pmod;   /* pmod in semitones at full LFO */
+    float pitch_mul, edge_oct, pw, pwm_depth, pmod;   /* pmod in semitones at full LFO1 */
     float level;
 } vco_p_t;
 
 typedef struct {
     vco_p_t v1, v2;
-    int   alg, sync_src, vcf_type, mode, peg_target;
+    int   alg, sync_src, sync_modsw, fm_src1, fm_src2, vcf_type, mode, peg_target, port_mode, lfo_reset, lfo1_wave;
     float sync_semis, sync_depth, fm_depth;
     float ring, noise, feedback;
     float hpf_hz, cutoff_oct, res, feg_oct, feg_vel, keytrk, vcf_mod_oct;
     float volume, aeg_vel, vca_mod;
-    float peg_depth, peg_coef;
+    float peg_depth, peg_coef, port_s, lfo1_delay_s, pb_up, pb_down;
     eg_coef_t aeg, feg;
     float lfo1_hz, lfo2_hz;
 } block_p_t;
@@ -96,29 +102,40 @@ typedef struct {
 static void vco_params(vco_p_t *p, const float *s, int base, float lvl)
 {
     p->wave      = (int)s[base + AN1X_VCO_WAVE];
-    p->pitch_mul = semis((s[base + AN1X_VCO_PITCH] - 64.f) + bip(s[base + AN1X_VCO_FINE]) * 0.5f);
+    p->pitch_mul = semis((s[base + AN1X_VCO_PITCH] - 64.f) + clampf(s[base + AN1X_VCO_FINE] - 64.f, -50.f, 50.f) * 0.01f);
     p->edge_oct  = 1.f + uni(s[base + AN1X_VCO_EDGE]) * 8.f;          /* edge LPF at f0 * 2^edge_oct */
-    p->pw        = 0.5f + bip(s[base + AN1X_VCO_PW]) * 0.45f;
+    p->pw        = clampf(s[base + AN1X_VCO_PW] / 128.f, 0.01f, 0.99f); /* 0-99 %, 64 = 50 % */
     p->pwm_depth = bip(s[base + AN1X_VCO_PWM_DEPTH]) * 0.45f;
     p->pwm_src   = (int)s[base + AN1X_VCO_PWM_SRC];
-    float pm     = uni(s[base + AN1X_VCO_PMOD_DEPTH]);
-    p->pmod      = pm * pm * 12.f;
+    float pm     = clampf(w2(s, base + AN1X_VCO_PMOD_MSB) - 128.f, -127.f, 127.f) / 127.f;   /* -127..+127 */
+    p->pmod      = (pm < 0.f ? -pm * pm : pm * pm) * 12.f;
     p->level     = lvl * lvl;
 }
 
 static void derive(block_p_t *b, const float *s, float sr)
 {
     b->mode       = (int)s[AN1X_S_VOICE_MODE];          /* 0 poly 1 mono 2 legato */
-    b->peg_target = (int)s[0x05];                        /* 1 VCO1 2 VCO2 3 both */
-    b->peg_depth  = bip(s[AN1X_S_PEG_DEPTH]) * 24.f;     /* +-24 semitones */
-    b->peg_coef   = tc_coef(eg_time(s[AN1X_S_PEG_DECAY]) * 0.35f, sr);
-    b->lfo1_hz    = lfo_hz(s[AN1X_S_LFO1_SPEED]);
-    b->lfo2_hz    = lfo_hz(s[AN1X_S_LFO2_SPEED]);
-    b->alg        = (int)s[AN1X_S_ALGORITHM];            /* 0 only FM, 1-3 sync + FM */
+    b->pb_up      = s[AN1X_S_PB_UP] - 64.f;              /* semitones */
+    b->pb_down    = s[AN1X_S_PB_DOWN] - 64.f;
+    b->peg_target = (int)s[AN1X_S_PEG_SW];               /* 1 VCO1 2 VCO2 3 both */
+    b->peg_depth  = s[AN1X_S_PEG_DEPTH] - 64.f;          /* -64..+63 semitones */
+    float pd = fabsf(s[AN1X_S_PEG_DECAY] - 64.f) * 2.f;  /* -64..+63 */
+    b->peg_coef   = pd > 0.5f ? tc_coef(eg_time(pd) * 0.35f, sr) : 1.f;
+    b->port_mode  = (int)s[AN1X_S_PORT_MODE];
+    b->port_s     = s[AN1X_S_PORT_TIME] > 0.5f ? 0.0015f * exp2f(s[AN1X_S_PORT_TIME] * (12.f / 127.f)) : 0.f;
+    b->lfo_reset  = (int)s[AN1X_S_LFO_RESET];
+    b->lfo1_wave  = (int)s[AN1X_S_LFO1_WAVE];
+    b->lfo1_hz    = lfo_hz(w2(s, AN1X_S_LFO1_SPEED) + 1.f);
+    b->lfo1_delay_s = s[AN1X_S_LFO1_DELAY] > 0.5f ? eg_time(s[AN1X_S_LFO1_DELAY]) : 0.f;
+    b->lfo2_hz    = lfo_hz(w2(s, AN1X_S_LFO2_SPEED) + 1.f);
+    b->alg        = (int)s[AN1X_S_ALGORITHM];            /* 0 sync off, 1 sync + FM both, 2 FM master, 3 FM slave */
     b->sync_semis = s[AN1X_S_SYNC_PITCH] - 64.f;
     b->sync_depth = bip(s[AN1X_S_SYNC_DEPTH]) * 48.f;
     b->sync_src   = (int)s[AN1X_S_SYNC_SRC];
-    b->fm_depth   = fabsf(bip(s[0x14])) * 4.f;           /* FM index (radians-ish) */
+    b->sync_modsw = (int)s[AN1X_S_SYNC_MODSW];           /* pitch mod to 1 master, 2 slave, 3 both */
+    b->fm_depth   = bip(s[AN1X_S_FM_DEPTH]) * 4.f;       /* FM index, bipolar */
+    b->fm_src1    = (int)s[AN1X_S_FM_SRC1];              /* depth source: fixed, PEG, FEG, LFO1, LFO2 */
+    b->fm_src2    = (int)s[AN1X_S_FM_SRC2];              /* modulator: VCO2, VCO1, VCO1-sub, PEG, FEG, LFO1, LFO2 */
     vco_params(&b->v1, s, AN1X_S_VCO1, uni(s[AN1X_S_VCO1_LEVEL]));
     vco_params(&b->v2, s, AN1X_S_VCO2, uni(s[AN1X_S_VCO2_LEVEL]));
     b->ring       = uni(s[AN1X_S_RING]);
@@ -128,8 +145,8 @@ static void derive(block_p_t *b, const float *s, float sr)
     b->hpf_hz     = cut_hz(s[AN1X_S_HPF_CUTOFF]) * (s[AN1X_S_HPF_CUTOFF] > 0.5f ? 1.f : 0.f);
     b->vcf_type   = (int)s[AN1X_S_VCF_TYPE];
     b->cutoff_oct = log2f(cut_hz(s[AN1X_S_VCF_CUTOFF]));
-    b->res        = uni(s[AN1X_S_RESONANCE]);
-    b->feg_oct    = uni(s[AN1X_S_FEG_DEPTH]) * 7.f;      /* estimate: unipolar */
+    b->res        = clampf((s[AN1X_S_RESONANCE] - 25.f) / 102.f, -0.12f, 1.f);   /* 0x0D..0x7F = -12..+102 */
+    b->feg_oct    = clampf(w2(s, AN1X_S_FEG_DEPTH) - 128.f, -128.f, 127.f) / 128.f * 8.f;   /* -128..+127 */
     b->feg_vel    = bip(s[AN1X_S_FEG_VEL]);
     b->keytrk     = bip(s[AN1X_S_VCF_KEYTRK]);
     b->vcf_mod_oct= bip(s[AN1X_S_VCF_MOD]) * 4.f;
@@ -139,6 +156,30 @@ static void derive(block_p_t *b, const float *s, float sr)
     b->aeg_vel    = bip(s[AN1X_S_AEG_VEL]);
     b->vca_mod    = fabsf(bip(s[AN1X_S_VCA_MOD]));
 }
+
+/* LFO1: 21 waves (sine/tri families with offset and 180 deg variants, square, saws, S/H, smooth S/H).
+ * "up" variants shift the wave upwards (estimate: +0.5 and +1.0). */
+static float lfo1_shape(int w, float ph, float sh, float sh2)
+{
+    static const signed char fam[21] = { 0,0,0,0,0, 1,1,1,1,1, 2,2,2, 3,3, 4,4, 5,5, 6,6 };
+    static const signed char off[21] = { 0,1,2,1,2, 0,1,2,1,2, 0,2,2, 0,2, 0,2, 0,2, 0,2 };
+    static const signed char inv[21] = { 0,0,0,1,1, 0,0,0,1,1, 0,0,1, 0,0, 0,0, 0,0, 0,0 };
+    if (w < 0 || w > 20) w = 0;
+    float p = ph + (inv[w] ? 0.5f : 0.f); p -= floorf(p);
+    float b;
+    switch (fam[w]) {
+    case 0:  b = sinf(2.f * PI_F * p); break;
+    case 1:  b = 1.f - 4.f * fabsf(p - 0.5f); b = -b; break;          /* triangle, starts at -1 */
+    case 2:  b = p < 0.5f ? 1.f : -1.f; break;
+    case 3:  b = 1.f - 2.f * p; break;                                 /* saw down */
+    case 4:  b = 2.f * p - 1.f; break;                                 /* saw up */
+    case 5:  b = sh; break;
+    default: b = sh2; break;
+    }
+    return b + 0.5f * (float)off[w];
+}
+
+static float rnd_bip(uint32_t *r) { *r = *r * 1664525u + 1013904223u; return (float)(int32_t)*r * (1.f / 2147483648.f); }
 
 /* --- oscillator: BLIT-SWS, 1996/97 DSP style ---------------------------------
  * After Stilson & Smith, "Alias-Free Digital Synthesis of Classic Analog Waveforms"
@@ -273,10 +314,11 @@ static vcf_coef_t vcf_coefs(float fc, float res, float sr)
 {
     vcf_coef_t c;
     float f = clampf(fc * 1.16f / (sr * 0.5f), 0.f, 1.f);       /* Stilson/Smith tuning */
+    float rp = res > 0.f ? powf(res, 1.3f) : 0.f;
     c.g = f / 1.3f;
-    c.k = 4.1f * powf(res, 1.3f) * (1.f - 0.15f * f * f);       /* ~4 = self-oscillation */
+    c.k = 4.1f * rp * (1.f - 0.15f * f * f);                     /* ~4 = self-oscillation */
     c.f = 2.f * sinf(PI_F * clampf(fc, 20.f, sr * 0.45f) / (2.f * sr));   /* SVF at 2x rate */
-    c.q = 2.f * (1.f - 0.995f * powf(res, 1.3f));
+    c.q = 2.f * (1.f - 0.995f * rp) - (res < 0.f ? res * 4.f : 0.f);      /* negative resonance: extra damping */
     if (c.q < 0.01f) c.q = 0.01f;
     /* Chamberlin stability limit (f < 2 - q): cap the top cutoff, as old digital filters did */
     float fmax = 1.9f - c.q;
@@ -312,19 +354,23 @@ static inline float vcf_tick(fm1anx_vcf_t *f, float x, const vcf_coef_t *c, int 
 }
 
 /* --- voice allocation ----------------------------------------------------- */
-static float rnd_bip(uint32_t *r) { *r = *r * 1664525u + 1013904223u; return (float)(int32_t)*r * (1.f / 2147483648.f); }
-
 static void voice_start(fm1anx_engine_t *e, fm1anx_voice_t *v, int note, int vel, int retrig,
                         int layer, float detune, float pan)
 {
     float target = note_hz((float)note);
     int glide = e->porta_on && e->porta_s > 0.f && e->last_hz > 0.f;
+    if (glide && e->patch) {                              /* mono/legato "fingered": glide only when legato */
+        const uint8_t *sc = e->patch->scene[e->morph < 0.5f ? 0 : 1];
+        if (sc[AN1X_S_VOICE_MODE] != 0 && sc[AN1X_S_PORT_MODE] == 1 && e->nheld <= 1) glide = 0;
+    }
     if (!glide && !(v->gate && !retrig)) v->glide_freq = target;     /* no portamento: jump */
     else if (!v->gate || retrig) v->glide_freq = glide ? e->last_hz : target;
     v->note = (int8_t)note; v->velocity = (uint8_t)vel; v->gate = 1; v->age = ++e->age;
     v->freq = target; v->layer = (int8_t)layer; v->detune = detune; v->pan = pan;
     if (retrig) {
         v->rnd = rnd_bip(&e->rng);
+        v->lfo_t = 0.f;
+        if (e->patch && e->patch->scene[e->morph < 0.5f ? 0 : 1][AN1X_S_LFO_RESET]) e->lfo1_phase = 0.f;
         v->aeg.stage = 1; v->feg.stage = 1; v->peg = 1.f;
         if (v->aeg.level < 1e-4f) {
             memset(&v->o1, 0, sizeof v->o1); memset(&v->o2, 0, sizeof v->o2);
@@ -372,6 +418,9 @@ static stack_t_ note_stack(const fm1anx_engine_t *e, int note)
         st = (stack_t_){ 4, { 0, 0, 1, 1 }, { -d, -d * 0.33f, d * 0.33f, d }, { -p, -p * 0.33f, p * 0.33f, p } }; break;
     case FM1ANX_LAYER_SPLIT:
         st = (stack_t_){ 1, { (int8_t)(note < e->split_note ? 0 : 1) }, { 0 }, { 0 } }; break;
+    case FM1ANX_LAYER_SPLIT_UNISON: {
+        int8_t l = (int8_t)(note < e->split_note ? 0 : 1);
+        st = (stack_t_){ 2, { l, l }, { -d, d }, { -p, p } }; break; }
     default:
         st = (stack_t_){ 1, { -1 }, { 0 }, { 0 } }; break;
     }
@@ -380,10 +429,23 @@ static stack_t_ note_stack(const fm1anx_engine_t *e, int note)
 
 static void release(fm1anx_voice_t *v) { v->gate = 0; v->aeg.stage = 4; v->feg.stage = 4; }
 
+/* layer pan mode: alternate flips the stereo side per note, random places each note at random */
+static void pan_mode_apply(fm1anx_engine_t *e, stack_t_ *st)
+{
+    if (e->pan_mode == 1) {
+        e->pan_flip = !e->pan_flip;
+        for (int i = 0; i < st->n; i++) st->pan[i] = st->n == 1 ? (e->pan_flip ? e->layer_pan : -e->layer_pan) : (e->pan_flip ? -st->pan[i] : st->pan[i]);
+    } else if (e->pan_mode == 2) {
+        float r = rnd_bip(&e->rng) * e->layer_pan;
+        for (int i = 0; i < st->n; i++) st->pan[i] = clampf(st->pan[i] + r, -1.f, 1.f);
+    }
+}
+
 void fm1anx_note_on(fm1anx_engine_t *e, int note, int vel)
 {
     if (vel == 0) { fm1anx_note_off(e, note); return; }
     stack_t_ st = note_stack(e, note);
+    pan_mode_apply(e, &st);
     int mode = mode_of(e);
     if (mode != 0) {                                    /* mono / legato: voices 0..n-1 */
         int legato = (mode == 2) && e->nheld > 0;
@@ -456,11 +518,17 @@ static void build_scene(const fm1anx_engine_t *e, float m, float *out)
         if (e->over[i] >= 0) out[i] = (float)e->over[i];
         out[i] = clampf(out[i], 0.f, 127.f);
     }
+    for (unsigned k = 0; k < sizeof k_lsb2; k++) {           /* low bytes of 2-byte values may carry over */
+        int i = k_lsb2[k];
+        float v = a[i] + (b[i] - a[i]) * m + e->mod[i];
+        out[i] = e->over[i] >= 0 ? (float)e->over[i] : clampf(v, -512.f, 512.f);
+    }
 }
 
-static inline float mod_src(int src, float peg, float feg, float l1, float l2)
+static inline float mod_src(int src, float peg, float feg, float l1, float l2, float l2p, float l2f)
 {
-    switch (src) { case 1: return peg; case 2: return feg; case 3: return l1; case 4: return l2; default: return 0.f; }
+    switch (src) { case 1: return peg; case 2: return feg; case 3: return l1; case 4: return l2;
+                   case 5: return l2p; case 6: return l2f; default: return 0.f; }
 }
 
 static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
@@ -476,11 +544,18 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
     derive(&bset[0], e->s.v, sr); have[0] = 1;
     const block_p_t *bg = &bset[0];
 
-    /* LFOs at block rate: LFO1 triangle, LFO2 sine */
-    e->lfo1_phase += bg->lfo1_hz * isr * (float)n; e->lfo1_phase -= floorf(e->lfo1_phase);
+    /* LFOs at block rate: LFO1 21 waves, LFO2 triangle (+ phase-shifted and fast variants for PWM) */
+    e->lfo1_phase += bg->lfo1_hz * isr * (float)n;
+    if (e->lfo1_phase >= 1.f) { e->lfo1_phase -= floorf(e->lfo1_phase); e->lfo1_sh = rnd_bip(&e->rng); }
+    e->lfo1_sh2 += (e->lfo1_sh - e->lfo1_sh2) * clampf(bg->lfo1_hz * 4.f * (float)n * isr, 0.f, 1.f);
     e->lfo2_phase += bg->lfo2_hz * isr * (float)n; e->lfo2_phase -= floorf(e->lfo2_phase);
-    float l1 = 1.f - 4.f * fabsf(e->lfo1_phase - 0.5f);
-    float l2 = sinf(2.f * PI_F * e->lfo2_phase);
+    float l1 = lfo1_shape(bg->lfo1_wave, e->lfo1_phase, e->lfo1_sh, e->lfo1_sh2);
+    float l2 = 1.f - 4.f * fabsf(e->lfo2_phase - 0.5f);
+    float p2 = e->lfo2_phase + 0.25f; p2 -= floorf(p2);
+    float l2p = 1.f - 4.f * fabsf(p2 - 0.5f);
+    float p4 = e->lfo2_phase * 4.f; p4 -= floorf(p4);
+    float l2f = 1.f - 4.f * fabsf(p4 - 0.5f);
+    e->porta_s = bg->port_s;
     float glide_k = e->porta_on && e->porta_s > 0.f ? 1.f - expf(-(float)n / (e->porta_s * sr)) : 1.f;
 
     for (int vi = 0; vi < e->nvoices; vi++) {
@@ -510,15 +585,24 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
         /* pitch: portamento (log domain), layer detune, bend/tune */
         v->glide_freq = v->glide_freq > 0.f ? exp2f(log2f(v->glide_freq) + (log2f(v->freq) - log2f(v->glide_freq)) * glide_k) : v->freq;
         float base = v->glide_freq * semis(v->detune + e->tune_semis);
-        float pegs = b.peg_depth * v->peg;
-        float f1 = base * b.v1.pitch_mul * semis(l1 * b.v1.pmod + ((b.peg_target & 1) ? pegs : 0.f));
-        float f2 = base * b.v2.pitch_mul * semis(l1 * b.v2.pmod + ((b.peg_target & 2) ? pegs : 0.f));
         float fegl = v->feg.level;
+        v->lfo_t += (float)n * isr;
+        float l1v = l1 * (b.lfo1_delay_s > 0.f ? clampf(v->lfo_t / b.lfo1_delay_s, 0.f, 1.f) : 1.f);   /* LFO1 delay */
+        float pegs = b.peg_depth * v->peg;
+        float pm1 = semis(l1v * b.v1.pmod), pm2 = semis(l1v * b.v2.pmod);
+        float f1n = base * b.v1.pitch_mul * semis((b.peg_target & 1) ? pegs : 0.f);
+        float f2 = base * b.v2.pitch_mul * pm2 * semis((b.peg_target & 2) ? pegs : 0.f);
         float sync_mul = 1.f;
-        if (b.alg >= 1) sync_mul = semis(b.sync_semis + b.sync_depth * mod_src(b.sync_src, v->peg, fegl, l1, l2));
-        float fm_master = f1;                           /* sync master runs at VCO1 pitch */
-        float pw1 = clampf(b.v1.pw + b.v1.pwm_depth * mod_src(b.v1.pwm_src, v->peg, fegl, l1, l2), 0.03f, 0.97f);
-        float pw2 = clampf(b.v2.pw + b.v2.pwm_depth * mod_src(b.v2.pwm_src, v->peg, fegl, l1, l2), 0.03f, 0.97f);
+        if (b.alg >= 1) sync_mul = semis(b.sync_semis + b.sync_depth * mod_src(b.sync_src, v->peg, fegl, l1v, l2, l2p, l2f));
+        int msw = b.alg >= 1 ? b.sync_modsw : 3;
+        float f1 = f1n * ((msw & 2) ? pm1 : 1.f);                         /* slave (VCO1) */
+        float fm_master = f1n * ((msw & 1) ? pm1 : 1.f);                  /* sync master runs at VCO1 pitch */
+        float pw1 = clampf(b.v1.pw + b.v1.pwm_depth * mod_src(b.v1.pwm_src, v->peg, fegl, l1v, l2, l2p, l2f), 0.03f, 0.97f);
+        float pw2 = clampf(b.v2.pw + b.v2.pwm_depth * mod_src(b.v2.pwm_src, v->peg, fegl, l1v, l2, l2p, l2f), 0.03f, 0.97f);
+        /* FM: depth x source 1, modulator = source 2 */
+        float fm_amt = b.fm_depth * (b.fm_src1 == 0 ? 1.f : mod_src(b.fm_src1, v->peg, fegl, l1v, l2, l2p, l2f));
+        float fm_slow = b.fm_src2 >= 3 ? mod_src(b.fm_src2 - 2, v->peg, fegl, l1v, l2, l2p, l2f) : 0.f;   /* PEG/FEG/LFO1/LFO2 */
+        int fm_to_master = b.alg == 1 || b.alg == 2, fm_to_slave = b.alg == 0 || b.alg == 1 || b.alg == 3;
         float e1 = clampf(1.f - expf(-2.f * PI_F * f1 * sync_mul * exp2f(b.v1.edge_oct) * isr), 0.f, 1.f);
         float e2 = clampf(1.f - expf(-2.f * PI_F * f2 * exp2f(b.v2.edge_oct) * isr), 0.f, 1.f);
         float hpf_g = b.hpf_hz > 0.f ? 1.f - expf(-2.f * PI_F * b.hpf_hz * isr) : 0.f;
@@ -537,7 +621,8 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
 
         wave_desc_t w1 = wave_desc(b.v1.wave, pw1), w2 = wave_desc(b.v2.wave, pw2);
         int32_t inc1 = hz_inc(f1 * sync_mul, isr), inc2 = hz_inc(f2, isr), incm = hz_inc(fm_master, isr);
-        float fm_k = b.fm_depth * (float)inc2;            /* DX-style index: dev = I * f_mod */
+        float fm_k = fm_amt * (float)(b.fm_src2 == 0 ? inc2 : inc1);   /* DX-style index: dev = I * f_mod */
+        float sub_inc = (float)inc1 * 0.5f;
         if (v->o1.fresh) { v->o1.acc = wave_value(&w1, v->o1.phase); v->o1.fresh = 0; }
         if (v->o2.fresh) { v->o2.acc = wave_value(&w2, v->o2.phase); v->o2.fresh = 0; }
 
@@ -549,19 +634,28 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
             float s2 = bl_out(&v->o2, &w2, inc2);
             v->o2.lp += (s2 - v->o2.lp) * e2; s2 = v->o2.lp;
 
+            /* FM modulator (source 2): VCO2, VCO1 (self), VCO1 sub-octave, or a slow source */
+            float fmod;
+            switch (b.fm_src2) {
+            case 0:  fmod = v->o2.last; break;
+            case 1:  fmod = v->o1.last; break;
+            case 2:  v->subph += (uint32_t)(int32_t)sub_inc; fmod = (v->subph & 0x80000000u) ? -1.f : 1.f; break;
+            default: fmod = fm_slow; break;
+            }
             /* VCO1: linear FM on the integer phase increment (can go through zero) */
-            int32_t i1 = inc1;
+            int32_t i1 = inc1, im = incm;
             if (fm_k != 0.f) {
-                float d = (float)inc1 + fm_k * v->o2.last;
-                i1 = (int32_t)clampf(d, -1932735283.f, 1932735283.f);   /* |inc| < 0.45 */
+                float d = fm_k * fmod;
+                if (fm_to_slave) i1 = (int32_t)clampf((float)inc1 + d, -1932735283.f, 1932735283.f);   /* |inc| < 0.45 */
+                if (fm_to_master) im = (int32_t)clampf((float)incm + d, 1.f, 1932735283.f);
             }
             uint32_t o1 = v->o1.phase;
             int synced = 0;
             if (b.alg >= 1) {                              /* hard sync to master */
                 uint32_t om = v->o1.phase_m;
-                v->o1.phase_m += (uint32_t)incm;
-                if (incm > 0 && v->o1.phase_m < om) {
-                    float fa = (float)v->o1.phase_m / (float)(uint32_t)incm;       /* fraction ago */
+                v->o1.phase_m += (uint32_t)im;
+                if (im > 0 && v->o1.phase_m < om) {
+                    float fa = (float)v->o1.phase_m / (float)(uint32_t)im;         /* fraction ago */
                     uint32_t pre = o1 + (uint32_t)((float)i1 * (1.f - fa));
                     int32_t after = (int32_t)((float)i1 * fa);   /* movement after the reset */
                     bl_events(&v->o1, &w1, o1, i1 - after);      /* jumps before the reset */
@@ -574,7 +668,7 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
             if (!synced) { v->o1.phase += (uint32_t)i1; bl_events(&v->o1, &w1, o1, i1); }
             float s1 = bl_out(&v->o1, &w1, i1);
             v->o1.lp += (s1 - v->o1.lp) * e1; s1 = v->o1.lp;
-            v->o2.last = s2;
+            v->o2.last = s2; v->o1.last = s1;
 
             /* mixer + VCA feedback */
             float mix = s1 * b.v1.level + s2 * b.v2.level + s1 * s2 * b.ring

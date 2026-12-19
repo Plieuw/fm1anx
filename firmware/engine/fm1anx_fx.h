@@ -38,7 +38,7 @@ enum { FX_REV_HALL1, FX_REV_HALL2, FX_REV_HALL3, FX_REV_ROOM1, FX_REV_ROOM2, FX_
 /* decoded settings in real units (filled from the AN1x common block, or by hand) */
 typedef struct {
     int   var_type; float var_wet;
-    uint8_t var_p[16];               /* variation parameters in XG order, 7-bit data (P1 = var_p[0]) */
+    uint8_t var_p[16];               /* variation parameters P1.. as stored by the AN1x (2-byte values, up to 255) */
     int   eq_on; float eq_f[3], eq_g[3], eq_q;
     int   dly_type; float dly_return, dly_ms[4], dly_fb, dly_fb2, dly_clevel, dly_damp;
     int   rev_type; float rev_return, rev_time, rev_damp, rev_diffusion, rev_predelay_ms,

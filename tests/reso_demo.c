@@ -18,17 +18,19 @@ static void put32(FILE *f, long x) { put16(f, (int)(x & 0xFFFF)); put16(f, (int)
 static void scene_init(uint8_t *s, int cutoff, int res, int type)
 {
     s[AN1X_S_VOICE_MODE] = 1;                                     /* mono */
-    s[AN1X_S_PEG_DEPTH] = 64; s[AN1X_S_ALGORITHM] = 0; s[AN1X_S_SYNC_PITCH] = 64; s[0x14] = 64;
+    s[AN1X_S_PEG_DEPTH] = 64; s[AN1X_S_PEG_DECAY] = 64; s[AN1X_S_ALGORITHM] = 0; s[AN1X_S_SYNC_PITCH] = 64; s[AN1X_S_SYNC_DEPTH] = 64;
+    s[AN1X_S_FM_DEPTH] = 64; s[AN1X_S_PB_UP] = 66; s[AN1X_S_PB_DOWN] = 62; s[AN1X_S_SYNC_MODSW] = 3; s[AN1X_S_PEG_SW] = 3;
+    s[AN1X_S_LFO1_SPEED + 1] = 32; s[AN1X_S_LFO2_SPEED + 1] = 88;
     for (int v = 0; v < 2; v++) {
         uint8_t *o = s + (v ? AN1X_S_VCO2 : AN1X_S_VCO1);
         o[AN1X_VCO_WAVE] = 0; o[AN1X_VCO_PITCH] = 64; o[AN1X_VCO_FINE] = 64; o[AN1X_VCO_EDGE] = 127;
-        o[AN1X_VCO_PW] = 64; o[AN1X_VCO_PWM_DEPTH] = 64; o[AN1X_VCO_PWM_SRC] = 0; o[AN1X_VCO_PMOD_DEPTH] = 0;
+        o[AN1X_VCO_PW] = 64; o[AN1X_VCO_PWM_DEPTH] = 64; o[AN1X_VCO_PMOD_MSB] = 1; o[AN1X_VCO_PMOD_LSB] = 0; o[AN1X_VCO_PWM_SRC] = 0; o[AN1X_VCO_PMOD_DEPTH] = 0;
     }
     s[AN1X_S_VCO1_LEVEL] = 127; s[AN1X_S_VCO2_LEVEL] = 0; s[AN1X_S_RING] = 0; s[AN1X_S_NOISE] = 0;
     s[AN1X_S_FEG_A] = 0; s[AN1X_S_FEG_D] = 64; s[AN1X_S_FEG_S] = 127; s[AN1X_S_FEG_R] = 30;
     s[AN1X_S_HPF_CUTOFF] = 0; s[AN1X_S_VCF_TYPE] = (uint8_t)type;
     s[AN1X_S_VCF_CUTOFF] = (uint8_t)cutoff; s[AN1X_S_RESONANCE] = (uint8_t)res;
-    s[AN1X_S_FEG_DEPTH] = 0; s[AN1X_S_FEG_VEL] = 64; s[AN1X_S_VCF_KEYTRK] = 64; s[AN1X_S_VCF_MOD] = 64;
+    s[AN1X_S_FEG_DEPTH] = 1; s[AN1X_S_FEG_DEPTH + 1] = 0; s[AN1X_S_FEG_VEL] = 64; s[AN1X_S_VCF_KEYTRK] = 64; s[AN1X_S_VCF_MOD] = 64;
     s[AN1X_S_AEG_A] = 0; s[AN1X_S_AEG_D] = 64; s[AN1X_S_AEG_S] = 127; s[AN1X_S_AEG_R] = 20;
     s[AN1X_S_VCA_FEEDBACK] = 0; s[AN1X_S_VCA_VOLUME] = 110; s[AN1X_S_AEG_VEL] = 64; s[AN1X_S_VCA_MOD] = 64;
 }

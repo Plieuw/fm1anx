@@ -45,6 +45,8 @@ typedef struct {
     int8_t   layer;              /* -1 follows the morph, 0 = scene 1, 1 = scene 2 (dual / split) */
     float    detune, pan;        /* semitones, -1..1 (unison / layer spread) */
     float    rnd;                /* per-note random value -1..1 (matrix "key random") */
+    float    lfo_t;              /* seconds since note-on (LFO1 delay) */
+    uint32_t subph;              /* VCO1 sub-octave phase (FM source "VCO1-sub") */
     float    peg;                /* pitch EG level (1 -> 0) */
     fm1anx_osc_t o1, o2;
     fm1anx_vcf_t vcf;
@@ -61,14 +63,15 @@ enum { FM1ANX_VSRC_KEY, FM1ANX_VSRC_VEL, FM1ANX_VSRC_RND };
 typedef struct { uint8_t dest, src; float amount; } fm1anx_vmod_t;   /* dest = scene byte, amount in 7-bit units */
 
 /* layer modes (common 0x0C) */
-enum { FM1ANX_LAYER_SINGLE, FM1ANX_LAYER_UNISON, FM1ANX_LAYER_DUAL, FM1ANX_LAYER_DUAL_UNISON, FM1ANX_LAYER_SPLIT };
+enum { FM1ANX_LAYER_SINGLE, FM1ANX_LAYER_UNISON, FM1ANX_LAYER_DUAL, FM1ANX_LAYER_DUAL_UNISON, FM1ANX_LAYER_SPLIT,
+       FM1ANX_LAYER_SPLIT_UNISON };
 
 typedef struct {
     float sr, inv_sr;
     const an1x_voice_t *patch;
     float morph;                 /* 0 = scene 1, 1 = scene 2 */
     fm1anx_scene_t s;            /* blended scene, updated per block */
-    float lfo1_phase, lfo2_phase, lfo1_sh, lfo1_delay_t;
+    float lfo1_phase, lfo2_phase, lfo1_sh, lfo1_sh2, lfo1_delay_t;
     uint32_t noise;
     uint32_t age;
     int nvoices;
@@ -79,9 +82,9 @@ typedef struct {
     float mod[AN1X_SCENE_SIZE];  /* global offsets in 7-bit units (matrix + Free EG), added after the morph */
     int16_t over[AN1X_SCENE_SIZE]; /* absolute overrides (CC edits, seq CC lane), -1 = none */
     fm1anx_vmod_t vmod[16]; int nvmod;
-    int   layer_mode, split_note;
-    float layer_pan, separation; /* 0..1 pan spread, detune in semitones between layers */
-    int   porta_on; float porta_s, last_hz;
+    int   layer_mode, split_note, pan_mode, pan_flip;  /* pan_mode: 0 off, 1 alternate, 2 random */
+    float layer_pan, separation; /* layer separation (stereo spread 0..1), unison detune (semitones) */
+    int   porta_on; float porta_s, last_hz;   /* porta_on = common switch; time and mode come from the scene */
     float tune_semis;            /* pitch bend + scene tune */
     float vol, pan;              /* common volume (0..1), pan (-1..1) */
     uint32_t rng;

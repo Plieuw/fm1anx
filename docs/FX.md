@@ -50,8 +50,11 @@ every type has fixed parameters in XG order, as 7-bit data that goes through the
 | Wah | P1 LFO freq, P2 depth, P3 cutoff offset, P4 resonance (Chamberlin, 2×) |
 | Dist / Overdrive / Amp Sim | P1 drive, P2 EQ low freq, P3 EQ low gain, P4 LPF cutoff, P5 output, P6 edge. Amp Sim: stack/combo/tube voicing |
 
-In the backup the parameters sit as 2-byte pairs. **The low byte is the XG data** (for example chorus delay offset 66 = 6.6 ms, flanger 39 = 3.9 ms).
-On some parameters the high byte is set; its meaning is not known yet, and it is ignored.
+**Correction from the AN1x Data List:** the variation parameters are AN1x-specific 2-byte values (full value, signed ones with offset 128):
+Chorus = Mod Freq, PM Depth 0–100, AM Type, Dly Offset 0–50.0 ms; Flanger = Mod Freq, Depth, Dly Offset 0–15.5 ms, FB −99..+99;
+Symphonic = Mod Freq, Depth, Dly Offset 0–45 ms; Rotary = Speed, Depth, HPF, LPF; Compressor = Attack, Release, Threshold, Ratio, Out Level;
+Distortion = Drive, Mid Freq, Mid Gain, High Freq, High Gain, Out Level. Example: chorus delay offset 194 = 19.4 ms, flanger FB 167 = +39.
+The table above lists the XG order; for the types in this list fm1anx follows the AN1x order.
 Test: all 17 types on a saw (no NaN, levels −7 to +5 dB, tails die out); all 128 voices with FX are stable.
 
 ## AN1x parameters → effects
@@ -62,7 +65,7 @@ Test: all 17 types on a saw (no NaN, levels −7 to +5 dB, tails die out); all 1
 | common 0x1A | Variation type (list above, 0-based) | sure: Init Organ = 6 = Rotary |
 | 0x1C… 2-byte pairs | Variation P1–P6 in XG order, low byte = XG data (see table above) | likely, matches XG order for all types in the backup |
 | 0x28–0x2E | EQ: low freq, low gain, mid freq, mid gain, mid Q, high freq, high gain (freq index → 20·10^(i/20) Hz, gain 64 = 0, ±12 dB) | likely: Init Strings/Brass boost low/high |
-| 0x2F | delay → reverb serial | estimate |
+| 0x2F | Dly-Rev connection: 0 serial, 1 parallel | sure (Data List) |
 | 0x30 / 0x31 | Delay type / return | sure (types 0–4 in use, return varies) |
 | 0x32… 7×14-bit | Delay params per type: LCR = L, R, C (0.1 ms), FB delay, FB level, C level; LR = L, R, FB1, FB2, FB level; Echo/Cross = L dly, L FB, R dly, R FB; Tempo = note value, FB | times sure (Init Sync 250/500 ms), levels estimated, FB clamped at 85% |
 | 0x40 / 0x41 | Reverb type / return | sure |

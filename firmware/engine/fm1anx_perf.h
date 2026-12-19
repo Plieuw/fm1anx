@@ -27,19 +27,24 @@ typedef struct {
     const an1x_voice_t *p;
     float sr;
 
-    /* decoded patch settings */
-    int   arp_on, arp_seq, arp_type, arp_hold, seq_hold, arp_scene, subdiv;
-    float swing, arp_gate, seq_gate, bpm;
-    int   transpose, seq_len, seq_cc;
-    int   fe_trig, fe_pingpong, fe_dest[4]; float fe_bars;
+    /* decoded patch settings (AN1x Data List) */
+    int   arp_on, arp_seq, arp_type, kbd_mode, hold, arp_scene, subdiv;
+    float swing, vel_pct, gate_pct, bpm;                 /* vel_pct 0 = real time velocity */
+    int   seq_base, seq_len, seq_loop, seq_cc, split_note;
+    int   fe_trig, fe_loop, fe_dest[4], fe_sw[4]; float fe_len_s, fe_kt; int fe_bars;
+    float fe_len_bars;
     struct { uint8_t src, dest; float depth; } mx[2][16], cmx[2];
-
+    uint8_t cc_val[128];
+    int   scene_cc;                                      /* CC that drives the scene morph (default 1) */
+    int   seq_pos, seq_dir;
     /* sources (index = code - 96) */
     float src[FM1ANX_SRC_END - FM1ANX_SRC_AT];
-    float morph, bend_range;
+    float morph;
+    int   transpose;
 
     /* keys */
     int8_t held[32]; uint8_t held_vel[32]; int nheld;   /* physically held (sorted for arp) */
+    int   last_key;
     int8_t chord[32]; uint8_t chord_vel[32]; int nchord; /* what the arp/seq plays (with hold) */
     int   sustain; int8_t sus_notes[32]; int nsus;
     int   keys_down;
@@ -52,7 +57,7 @@ typedef struct {
     uint32_t rng;
 
     /* free EG */
-    double fe_pos; int fe_dir;
+    double fe_pos; int fe_dir, fe_pass, fe_done;
     float fx_base_dly, fx_base_rev;    /* effect returns from the patch (matrix adds to these) */
 } fm1anx_perf_t;
 
