@@ -73,8 +73,10 @@ So the filter is rebuilt with DSP techniques from that time:
 Listening test: `make build/reso_demo && ./build/reso_demo x reso.wav` (saw C2, cutoff sweep at resonance 0/40/80/110/127 LPF24, then LPF12 and BPF).
 **Next step for authenticity:** a recording of the same sweep on an AN200 or RS7000, so the curve and drive can be matched to it.
 
+## Layers, stereo, portamento
+The engine renders in stereo (`fm1anx_render_stereo`). Every voice has a layer (follows the morph, or fixed to scene 1/2), detune and pan,
+so unison, dual and split are handled in the voice allocation itself. Portamento runs in the log domain.
+The matrix and Free EG come in as offsets per scene byte (`e->mod`) or per voice (`e->vmod`). See PERFORMANCE.md.
+
 ## Not yet built
-- Control matrix (16 slots per scene): meaning of the source/destination numbers still unknown
-- Common: portamento, unison/layer (effects: see FX.md)
-- Free EG, arp, step seq (data is already loaded)
 - FM-1 platform layer: audio output, keys, knobs, display, BLE MIDI, written new

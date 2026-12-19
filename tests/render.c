@@ -11,6 +11,7 @@
 #include "an1x_sysex.h"
 #include "fm1anx_engine.h"
 #include "fm1anx_fx.h"
+#include "fm1anx_perf.h"
 
 #define SR 48000
 
@@ -42,11 +43,12 @@ int main(int argc, char **argv)
 
     static fm1anx_engine_t eng;
     fm1anx_init(&eng, SR, 8);
-    fm1anx_set_patch(&eng, &patch);
     static fm1anx_fx_t fx;
     fm1anx_fx_init(&fx, SR);
     int use_fx = !(argc > 4 && strcmp(argv[4], "dry") == 0);
-    if (use_fx) fm1anx_fx_from_patch(&fx, &patch);
+    static fm1anx_perf_t pf;
+    fm1anx_perf_init(&pf, &eng, use_fx ? &fx : 0, SR);
+    fm1anx_perf_set_patch(&pf, &patch);
 
     const int total = SR * 12;
     float *out = calloc((size_t)total, sizeof(float));
@@ -63,16 +65,12 @@ int main(int argc, char **argv)
     for (int pos = 0; pos < total; pos += FM1ANX_BLOCK) {
         float t = (float)pos / SR;
         while (ei < ne && ev[ei].t <= t) {
-            if (ev[ei].on) fm1anx_note_on(&eng, ev[ei].note, ev[ei].vel); else fm1anx_note_off(&eng, ev[ei].note);
+            if (ev[ei].on) fm1anx_perf_note_on(&pf, ev[ei].note, ev[ei].vel); else fm1anx_perf_note_off(&pf, ev[ei].note);
             ei++;
         }
-        fm1anx_set_morph(&eng, t < 7.f ? 0.f : (t - 7.f) / 3.f);    /* morph sweep 7..10 s */
+        if (t >= 7.f) fm1anx_perf_set_morph(&pf, (t - 7.f) / 3.f);  /* morph sweep 7..10 s */
         int m = total - pos < FM1ANX_BLOCK ? total - pos : FM1ANX_BLOCK;
-        fm1anx_render(&eng, out + pos, m);
-        if (use_fx) {
-            fm1anx_fx_set_var_drywet(&fx, eng.s.v[0x42]);    /* scene byte 0x42 = variation D:W */
-            fm1anx_fx_process(&fx, out + pos, out + pos, outr + pos, m);
-        } else memcpy(outr + pos, out + pos, sizeof(float) * (size_t)m);
+        fm1anx_perf_process(&pf, out + pos, outr + pos, m);
     }
     double secs = (double)(clock() - t0) / CLOCKS_PER_SEC;
 
@@ -94,9 +92,11 @@ int main(int argc, char **argv)
     }
     fclose(f);
 
-    printf("%3s %-10s var %2d dly %d(%.2f) rev %2d(%.2f) peak %.2f rms %.3f nan %d  speed %.0fx realtime\n",
-           argv[2], name, fx.s.var_type, fx.s.dly_type, fx.s.dly_return, fx.s.rev_type, fx.s.rev_return,
-           peak, rms, nans, 12.0 / secs);
+    static const char *lm[5] = { "single", "unison", "dual", "dual-uni", "split" };
+    printf("%3s %-10s %-8s %s%s fe%d var %2d dly %d rev %2d peak %.2f rms %.3f nan %d  %.0fx rt\n",
+           argv[2], name, lm[eng.layer_mode], pf.arp_on ? (pf.arp_seq ? "SEQ" : "ARP") : "---",
+           pf.arp_on && !pf.arp_seq ? "" : "", (pf.fe_dest[0] >= 0) + (pf.fe_dest[1] >= 0) + (pf.fe_dest[2] >= 0) + (pf.fe_dest[3] >= 0),
+           fx.s.var_type, fx.s.dly_type, fx.s.rev_type, peak, rms, nans, 12.0 / secs);
     free(out); free(outr);
     return nans != 0;
 }

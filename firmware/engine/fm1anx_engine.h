@@ -41,7 +41,10 @@ typedef struct {
     int8_t   note;               /* -1 = free */
     uint8_t  gate, velocity;
     uint32_t age;
-    float    freq, glide_freq;
+    float    freq, glide_freq;   /* target pitch, current (portamento) pitch */
+    int8_t   layer;              /* -1 follows the morph, 0 = scene 1, 1 = scene 2 (dual / split) */
+    float    detune, pan;        /* semitones, -1..1 (unison / layer spread) */
+    float    rnd;                /* per-note random value -1..1 (matrix "key random") */
     float    peg;                /* pitch EG level (1 -> 0) */
     fm1anx_osc_t o1, o2;
     fm1anx_vcf_t vcf;
@@ -52,6 +55,13 @@ typedef struct {
 
 /* Engine-side scene: AN1x 7-bit values blended by morph, kept as floats */
 typedef struct { float v[AN1X_SCENE_SIZE]; } fm1anx_scene_t;
+
+/* per-voice modulation (matrix slots with key track / velocity / key random as source) */
+enum { FM1ANX_VSRC_KEY, FM1ANX_VSRC_VEL, FM1ANX_VSRC_RND };
+typedef struct { uint8_t dest, src; float amount; } fm1anx_vmod_t;   /* dest = scene byte, amount in 7-bit units */
+
+/* layer modes (common 0x0C) */
+enum { FM1ANX_LAYER_SINGLE, FM1ANX_LAYER_UNISON, FM1ANX_LAYER_DUAL, FM1ANX_LAYER_DUAL_UNISON, FM1ANX_LAYER_SPLIT };
 
 typedef struct {
     float sr, inv_sr;
@@ -65,6 +75,16 @@ typedef struct {
     fm1anx_voice_t voice[FM1ANX_MAX_VOICES];
     int8_t held[16]; int nheld;  /* key stack for mono/legato */
     float out_gain;
+    /* performance layer inputs (set by fm1anx_perf or by hand) */
+    float mod[AN1X_SCENE_SIZE];  /* global offsets in 7-bit units (matrix + Free EG), added after the morph */
+    int16_t over[AN1X_SCENE_SIZE]; /* absolute overrides (CC edits, seq CC lane), -1 = none */
+    fm1anx_vmod_t vmod[16]; int nvmod;
+    int   layer_mode, split_note;
+    float layer_pan, separation; /* 0..1 pan spread, detune in semitones between layers */
+    int   porta_on; float porta_s, last_hz;
+    float tune_semis;            /* pitch bend + scene tune */
+    float vol, pan;              /* common volume (0..1), pan (-1..1) */
+    uint32_t rng;
 } fm1anx_engine_t;
 
 void fm1anx_init(fm1anx_engine_t *e, float sample_rate, int voices);
@@ -75,5 +95,7 @@ void fm1anx_note_off(fm1anx_engine_t *e, int note);
 void fm1anx_all_off(fm1anx_engine_t *e);
 /* Render n samples (any n) into mono float out[-1..1]. */
 void fm1anx_render(fm1anx_engine_t *e, float *out, int n);
+/* Render stereo (layer pan / unison spread). */
+void fm1anx_render_stereo(fm1anx_engine_t *e, float *outl, float *outr, int n);
 
 #endif

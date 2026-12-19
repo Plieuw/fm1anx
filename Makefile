@@ -5,9 +5,12 @@ build/test_sysex: tests/test_sysex.c firmware/an1x/an1x_sysex.c firmware/an1x/an
 	@mkdir -p build
 	$(CC) $(CFLAGS) -I firmware/an1x tests/test_sysex.c firmware/an1x/an1x_sysex.c -o $@
 
-build/render: tests/render.c firmware/engine/fm1anx_engine.c firmware/engine/fm1anx_engine.h firmware/engine/fm1anx_fx.c firmware/engine/fm1anx_fx.h firmware/an1x/an1x_sysex.c
+ENGINE_SRC = firmware/engine/fm1anx_engine.c firmware/engine/fm1anx_fx.c firmware/engine/fm1anx_perf.c firmware/an1x/an1x_sysex.c
+ENGINE_HDR = firmware/engine/fm1anx_engine.h firmware/engine/fm1anx_fx.h firmware/engine/fm1anx_perf.h firmware/an1x/an1x_voice.h
+
+build/render: tests/render.c $(ENGINE_SRC) $(ENGINE_HDR)
 	@mkdir -p build
-	$(CC) $(CFLAGS) -I firmware/an1x -I firmware/engine tests/render.c firmware/engine/fm1anx_engine.c firmware/engine/fm1anx_fx.c firmware/an1x/an1x_sysex.c -lm -o $@
+	$(CC) $(CFLAGS) -I firmware/an1x -I firmware/engine tests/render.c $(ENGINE_SRC) -lm -o $@
 
 render: build/render
 
@@ -15,9 +18,14 @@ build/test_osc: tests/test_osc.c firmware/engine/fm1anx_engine.c firmware/engine
 	@mkdir -p build
 	$(CC) $(CFLAGS) -D_DEFAULT_SOURCE -I firmware/an1x -I firmware/engine tests/test_osc.c -lm -o $@
 
-test: build/test_sysex build/test_osc
+build/test_perf: tests/test_perf.c $(ENGINE_SRC) $(ENGINE_HDR)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -I firmware/an1x -I firmware/engine tests/test_perf.c $(ENGINE_SRC) -lm -o $@
+
+test: build/test_sysex build/test_osc build/test_perf
 	./build/test_sysex
 	./build/test_osc
+	./build/test_perf
 
 clean:
 	rm -rf build

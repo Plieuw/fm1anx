@@ -1,0 +1,155 @@
+/* Performance layer tests on a synthetic patch: arp order and timing, swing,
+ * step sequencer transposition and rests, unison / dual / split voice stacks,
+ * Free EG and matrix modulation, portamento.
+ */
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+#include "fm1anx_perf.h"
+
+#define SR 48000
+static int fails;
+#define CHECK(c, ...) do { if (!(c)) { printf("FAIL %d: ", __LINE__); printf(__VA_ARGS__); printf("\n"); fails++; } } while (0)
+
+static an1x_voice_t P;
+static fm1anx_engine_t E;
+static fm1anx_perf_t PF;
+static float L[FM1ANX_BLOCK], R[FM1ANX_BLOCK];
+
+static void base_patch(void)
+{
+    memset(&P, 0, sizeof P);
+    memcpy(P.common, "Test      ", 10);
+    for (int sc = 0; sc < 2; sc++) {
+        uint8_t *s = P.scene[sc];
+        s[AN1X_S_PEG_DEPTH] = 64; s[AN1X_S_SYNC_PITCH] = 64; s[0x14] = 64;
+        for (int v = 0; v < 2; v++) {
+            uint8_t *o = s + (v ? AN1X_S_VCO2 : AN1X_S_VCO1);
+            o[AN1X_VCO_PITCH] = 64; o[AN1X_VCO_FINE] = 64; o[AN1X_VCO_EDGE] = 100; o[AN1X_VCO_PW] = 64; o[AN1X_VCO_PWM_DEPTH] = 64;
+        }
+        s[AN1X_S_VCO1_LEVEL] = 127; s[AN1X_S_VCF_CUTOFF] = 100; s[AN1X_S_FEG_VEL] = 64; s[AN1X_S_VCF_KEYTRK] = 64;
+        s[AN1X_S_VCF_MOD] = 64; s[AN1X_S_AEG_S] = 127; s[AN1X_S_AEG_D] = 64; s[AN1X_S_AEG_R] = 10;
+        s[AN1X_S_VCA_VOLUME] = 100; s[AN1X_S_AEG_VEL] = 64; s[AN1X_S_VCA_MOD] = 64;
+        for (int k = 0; k < 16; k++) s[AN1X_S_MATRIX + 3 * k + 2] = 64;   /* all slots depth 0 */
+    }
+    uint8_t *c = P.common;
+    c[0x0B] = 1; c[0x0F] = 10; c[0x0E] = 32; c[0x12] = 60;
+    c[0x16] = 64; c[0x19] = 64;                     /* common matrix off */
+    c[0x55] = 3; c[0x57] = 50; c[0x59] = 50; c[0x5B] = 100; c[0x5D] = 4; c[0x5E] = 40; c[0x5F] = 64;
+    P.seq[1] = 8;
+    for (int i = 0; i < 16; i++) { P.seq[6 + i] = 60; P.seq[22 + i] = 100; P.seq[38 + i] = 32; }
+    for (int i = 0; i < 768; i++) P.free_eg[i] = 128;
+    P.have = 0x1F;
+}
+
+static void setup(void)
+{
+    fm1anx_init(&E, SR, 8);
+    fm1anx_perf_init(&PF, &E, 0, SR);
+    fm1anx_perf_set_patch(&PF, &P);
+}
+
+/* run for `sec`, record note-ons (new voice starts) */
+static int log_notes[256]; static double log_t[256]; static int nlog;
+static void run(double sec)
+{
+    int blocks = (int)(sec * SR / FM1ANX_BLOCK);
+    for (int b = 0; b < blocks; b++) {
+        uint32_t before = E.age;
+        fm1anx_perf_process(&PF, L, R, FM1ANX_BLOCK);
+        if (E.age != before && nlog < 256) {
+            for (int i = 0; i < E.nvoices; i++)
+                if (E.voice[i].age == E.age && E.voice[i].gate) { log_notes[nlog] = E.voice[i].note; log_t[nlog] = PF.t_now; nlog++; break; }
+        }
+    }
+}
+
+static int active_voices(void) { int n = 0; for (int i = 0; i < E.nvoices; i++) if (E.voice[i].gate) n++; return n; }
+
+int main(void)
+{
+    /* 1. arp Up Oct1, 1/16 at 120 BPM: C E G repeating, 8 notes per second */
+    base_patch(); P.common[0x50] = 1; P.common[0x51] = 0; P.common[0x52] = 0; setup();
+    nlog = 0;
+    fm1anx_perf_note_on(&PF, 60, 100); fm1anx_perf_note_on(&PF, 64, 100); fm1anx_perf_note_on(&PF, 67, 100);
+    run(2.0);
+    printf("arp up: %d notes in 2 s:", nlog); for (int i = 0; i < 9 && i < nlog; i++) printf(" %d", log_notes[i]); printf("\n");
+    CHECK(nlog >= 15 && nlog <= 17, "arp rate %d", nlog);
+    CHECK(log_notes[0] == 60 && log_notes[1] == 64 && log_notes[2] == 67 && log_notes[3] == 60, "arp order");
+    double dt = log_t[5] - log_t[4];
+    CHECK(fabs(dt - 0.125) < 0.002, "arp step %.4f s", dt);
+    fm1anx_perf_note_off(&PF, 60); fm1anx_perf_note_off(&PF, 64); fm1anx_perf_note_off(&PF, 67);
+    run(0.3);
+    CHECK(active_voices() == 0, "arp stops on release");
+
+    /* 2. arp Down Oct2 with hold: latched after release */
+    base_patch(); P.common[0x50] = 1; P.common[0x52] = 4; P.common[0x53] = 1; setup();
+    nlog = 0;
+    fm1anx_perf_note_on(&PF, 60, 100); fm1anx_perf_note_on(&PF, 64, 100);
+    fm1anx_perf_note_off(&PF, 60); fm1anx_perf_note_off(&PF, 64);
+    run(1.0);
+    printf("arp down oct2 hold:"); for (int i = 0; i < 6 && i < nlog; i++) printf(" %d", log_notes[i]); printf("\n");
+    CHECK(nlog >= 7 && log_notes[0] == 76 && log_notes[1] == 72 && log_notes[2] == 64 && log_notes[3] == 60, "down oct2 / hold");
+
+    /* 3. swing 66: long-short pairs */
+    base_patch(); P.common[0x50] = 1; P.common[0x57] = 66; setup();
+    nlog = 0; fm1anx_perf_note_on(&PF, 60, 100); run(1.0);
+    double a = log_t[1] - log_t[0], b = log_t[2] - log_t[1];
+    printf("swing 66: %.3f / %.3f s\n", a, b);
+    CHECK(a > b * 1.6 && a < b * 2.4, "swing ratio %.2f", a / b);
+
+    /* 4. step sequencer: 8 steps, notes 60..67, step 3 a rest, transposed by key */
+    base_patch(); P.common[0x50] = 1; P.common[0x51] = 1;
+    for (int i = 0; i < 8; i++) P.seq[6 + i] = (uint8_t)(60 + i);
+    P.seq[22 + 3] = 0;
+    setup(); nlog = 0;
+    fm1anx_perf_note_on(&PF, 65, 100);                 /* +5 */
+    run(1.05);
+    printf("seq:"); for (int i = 0; i < nlog; i++) printf(" %d", log_notes[i]); printf("\n");
+    CHECK(nlog == 7 + 1, "seq notes %d (8 steps, 1 rest, then step 0 again)", nlog);
+    CHECK(log_notes[0] == 65 && log_notes[1] == 66 && log_notes[2] == 67 && log_notes[3] == 69, "seq transpose / rest");
+
+    /* 5. unison: 2 voices per note, detuned and spread */
+    base_patch(); P.common[0x0C] = 1; setup();
+    fm1anx_perf_note_on(&PF, 60, 100); run(0.05);
+    CHECK(active_voices() == 2, "unison voices %d", active_voices());
+    CHECK(E.voice[0].detune == -E.voice[1].detune && E.voice[0].detune != 0.f, "unison detune");
+    CHECK(E.voice[0].pan == -E.voice[1].pan && E.voice[0].pan != 0.f, "unison pan");
+
+    /* 6. dual: scene 1 + scene 2 layers; split: by note */
+    base_patch(); P.common[0x0C] = 2; setup();
+    fm1anx_perf_note_on(&PF, 60, 100); run(0.02);
+    CHECK(active_voices() == 2 && E.voice[0].layer != E.voice[1].layer, "dual layers");
+    base_patch(); P.common[0x0C] = 4; setup();
+    fm1anx_perf_note_on(&PF, 48, 100); fm1anx_perf_note_on(&PF, 72, 100); run(0.02);
+    int l48 = -9, l72 = -9;
+    for (int i = 0; i < E.nvoices; i++) { if (E.voice[i].note == 48) l48 = E.voice[i].layer; if (E.voice[i].note == 72) l72 = E.voice[i].layer; }
+    CHECK(l48 == 0 && l72 == 1, "split layers %d %d", l48, l72);
+
+    /* 7. Free EG: track 1 -> VCF cutoff (dest 43), ramp 128..255 over 1 bar */
+    base_patch(); P.common[0x60] = 43; P.common[0x61] = 15; P.common[0x56] = 2;
+    for (int i = 0; i < 192; i++) P.free_eg[i] = (uint8_t)(128 + i * 127 / 191);
+    setup(); fm1anx_perf_note_on(&PF, 60, 100);
+    run(0.5); float m1 = E.mod[AN1X_S_VCF_CUTOFF];
+    run(1.0); float m2 = E.mod[AN1X_S_VCF_CUTOFF];
+    printf("free EG cutoff offset: %.1f after 0.5 s, %.1f after 1.5 s (bar = 2 s)\n", m1, m2);
+    CHECK(m1 > 10.f && m1 < 25.f && m2 > 40.f && m2 < 55.f, "free EG ramp");
+
+    /* 8. matrix: MW (101) -> VCF cutoff (dest 32), depth +20 */
+    base_patch(); P.scene[0][AN1X_S_MATRIX + 0] = 101; P.scene[0][AN1X_S_MATRIX + 1] = 32; P.scene[0][AN1X_S_MATRIX + 2] = 84;
+    setup(); fm1anx_perf_cc(&PF, 1, 127); run(0.01);
+    printf("matrix MW->cutoff: %.1f\n", E.mod[AN1X_S_VCF_CUTOFF]);
+    CHECK(fabsf(E.mod[AN1X_S_VCF_CUTOFF] - 40.f) < 0.5f, "matrix amount");
+
+    /* 9. portamento: pitch glides from the last note */
+    base_patch(); P.common[0x10] = 1; P.common[0x11] = 100;
+    for (int sc = 0; sc < 2; sc++) P.scene[sc][AN1X_S_VOICE_MODE] = 1;
+    setup();
+    fm1anx_perf_note_on(&PF, 48, 100); run(0.05); fm1anx_perf_note_on(&PF, 72, 100); run(0.05);
+    float g = E.voice[0].glide_freq;
+    printf("portamento: %.1f Hz on the way from 130.8 to 523.3 Hz\n", g);
+    CHECK(g > 135.f && g < 500.f, "portamento");
+
+    printf(fails ? "%d FAILED\n" : "all performance tests passed\n", fails);
+    return fails != 0;
+}

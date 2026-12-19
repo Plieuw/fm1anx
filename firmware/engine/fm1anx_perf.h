@@ -1,0 +1,80 @@
+/* fm1anx_perf.h - performance layer around the engine and the effects:
+ * arpeggiator (30 types), step sequencer (16 steps, note/vel/gate/CC lane),
+ * Free EG (4 tracks x 192 steps), control matrix (16 slots per scene + 2 common),
+ * layer modes (single / unison / dual / dual-unison / split), portamento,
+ * tempo with MIDI clock, and MIDI note/CC routing. Reads everything from the
+ * AN1x patch (see docs/PERFORMANCE.md for the byte map and what is estimated).
+ * plieuwski
+ */
+#ifndef FM1ANX_PERF_H
+#define FM1ANX_PERF_H
+
+#include <stdint.h>
+#include "an1x_voice.h"
+#include "fm1anx_engine.h"
+#include "fm1anx_fx.h"
+
+/* matrix sources, as coded in the patch (96..115) */
+enum { FM1ANX_SRC_AT = 96, FM1ANX_SRC_PB, FM1ANX_SRC_KEY, FM1ANX_SRC_VEL, FM1ANX_SRC_RND,
+       FM1ANX_SRC_MW, FM1ANX_SRC_FV, FM1ANX_SRC_FC, FM1ANX_SRC_FS, FM1ANX_SRC_RBNX, FM1ANX_SRC_RBNZ,
+       FM1ANX_SRC_KNOB1, FM1ANX_SRC_KNOB8 = FM1ANX_SRC_KNOB1 + 7, FM1ANX_SRC_SCENE, FM1ANX_SRC_END };
+
+#define FM1ANX_MAX_ACTIVE 16
+
+typedef struct {
+    fm1anx_engine_t *e;
+    fm1anx_fx_t *fx;
+    const an1x_voice_t *p;
+    float sr;
+
+    /* decoded patch settings */
+    int   arp_on, arp_seq, arp_type, arp_hold, seq_hold, arp_scene, subdiv;
+    float swing, arp_gate, seq_gate, bpm;
+    int   transpose, seq_len, seq_cc;
+    int   fe_trig, fe_pingpong, fe_dest[4]; float fe_bars;
+    struct { uint8_t src, dest; float depth; } mx[2][16], cmx[2];
+
+    /* sources (index = code - 96) */
+    float src[FM1ANX_SRC_END - FM1ANX_SRC_AT];
+    float morph, bend_range;
+
+    /* keys */
+    int8_t held[32]; uint8_t held_vel[32]; int nheld;   /* physically held (sorted for arp) */
+    int8_t chord[32]; uint8_t chord_vel[32]; int nchord; /* what the arp/seq plays (with hold) */
+    int   sustain; int8_t sus_notes[32]; int nsus;
+    int   keys_down;
+
+    /* clock */
+    double step_left;                  /* samples until next step */
+    int   step, running;
+    struct { int8_t note; double left; } act[FM1ANX_MAX_ACTIVE]; int nact;
+    double clk_last; double clk_period; int clk_count; double t_now;
+    uint32_t rng;
+
+    /* free EG */
+    double fe_pos; int fe_dir;
+    float fx_base_dly, fx_base_rev;    /* effect returns from the patch (matrix adds to these) */
+} fm1anx_perf_t;
+
+void fm1anx_perf_init(fm1anx_perf_t *pf, fm1anx_engine_t *e, fm1anx_fx_t *fx, float sample_rate);
+void fm1anx_perf_set_patch(fm1anx_perf_t *pf, const an1x_voice_t *patch);
+
+/* MIDI-style input */
+void fm1anx_perf_note_on(fm1anx_perf_t *pf, int note, int vel);
+void fm1anx_perf_note_off(fm1anx_perf_t *pf, int note);
+void fm1anx_perf_cc(fm1anx_perf_t *pf, int cc, int value);
+void fm1anx_perf_pitchbend(fm1anx_perf_t *pf, int value14);      /* 0..16383, 8192 = centre */
+void fm1anx_perf_aftertouch(fm1anx_perf_t *pf, int value);
+void fm1anx_perf_clock(fm1anx_perf_t *pf);                       /* MIDI clock tick (24 ppqn) */
+void fm1anx_perf_start(fm1anx_perf_t *pf);
+void fm1anx_perf_stop(fm1anx_perf_t *pf);
+
+/* controls */
+void fm1anx_perf_set_morph(fm1anx_perf_t *pf, float morph);      /* scene control 0..1 */
+void fm1anx_perf_set_source(fm1anx_perf_t *pf, int src, float v); /* e.g. FM1ANX_SRC_KNOB1, 0..1 */
+void fm1anx_perf_set_tempo(fm1anx_perf_t *pf, float bpm);
+
+/* render: arp/seq timing, Free EG, matrix, engine, effects */
+void fm1anx_perf_process(fm1anx_perf_t *pf, float *outl, float *outr, int n);
+
+#endif

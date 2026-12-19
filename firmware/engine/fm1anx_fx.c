@@ -658,7 +658,7 @@ static void flush_denormals(fm1anx_fx_t *fx)
     dn(fx->rev_hp, 2); dn(fx->rev_lp, 2);
 }
 
-void fm1anx_fx_process(fm1anx_fx_t *fx, const float *in, float *outl, float *outr, int n)
+void fm1anx_fx_process_stereo(fm1anx_fx_t *fx, const float *inl, const float *inr, float *outl, float *outr, int n)
 {
     flush_denormals(fx);
     fm1anx_fx_settings_t *s = &fx->s;
@@ -666,7 +666,12 @@ void fm1anx_fx_process(fm1anx_fx_t *fx, const float *in, float *outl, float *out
     float du = 1.f / (float)n;
     for (int i = 0; i < n; i++) {
         float l, r, u = (float)i * du;
-        if (s->var_wet > 0.f) var_process(fx, in[i], &l, &r, u); else l = r = in[i];
+        float xl = inl[i], xr = inr[i];
+        if (s->var_wet > 0.f) {                       /* variation on the mid signal, dry keeps its stereo */
+            float w = s->var_wet, wl, wr;
+            s->var_wet = 1.f; var_process(fx, 0.5f * (xl + xr), &wl, &wr, u); s->var_wet = w;
+            l = xl * (1.f - w) + wl * w; r = xr * (1.f - w) + wr * w;
+        } else { l = xl; r = xr; }
         l = bq_run(&fx->eq[0][2], bq_run(&fx->eq[0][1], bq_run(&fx->eq[0][0], l)));
         r = bq_run(&fx->eq[1][2], bq_run(&fx->eq[1][1], bq_run(&fx->eq[1][0], r)));
         float dl = 0, dr = 0, rl = 0, rr = 0;
@@ -677,5 +682,16 @@ void fm1anx_fx_process(fm1anx_fx_t *fx, const float *in, float *outl, float *out
         /* output stage: soft saturation like the engine (DAC headroom) */
         outl[i] = soft(l + dl * s->dly_return + rl * s->rev_return * 1.5f) * 0.92f;
         outr[i] = soft(r + dr * s->dly_return + rr * s->rev_return * 1.5f) * 0.92f;
+    }
+}
+
+void fm1anx_fx_process(fm1anx_fx_t *fx, const float *in, float *outl, float *outr, int n)
+{
+    float tmp[64];
+    while (n > 0) {
+        int m = n < 64 ? n : 64;
+        memcpy(tmp, in, sizeof(float) * (size_t)m);
+        fm1anx_fx_process_stereo(fx, tmp, tmp, outl, outr, m);
+        in += m; outl += m; outr += m; n -= m;
     }
 }

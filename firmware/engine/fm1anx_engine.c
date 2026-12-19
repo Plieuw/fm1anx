@@ -106,10 +106,8 @@ static void vco_params(vco_p_t *p, const float *s, int base, float lvl)
     p->level     = lvl * lvl;
 }
 
-static void derive(block_p_t *b, const fm1anx_engine_t *e)
+static void derive(block_p_t *b, const float *s, float sr)
 {
-    const float *s = e->s.v;
-    float sr = e->sr;
     b->mode       = (int)s[AN1X_S_VOICE_MODE];          /* 0 poly 1 mono 2 legato */
     b->peg_target = (int)s[0x05];                        /* 1 VCO1 2 VCO2 3 both */
     b->peg_depth  = bip(s[AN1X_S_PEG_DEPTH]) * 24.f;     /* +-24 semitones */
@@ -314,16 +312,25 @@ static inline float vcf_tick(fm1anx_vcf_t *f, float x, const vcf_coef_t *c, int 
 }
 
 /* --- voice allocation ----------------------------------------------------- */
-static void voice_start(fm1anx_engine_t *e, fm1anx_voice_t *v, int note, int vel, int retrig)
+static float rnd_bip(uint32_t *r) { *r = *r * 1664525u + 1013904223u; return (float)(int32_t)*r * (1.f / 2147483648.f); }
+
+static void voice_start(fm1anx_engine_t *e, fm1anx_voice_t *v, int note, int vel, int retrig,
+                        int layer, float detune, float pan)
 {
+    float target = note_hz((float)note);
+    int glide = e->porta_on && e->porta_s > 0.f && e->last_hz > 0.f;
+    if (!glide && !(v->gate && !retrig)) v->glide_freq = target;     /* no portamento: jump */
+    else if (!v->gate || retrig) v->glide_freq = glide ? e->last_hz : target;
     v->note = (int8_t)note; v->velocity = (uint8_t)vel; v->gate = 1; v->age = ++e->age;
-    v->freq = note_hz((float)note);
+    v->freq = target; v->layer = (int8_t)layer; v->detune = detune; v->pan = pan;
     if (retrig) {
+        v->rnd = rnd_bip(&e->rng);
         v->aeg.stage = 1; v->feg.stage = 1; v->peg = 1.f;
         if (v->aeg.level < 1e-4f) {
             memset(&v->o1, 0, sizeof v->o1); memset(&v->o2, 0, sizeof v->o2);
             v->o1.fresh = v->o2.fresh = 1;
             v->fb = 0.f;
+            v->glide_freq = glide ? e->last_hz : target;
         }
     }
 }
@@ -333,8 +340,10 @@ void fm1anx_init(fm1anx_engine_t *e, float sample_rate, int voices)
     memset(e, 0, sizeof *e);
     e->sr = sample_rate; e->inv_sr = 1.f / sample_rate;
     e->nvoices = voices < 1 ? 1 : voices > FM1ANX_MAX_VOICES ? FM1ANX_MAX_VOICES : voices;
-    e->noise = 0x12345678u;
-    e->out_gain = 0.3f;
+    e->noise = 0x12345678u; e->rng = 0x9E3779B9u;
+    e->out_gain = 0.3f; e->vol = 1.f;
+    e->split_note = 60;
+    for (int i = 0; i < AN1X_SCENE_SIZE; i++) e->over[i] = -1;
     bl_init();
     for (int i = 0; i < FM1ANX_MAX_VOICES; i++) e->voice[i].note = -1;
 }
@@ -349,26 +358,58 @@ static int mode_of(const fm1anx_engine_t *e)
     return s[AN1X_S_VOICE_MODE];
 }
 
+/* voices a note expands to, by layer mode: layer (-1 morph / 0 / 1), detune, pan */
+typedef struct { int n; int8_t layer[4]; float det[4], pan[4]; } stack_t_;
+static stack_t_ note_stack(const fm1anx_engine_t *e, int note)
+{
+    stack_t_ st; float d = e->separation * 0.5f, p = e->layer_pan;
+    switch (e->layer_mode) {
+    case FM1ANX_LAYER_UNISON:
+        st = (stack_t_){ 2, { -1, -1 }, { -d, d }, { -p, p } }; break;
+    case FM1ANX_LAYER_DUAL:
+        st = (stack_t_){ 2, { 0, 1 }, { -d, d }, { -p, p } }; break;
+    case FM1ANX_LAYER_DUAL_UNISON:
+        st = (stack_t_){ 4, { 0, 0, 1, 1 }, { -d, -d * 0.33f, d * 0.33f, d }, { -p, -p * 0.33f, p * 0.33f, p } }; break;
+    case FM1ANX_LAYER_SPLIT:
+        st = (stack_t_){ 1, { (int8_t)(note < e->split_note ? 0 : 1) }, { 0 }, { 0 } }; break;
+    default:
+        st = (stack_t_){ 1, { -1 }, { 0 }, { 0 } }; break;
+    }
+    return st;
+}
+
+static void release(fm1anx_voice_t *v) { v->gate = 0; v->aeg.stage = 4; v->feg.stage = 4; }
+
 void fm1anx_note_on(fm1anx_engine_t *e, int note, int vel)
 {
     if (vel == 0) { fm1anx_note_off(e, note); return; }
+    stack_t_ st = note_stack(e, note);
     int mode = mode_of(e);
-    if (mode != 0) {                                    /* mono / legato */
+    if (mode != 0) {                                    /* mono / legato: voices 0..n-1 */
         int legato = (mode == 2) && e->nheld > 0;
         if (e->nheld < 16) e->held[e->nheld++] = (int8_t)note;
-        voice_start(e, &e->voice[0], note, vel, !legato);
+        int k = st.n < e->nvoices ? st.n : e->nvoices;
+        for (int i = 0; i < k; i++) voice_start(e, &e->voice[i], note, vel, !legato, st.layer[i], st.det[i], st.pan[i]);
+        e->last_hz = note_hz((float)note);
         return;
     }
-    fm1anx_voice_t *pick = 0;
-    for (int i = 0; i < e->nvoices; i++)                 /* same note: retrigger */
-        if (e->voice[i].note == note) { pick = &e->voice[i]; break; }
-    if (!pick) for (int i = 0; i < e->nvoices; i++)      /* free voice */
-        if (e->voice[i].aeg.stage == 0) { pick = &e->voice[i]; break; }
-    if (!pick) for (int i = 0; i < e->nvoices; i++) {    /* steal: released first, then oldest */
-        fm1anx_voice_t *v = &e->voice[i];
-        if (!pick || (!v->gate && pick->gate) || (v->gate == pick->gate && v->age < pick->age)) pick = v;
+    for (int i = 0; i < e->nvoices; i++)                 /* same note again: release the old stack */
+        if (e->voice[i].note == note && e->voice[i].gate) release(&e->voice[i]);
+    uint32_t stack_age = ++e->age;
+    for (int k = 0; k < st.n; k++) {
+        fm1anx_voice_t *pick = 0;
+        for (int i = 0; i < e->nvoices; i++)             /* free voice */
+            if (e->voice[i].aeg.stage == 0) { pick = &e->voice[i]; break; }
+        if (!pick) for (int i = 0; i < e->nvoices; i++) {/* steal: released first, then oldest */
+            fm1anx_voice_t *v = &e->voice[i];
+            if (v->age == stack_age && v->gate) continue;   /* never steal from this same stack */
+            if (!pick || (!v->gate && pick->gate) || (v->gate == pick->gate && v->age < pick->age)) pick = v;
+        }
+        if (!pick) break;
+        voice_start(e, pick, note, vel, 1, st.layer[k], st.det[k], st.pan[k]);
+        pick->age = stack_age; e->age = stack_age;          /* whole stack shares one age */
     }
-    voice_start(e, pick, note, vel, 1);
+    e->last_hz = note_hz((float)note);
 }
 
 void fm1anx_note_off(fm1anx_engine_t *e, int note)
@@ -377,31 +418,44 @@ void fm1anx_note_off(fm1anx_engine_t *e, int note)
         int j = 0;
         for (int i = 0; i < e->nheld; i++) if (e->held[i] != note) e->held[j++] = e->held[i];
         e->nheld = j;
-        fm1anx_voice_t *v = &e->voice[0];
-        if (j > 0) { if (v->note != e->held[j - 1]) voice_start(e, v, e->held[j - 1], v->velocity, 0); }
-        else if (v->gate) { v->gate = 0; v->aeg.stage = 4; v->feg.stage = 4; }
+        stack_t_ st = note_stack(e, note);
+        int k = st.n < e->nvoices ? st.n : e->nvoices;
+        for (int i = 0; i < k; i++) {
+            fm1anx_voice_t *v = &e->voice[i];
+            if (j > 0) {
+                if (v->note != e->held[j - 1]) {
+                    stack_t_ s2 = note_stack(e, e->held[j - 1]);
+                    voice_start(e, v, e->held[j - 1], v->velocity, 0, s2.layer[i], s2.det[i], s2.pan[i]);
+                }
+            } else if (v->gate) release(v);
+        }
+        if (j > 0) e->last_hz = note_hz((float)e->held[j - 1]);
         return;
     }
     for (int i = 0; i < e->nvoices; i++) {
         fm1anx_voice_t *v = &e->voice[i];
-        if (v->note == note && v->gate) { v->gate = 0; v->aeg.stage = 4; v->feg.stage = 4; }
+        if (v->note == note && v->gate) release(v);
     }
 }
 
 void fm1anx_all_off(fm1anx_engine_t *e)
 {
     e->nheld = 0;
-    for (int i = 0; i < FM1ANX_MAX_VOICES; i++) { e->voice[i].gate = 0; e->voice[i].aeg.stage = 4; e->voice[i].feg.stage = 4; }
+    for (int i = 0; i < FM1ANX_MAX_VOICES; i++) release(&e->voice[i]);
 }
 
 /* --- render ----------------------------------------------------------------- */
-static void blend_scene(fm1anx_engine_t *e)
+/* scene for a morph position, plus global offsets and overrides */
+static void build_scene(const fm1anx_engine_t *e, float m, float *out)
 {
     const uint8_t *a = e->patch->scene[0], *b = e->patch->scene[1];
-    float m = e->morph;
-    for (int i = 0; i < AN1X_SCENE_SIZE; i++) e->s.v[i] = a[i] + (b[i] - a[i]) * m;
+    for (int i = 0; i < AN1X_SCENE_SIZE; i++) out[i] = a[i] + (b[i] - a[i]) * m + e->mod[i];
     const uint8_t *pick = m < 0.5f ? a : b;
-    for (unsigned i = 0; i < sizeof k_switch; i++) e->s.v[k_switch[i]] = pick[k_switch[i]];
+    for (unsigned i = 0; i < sizeof k_switch; i++) out[k_switch[i]] = pick[k_switch[i]];
+    for (int i = 0; i < AN1X_SCENE_SIZE; i++) {
+        if (e->over[i] >= 0) out[i] = (float)e->over[i];
+        out[i] = clampf(out[i], 0.f, 127.f);
+    }
 }
 
 static inline float mod_src(int src, float peg, float feg, float l1, float l2)
@@ -409,31 +463,56 @@ static inline float mod_src(int src, float peg, float feg, float l1, float l2)
     switch (src) { case 1: return peg; case 2: return feg; case 3: return l1; case 4: return l2; default: return 0.f; }
 }
 
-static void render_block(fm1anx_engine_t *e, float *out, int n)
+static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
 {
-    memset(out, 0, sizeof(float) * (size_t)n);
+    memset(outl, 0, sizeof(float) * (size_t)n);
+    memset(outr, 0, sizeof(float) * (size_t)n);
     if (!e->patch) return;
-    blend_scene(e);
-    block_p_t b; derive(&b, e);
     float sr = e->sr, isr = e->inv_sr;
 
+    /* shared parameter sets: global morph, scene 1, scene 2 (dual / split layers) */
+    static block_p_t bset[3]; int have[3] = { 0, 0, 0 };
+    build_scene(e, e->morph, e->s.v);
+    derive(&bset[0], e->s.v, sr); have[0] = 1;
+    const block_p_t *bg = &bset[0];
+
     /* LFOs at block rate: LFO1 triangle, LFO2 sine */
-    e->lfo1_phase += b.lfo1_hz * isr * (float)n; e->lfo1_phase -= floorf(e->lfo1_phase);
-    e->lfo2_phase += b.lfo2_hz * isr * (float)n; e->lfo2_phase -= floorf(e->lfo2_phase);
+    e->lfo1_phase += bg->lfo1_hz * isr * (float)n; e->lfo1_phase -= floorf(e->lfo1_phase);
+    e->lfo2_phase += bg->lfo2_hz * isr * (float)n; e->lfo2_phase -= floorf(e->lfo2_phase);
     float l1 = 1.f - 4.f * fabsf(e->lfo1_phase - 0.5f);
     float l2 = sinf(2.f * PI_F * e->lfo2_phase);
-
-    float hpf_g = b.hpf_hz > 0.f ? 1.f - expf(-2.f * PI_F * b.hpf_hz * isr) : 0.f;
+    float glide_k = e->porta_on && e->porta_s > 0.f ? 1.f - expf(-(float)n / (e->porta_s * sr)) : 1.f;
 
     for (int vi = 0; vi < e->nvoices; vi++) {
         fm1anx_voice_t *v = &e->voice[vi];
         if (v->aeg.stage == 0) continue;
         float vel = v->velocity * (1.f / 127.f);
 
-        /* pitch */
+        /* parameters for this voice: layer scene and per-voice matrix sources */
+        block_p_t bv; const block_p_t *bp;
+        if (e->nvmod > 0) {
+            float sc[AN1X_SCENE_SIZE];
+            build_scene(e, v->layer < 0 ? e->morph : (float)v->layer, sc);
+            for (int k = 0; k < e->nvmod; k++) {
+                const fm1anx_vmod_t *m = &e->vmod[k];
+                float src = m->src == FM1ANX_VSRC_KEY ? ((float)v->note - 60.f) / 64.f
+                          : m->src == FM1ANX_VSRC_VEL ? vel : v->rnd;
+                sc[m->dest] = clampf(sc[m->dest] + src * m->amount, 0.f, 127.f);
+            }
+            derive(&bv, sc, sr); bp = &bv;
+        } else {
+            int idx = v->layer < 0 ? 0 : 1 + v->layer;
+            if (!have[idx]) { float sc[AN1X_SCENE_SIZE]; build_scene(e, (float)v->layer, sc); derive(&bset[idx], sc, sr); have[idx] = 1; }
+            bp = &bset[idx];
+        }
+        const block_p_t b = *bp;
+
+        /* pitch: portamento (log domain), layer detune, bend/tune */
+        v->glide_freq = v->glide_freq > 0.f ? exp2f(log2f(v->glide_freq) + (log2f(v->freq) - log2f(v->glide_freq)) * glide_k) : v->freq;
+        float base = v->glide_freq * semis(v->detune + e->tune_semis);
         float pegs = b.peg_depth * v->peg;
-        float f1 = v->freq * b.v1.pitch_mul * semis(l1 * b.v1.pmod + ((b.peg_target & 1) ? pegs : 0.f));
-        float f2 = v->freq * b.v2.pitch_mul * semis(l1 * b.v2.pmod + ((b.peg_target & 2) ? pegs : 0.f));
+        float f1 = base * b.v1.pitch_mul * semis(l1 * b.v1.pmod + ((b.peg_target & 1) ? pegs : 0.f));
+        float f2 = base * b.v2.pitch_mul * semis(l1 * b.v2.pmod + ((b.peg_target & 2) ? pegs : 0.f));
         float fegl = v->feg.level;
         float sync_mul = 1.f;
         if (b.alg >= 1) sync_mul = semis(b.sync_semis + b.sync_depth * mod_src(b.sync_src, v->peg, fegl, l1, l2));
@@ -442,6 +521,7 @@ static void render_block(fm1anx_engine_t *e, float *out, int n)
         float pw2 = clampf(b.v2.pw + b.v2.pwm_depth * mod_src(b.v2.pwm_src, v->peg, fegl, l1, l2), 0.03f, 0.97f);
         float e1 = clampf(1.f - expf(-2.f * PI_F * f1 * sync_mul * exp2f(b.v1.edge_oct) * isr), 0.f, 1.f);
         float e2 = clampf(1.f - expf(-2.f * PI_F * f2 * exp2f(b.v2.edge_oct) * isr), 0.f, 1.f);
+        float hpf_g = b.hpf_hz > 0.f ? 1.f - expf(-2.f * PI_F * b.hpf_hz * isr) : 0.f;
 
         /* filter cutoff for this block */
         float velf = 1.f + b.feg_vel * (vel - 1.f) * (b.feg_vel > 0 ? 1.f : -1.f);
@@ -452,6 +532,8 @@ static void render_block(fm1anx_engine_t *e, float *out, int n)
 
         float amp_vel = 1.f - (b.aeg_vel > 0 ? b.aeg_vel * (1.f - vel) : 0.f);
         float amp = b.volume * amp_vel * (1.f - b.vca_mod * 0.5f * (1.f - l2));
+        float th = (clampf(v->pan + e->pan, -1.f, 1.f) + 1.f) * (PI_F * 0.25f);
+        float gl = cosf(th) * 1.41421356f, gr = sinf(th) * 1.41421356f;
 
         wave_desc_t w1 = wave_desc(b.v1.wave, pw1), w2 = wave_desc(b.v2.wave, pw2);
         int32_t inc1 = hz_inc(f1 * sync_mul, isr), inc2 = hz_inc(f2, isr), incm = hz_inc(fm_master, isr);
@@ -512,7 +594,7 @@ static void render_block(fm1anx_engine_t *e, float *out, int n)
 
             float o = y * a * amp;
             v->fb = soft(o * 2.f);
-            out[i] += o;
+            outl[i] += o * gl; outr[i] += o * gr;
         }
         if (v->aeg.stage == 0) { v->note = -1; v->gate = 0; }
         /* denormal guard (see fm1anx_fx.c) */
@@ -520,14 +602,29 @@ static void render_block(fm1anx_engine_t *e, float *out, int n)
                         &v->vcf.y[0], &v->vcf.y[1], &v->vcf.y[2], &v->vcf.y[3] };
         for (unsigned k = 0; k < sizeof st / sizeof st[0]; k++) if (fabsf(*st[k]) < 1e-15f) *st[k] = 0.f;
     }
-    for (int i = 0; i < n; i++) out[i] = soft(out[i] * e->out_gain * 3.f) * (1.f / 1.1f);
+    float g = e->out_gain * 3.f * e->vol;
+    for (int i = 0; i < n; i++) {
+        outl[i] = soft(outl[i] * g) * (1.f / 1.1f);
+        outr[i] = soft(outr[i] * g) * (1.f / 1.1f);
+    }
+}
+
+void fm1anx_render_stereo(fm1anx_engine_t *e, float *outl, float *outr, int n)
+{
+    while (n > 0) {
+        int m = n < FM1ANX_BLOCK ? n : FM1ANX_BLOCK;
+        render_block(e, outl, outr, m);
+        outl += m; outr += m; n -= m;
+    }
 }
 
 void fm1anx_render(fm1anx_engine_t *e, float *out, int n)
 {
+    float r[FM1ANX_BLOCK];
     while (n > 0) {
         int m = n < FM1ANX_BLOCK ? n : FM1ANX_BLOCK;
-        render_block(e, out, m);
+        render_block(e, out, r, m);
+        for (int i = 0; i < m; i++) out[i] = 0.5f * (out[i] + r[i]);
         out += m; n -= m;
     }
 }
