@@ -17,6 +17,8 @@ attack 0 / decay 127 / sustain 0 / release 0 for the decay sweeps; the attack sw
 | res +102, VCA feedback 105 | +22 dB louder, symmetric clipping (odd harmonics), level falls as the filter closes | positive feedback into a saturating mixer (4× VCO headroom, after the DC cut) |
 | Init 1–8 | used as a check (envelopes, brightness) | |
 | waveforms saw / pulse / saw2 / mix (Init Normal, C4) | saw falls (ramp down, jump up); pulse +4.9 dB; saw2 identical to saw at PW 50 %; mix = falling ramp until PW, then flat (odd harmonics as the saw, even ones ~7 dB lower), +1.9 dB | saw polarity flipped; saw2 = saw with a knee at PW; mix rebuilt; slope changes are integrated (naive corner) |
+| PW sweeps: pulse, saw2, mix (PWM by FEG) | pulse width runs to silence at the extremes; saw2 = saw + a second jump 0.4× as big at (PW − 50 %) (fits within 0.7 dB at every point of the sweep, −3.8 dB at the extreme); mix = saw + 0.65 × pulse(PW) (0.6 dB fit, −5.7 dB at the extremes). The flat half seen earlier in the mix waveform was the recording chain sagging square tops | saw2 and mix rebuilt, PW clamp widened to 0.2–99.8 % |
+| FEG depth +24 / +32 (cutoff 0, decay 127) | fundamental attenuation at the key → +24 ≈ 3.3 oct, +32 ≈ 4.1 oct, +127 ≈ 16.1 oct: linear, 0.127 oct per step | FEG depth = 0.127 oct/step |
 | saw edge sweep (manual) | harmonic k falls as r^(k-1) (geometric) from saw to a pure sine (2nd harmonic −65 dB); the fundamental rises +8.8 dB towards the sine | closed-form smooth saw (sum r^(k-1) sin kφ / k) where band-limited, else the BLIT wave through 2 one-poles; fundamental gain table; edge 100 = −0.05 dB/harmonic, edge 0 = sine, exponential in between (estimate) |
 | saw + noise 127 | noise ~13 dB louder than the saw, near-Gaussian, peaks at the mixer ceiling, flat to 16 kHz | noise = sum of 4 uniforms, gain 2.9 at 127; mixer ceiling 8 (~14× saw rms) |
 | all of the above | absolute levels: saw −29 dB rms, ceiling ~−6 dB peak | output gain 0.077: renders now sit at the same level as the recordings (saw −29.3 dB, VCA feedback −8.7, self-oscillation ≈ −19 dB) |
@@ -26,7 +28,8 @@ attack 0 / decay 127 / sustain 0 / release 0 for the decay sweeps; the attack sw
 
 - Res +102 together with strong VCA feedback: ours keeps self-oscillating inside the feedback loop; on the AN1x the
   saturation suppresses the resonance. At res 0 the feedback behaviour matches.
-- FEG depth between 0 and +127: only +127 measured, linear in between is an assumption (WarmPoly, depth +35, comes out ~0.6 oct darker).
+- Factory presets come out 5–13 dB quieter and somewhat darker than the recordings (WarmPoly, PolyTen, Sweep&S/H); Init voices match. Suspects: filter types other than LPF24 (LPF12/LPF18 not measured), FEG sustain curve, unison stacking.
+- AEG sustain: one recording (aeg_) suggests level^1.8, the presets suggest linear; kept linear until the settings are confirmed.
 - Sustain level curve: linear assumed.
 - EG curve between the measured points (attack 127, decay 92 and 127) is the exponential law t(v); more points
   (e.g. decay 32 and 64) would confirm it.

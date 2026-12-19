@@ -313,7 +313,7 @@ static void var_process(fm1anx_fx_t *fx, float x, float *ol, float *or_, float u
         ln_write(&fx->var_l, x);
         float a = ln_readf(&fx->var_l, base + dep * s0), b = ln_readf(&fx->var_l, base + dep * c0);
         float c = ln_readf(&fx->var_l, base - dep * s0), d = ln_readf(&fx->var_l, base - dep * c0);
-        l = 0.5f * (a + c); r = 0.5f * (b + d);
+        l = 0.7071f * (a + c); r = 0.7071f * (b + d);         /* power-preserving tap sum */
         break; }
     case FX_VAR_PHASER: {
         /* XG phaser: P1 LFO freq, P2 depth, P3 phase shift offset, P4 FB level; stereo stages */

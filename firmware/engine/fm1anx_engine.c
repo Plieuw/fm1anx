@@ -154,7 +154,7 @@ static void vco_params(vco_p_t *p, const float *s, int base, float lvl)
     p->edge_db   = fmaxf(-0.05f * exp2f((100.f - s[base + AN1X_VCO_EDGE]) * (1.f / 9.6f)), -80.f);
     p->edge_r    = exp2f(p->edge_db * 0.16609640f);                /* 10^(dB/20) */
     p->edge_g    = edge_gain(p->edge_r);
-    p->pw        = clampf(s[base + AN1X_VCO_PW] / 128.f, 0.01f, 0.99f); /* 0-99 %, 64 = 50 % */
+    p->pw        = clampf(s[base + AN1X_VCO_PW] / 128.f, 0.002f, 0.998f); /* 64 = 50 %, extremes ~silent (recorded) */
     p->pwm_depth = bip(s[base + AN1X_VCO_PWM_DEPTH]) * 0.45f;
     p->pwm_src   = (int)s[base + AN1X_VCO_PWM_SRC];
     float pm     = clampf(w2(s, base + AN1X_VCO_PMOD_MSB) - 128.f, -127.f, 127.f) / 127.f;   /* -127..+127 */
@@ -196,7 +196,7 @@ static void derive(block_p_t *b, const float *s, float sr)
     b->vcf_type   = (int)s[AN1X_S_VCF_TYPE];
     b->cutoff_oct = log2f(cut_hz(s[AN1X_S_VCF_CUTOFF]));
     b->res        = clampf((s[AN1X_S_RESONANCE] - 25.f) / 102.f, -0.12f, 1.f);   /* 0x0D..0x7F = -12..+102 */
-    b->feg_oct    = clampf(w2(s, AN1X_S_FEG_DEPTH) - 128.f, -128.f, 127.f) / 127.f * 15.9f;  /* -128..+127; +127 = 15.9 oct (recording) */
+    b->feg_oct    = clampf(w2(s, AN1X_S_FEG_DEPTH) - 128.f, -128.f, 127.f) * (16.1f / 127.f);  /* linear: +24, +32, +127 recorded (0.127 oct per step) */
     b->feg_vel    = bip(s[AN1X_S_FEG_VEL]);
     b->keytrk     = bip(s[AN1X_S_VCF_KEYTRK]);
     b->vcf_mod_oct= bip(s[AN1X_S_VCF_MOD]) * 4.f;
@@ -267,8 +267,12 @@ static void bl_init(void)
 /* waveform as slope (per full cycle) + up to two jumps at phase positions, plus an optional slope change at
  * phase tw: slope + a1 before tw, slope + a2 after (a1*tw + a2*(1-tw) = 0). The slope is integrated, so the
  * corner is naive (1/k^2 harmonics), the jumps are band-limited impulses.
- * Shapes from AN1x recordings (Dec 2026): saw falls; saw2 = saw at PW 50 %; mix = falling ramp until PW,
- * then flat (odd harmonics as the saw, even ones -7 dB), +1.9 dB louder than the saw; pulse +4.9 dB. */
+ * Shapes from AN1x recordings (Dec 2026, magnitude spectra; the recording chain sags square tops):
+ *   saw    falls (ramp down, jump up)
+ *   pulse  width runs all the way to silence at the PW extremes (rms follows 2*sqrt(d(1-d)))
+ *   saw2   saw plus a second jump 0.4x the size, at (PW - 50 %): plain saw at PW 50 %, an octave-up
+ *          double saw at the extremes (-3.8 dB); fits within 0.7 dB over a full PW sweep
+ *   mix    saw + 0.65 x pulse(PW), +1.9 dB over the saw at PW 50 %; fits a full PWM sweep within 0.6 dB */
 typedef struct { float slope; int n; uint32_t pos[2]; float jump[2]; uint32_t tw; float a1, a2, twf; } wave_desc_t;
 
 static wave_desc_t wave_desc(int wave, float pw)
@@ -278,11 +282,10 @@ static wave_desc_t wave_desc(int wave, float pw)
     switch (wave) {
     case 0:  w.slope = -2.f; w.n = 1; w.jump[0] = 2.f; break;                        /* saw (falling) */
     case 1:  w.slope = 0.f; w.n = 2; w.pos[1] = pwp; w.jump[0] = 2.f; w.jump[1] = -2.f; break;   /* pulse */
-    case 2:  w.slope = -2.f; w.n = 1; w.jump[0] = 2.f;                               /* saw2: knee at PW */
-             w.tw = pwp; w.twf = pw; w.a1 = 2.f - 1.f / pw; w.a2 = 2.f - 1.f / (1.f - pw); break;
-    case 3: { const float G = 1.348f;                                                 /* mix */
-             w.slope = -0.9f * G; w.n = 2; w.pos[1] = pwp; w.jump[0] = 1.45f * G; w.jump[1] = -0.55f * G;
-             w.tw = pwp; w.twf = pw; w.a1 = 0.9f * G * (1.f - 1.f / pw); w.a2 = 0.9f * G; break; }
+    case 2:  w.slope = -2.f; w.n = 2; w.jump[0] = 2.f / 1.4f; w.jump[1] = 0.8f / 1.4f;  /* saw2 */
+             w.pos[1] = pwp - 0x80000000u; break;
+    case 3: { const float G = 0.606f, c = 0.65f;                                      /* mix */
+             w.slope = -2.f * G; w.n = 2; w.pos[1] = pwp; w.jump[0] = 2.f * (1.f + c) * G; w.jump[1] = -2.f * c * G; break; }
     default: {                                                                      /* innr1-3 */
              uint32_t k = (uint32_t)(0.25f * (float)(wave - 3) * 4294967295.f);
              w.slope = 1.2f; w.n = 2; w.pos[1] = k; w.jump[0] = -0.6f; w.jump[1] = -0.6f; }
@@ -680,8 +683,8 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
         int msw = b.alg >= 1 ? b.sync_modsw : 3;
         float f1 = f1n * ((msw & 2) ? pm1 : 1.f);                         /* slave (VCO1) */
         float fm_master = f1n * ((msw & 1) ? pm1 : 1.f);                  /* sync master runs at VCO1 pitch */
-        float pw1 = clampf(b.v1.pw + b.v1.pwm_depth * mod_src(b.v1.pwm_src, v->peg, fegl, l1v, l2, l2p, l2f), 0.03f, 0.97f);
-        float pw2 = clampf(b.v2.pw + b.v2.pwm_depth * mod_src(b.v2.pwm_src, v->peg, fegl, l1v, l2, l2p, l2f), 0.03f, 0.97f);
+        float pw1 = clampf(b.v1.pw + b.v1.pwm_depth * mod_src(b.v1.pwm_src, v->peg, fegl, l1v, l2, l2p, l2f), 0.002f, 0.998f);
+        float pw2 = clampf(b.v2.pw + b.v2.pwm_depth * mod_src(b.v2.pwm_src, v->peg, fegl, l1v, l2, l2p, l2f), 0.002f, 0.998f);
         /* FM: depth x source 1, modulator = source 2 */
         float fm_amt = b.fm_depth * (b.fm_src1 == 0 ? 1.f : mod_src(b.fm_src1, v->peg, fegl, l1v, l2, l2p, l2f));
         float fm_slow = b.fm_src2 >= 3 ? mod_src(b.fm_src2 - 2, v->peg, fegl, l1v, l2, l2p, l2f) : 0.f;   /* PEG/FEG/LFO1/LFO2 */
