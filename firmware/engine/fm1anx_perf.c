@@ -122,11 +122,11 @@ static int playmode_active(const fm1anx_perf_t *pf)
 /* which notes go to the arp/seq, which are played normally (keyboard modes) */
 /* Step-SEQ keyboard modes (owner's manual):
  *   0 norm        any key triggers the voice pattern at its own pitch
- *   1 shift&norm  keys left of the split shift the pattern (base C2 = 48), keys right play normally
+ *   1 shift&norm  keys left of the split shift the pattern (base C3 = 60), keys right play normally
  *   2 sel&norm    keys left of the split select: C1 = voice pattern, C#1.. = user patterns from "C#1 assign";
  *                 keys right play normally
  *   3 sel&shift   left of the split select as above, right of the split shift the pattern (base C4 = 72) */
-#define SEQ_SHIFT_BASE_1 48
+#define SEQ_SHIFT_BASE_1 60   /* recordings: Uni-Bass from C4 (72) sounds +12; Terraform (mode 3) from C4 sounds as stored */
 #define SEQ_SHIFT_BASE_3 72
 static int routes_to_playmode(const fm1anx_perf_t *pf, int note)
 {

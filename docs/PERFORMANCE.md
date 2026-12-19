@@ -81,7 +81,7 @@ Per the owner's manual and Data List (common 0x53 in step-SEQ mode):
 | Mode | Keys left of the split | Keys right of the split |
 |---|---|---|
 | 0 norm | (whole keyboard) triggers the voice pattern at its own pitch | |
-| 1 shift&norm | shift the voice pattern, base C2 (MIDI 48) | play normally |
+| 1 shift&norm | shift the voice pattern, base C3 (MIDI 60) | play normally |
 | 2 sel&norm | C1 = voice pattern, C#1, D1 … = user patterns starting at "C#1 assign" | play normally |
 | 3 sel&shift | select as in mode 2 | shift the selected pattern, base C4 (MIDI 72) |
 
@@ -92,5 +92,5 @@ Per the owner's manual and Data List (common 0x53 in step-SEQ mode):
   `fm1anx_perf_set_user_patterns()` hands the bank to the performance layer; `an1x_sysex_parse()` reports them
   (`user_pattern`, `data`). The factory set can be exported from your own dump with `tools/an1x_extract.py FW.BIN patsyx`
   (local only).
-- Check against the recordings: Uni-Bass and Terraform play their voice pattern note for note; which key was
-  pressed (and the octave setting) is still to confirm, so the shift bases are taken from the manual.
+- Check against the recordings (key C4 = MIDI 72 pressed): Terraform (mode 3) plays its voice pattern unshifted
+  (base C4 = 72, as the manual says); Uni-Bass (mode 1) plays it an octave up, so the mode-1 base is C3 = 60.

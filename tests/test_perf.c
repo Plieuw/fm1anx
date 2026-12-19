@@ -109,7 +109,7 @@ int main(void)
     P.seq[22 + 3] = 0;
     setup(); nlog = 0;
     P.common[0x53] = 1; fm1anx_perf_set_patch(&PF, &P);   /* note-shift: keys left of the split transpose */
-    fm1anx_perf_note_on(&PF, 41, 100);                 /* F1 = -7 relative to the base C2 (48, owner's manual) */
+    fm1anx_perf_note_on(&PF, 53, 100);                 /* F2 = -7 relative to the base C3 (60) */
     run(1.05);
     printf("seq:"); for (int i = 0; i < nlog; i++) printf(" %d", log_notes[i]); printf("\n");
     CHECK(nlog == 7 + 1, "seq notes %d (8 steps, 1 rest, then step 0 again)", nlog);
