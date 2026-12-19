@@ -33,7 +33,7 @@ attack 0 / decay 127 / sustain 0 / release 0 for the decay sweeps; the attack sw
 - Res +102 together with strong VCA feedback: ours keeps self-oscillating inside the feedback loop; on the AN1x the
   saturation suppresses the resonance. At res 0 the feedback behaviour matches.
 - Factory presets come out 5–13 dB quieter and somewhat darker than the recordings (WarmPoly, PolyTen, Sweep&S/H); Init voices match. Suspects: filter types other than LPF24 (LPF12/LPF18 not measured), FEG sustain curve, unison stacking.
-- AEG sustain: one recording (aeg_) suggests level^1.8, the presets suggest linear; kept linear until the settings are confirmed.
+- AEG sustain: aeg_ (from Init, sustain 64) gives level^1.8, now used; the preset level gap is therefore elsewhere.
 - Sustain level curve: linear assumed.
 - EG curve between the measured points (attack 127, decay 92 and 127) is the exponential law t(v); more points
   (e.g. decay 32 and 64) would confirm it.
