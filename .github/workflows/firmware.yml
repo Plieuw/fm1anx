@@ -1,7 +1,8 @@
 # fm1anx: builds the firmware on every push to main.
-# BETA: nothing is published. The package goes only to the branch beta-enc, encrypted (AES-256, its key sealed with
-# tools/beta_pub.pem: only plieuwski's private key opens it). GitHub Pages shows a placeholder until the repository
-# variable PUBLISH_SITE is "true"; then the full site (front page, install/, manual/, emu/) goes up.
+# The site goes to GitHub Pages: https://plieuw.github.io/fm1anx/ (front page, install/, manual/, emu/); no voice data
+# in it (the installer can send an AN1x voice file the user picks). Repository variable PUBLISH_SITE = "false": a
+# placeholder instead. The package also goes to the branch beta-enc, encrypted (its key sealed with
+# tools/beta_pub.pem), for plieuwski's private test installers.
 name: firmware
 on:
   push:
@@ -77,7 +78,7 @@ jobs:
         run: |
           base/.venv/bin/python base/tools/make_site.py app "app/build/fm1anx-$V.fwsc" "$V" site
           python3 tools/patch_installer.py site
-          if [ "${{ vars.PUBLISH_SITE }}" != "true" ]; then
+          if [ "${{ vars.PUBLISH_SITE }}" = "false" ]; then
             rm -rf site && mkdir site
             printf '%s\n' '<!doctype html><meta charset="utf-8"><title>fm1anx</title>' \
               '<body style="font:16px/1.6 sans-serif;max-width:520px;margin:48px auto;padding:0 16px">' \

@@ -29,9 +29,11 @@ The device build needs the JieLi toolchain (`jl-update.oss-cn-shenzhen.aliyuncs.
 
 ## Install site (GitHub Actions)
 
-**Beta:** not published. Pages shows a placeholder until the repository variable `PUBLISH_SITE` is `true`; the
-package goes only to the branch `beta-enc`, AES-encrypted with its key sealed by `tools/beta_pub.pem` (the private
-key is plieuwski's, never in the repository). No workflow artifact is uploaded.
+The site carries no voice data. The installer's own step (`app/site/install_app.js`) asks for an AN1x voice file on
+the user's computer (.syx, or .mid with the SysEx inside) and sends it to FM1ANX after the install, 160 ms a message.
+Repository variable `PUBLISH_SITE` = `false` puts a placeholder up instead. The package also goes to the branch
+`beta-enc`, AES-encrypted with its key sealed by `tools/beta_pub.pem`, for private test installers; no workflow
+artifact is uploaded.
 
 
 `.github/workflows/firmware.yml` builds on every push to `main`: tests (`tests/run_fm1_tests.sh`), the release package
