@@ -37,7 +37,7 @@ static void put32(FILE *f, long x) { put16(f, (int)(x & 0xFFFF)); put16(f, (int)
 
 int main(int argc, char **argv)
 {
-    if (argc < 4) { fprintf(stderr, "usage: %s file.syx VOICE out.wav\n", argv[0]); return 1; }
+    if (argc < 4) { fprintf(stderr, "usage: %s file.syx VOICE out.wav [dry] [patterns.syx]\n", argv[0]); return 1; }
     static an1x_voice_t patch; char name[11];
     if (!load_voice(argv[1], atoi(argv[2]), &patch, name)) { fprintf(stderr, "voice not found\n"); return 1; }
 
@@ -49,6 +49,22 @@ int main(int argc, char **argv)
     static fm1anx_perf_t pf;
     fm1anx_perf_init(&pf, &eng, use_fx ? &fx : 0, SR);
     fm1anx_perf_set_patch(&pf, &patch);
+    static uint8_t upat[128 * AN1X_SEQ_SIZE];               /* optional user patterns (01 nn 00) */
+    for (int a = 4; a < argc; a++) {
+        if (!strcmp(argv[a], "dry")) continue;
+        FILE *pfp = fopen(argv[a], "rb");
+        if (!pfp) continue;
+        static uint8_t pbuf[AN1X_SYSEX_MAX]; an1x_sysex_rx_t prx; an1x_sysex_rx_init(&prx, pbuf, sizeof pbuf);
+        static an1x_voice_t scratch; an1x_sysex_info_t pi; int c2, np = 0;
+        while ((c2 = fgetc(pfp)) != EOF) {
+            memset(&pi, 0, sizeof pi);
+            if (an1x_sysex_rx_byte(&prx, (uint8_t)c2, &scratch, &pi) && pi.result == AN1X_OK && pi.user_pattern >= 0) {
+                memcpy(upat + AN1X_SEQ_SIZE * pi.user_pattern, pi.data, AN1X_SEQ_SIZE); np++;
+            }
+        }
+        fclose(pfp);
+        if (np) { fm1anx_perf_set_user_patterns(&pf, upat); printf("user patterns: %d\n", np); }
+    }
 
     const int total = SR * 12;
     float *out = calloc((size_t)total, sizeof(float));

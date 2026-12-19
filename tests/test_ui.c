@@ -87,6 +87,10 @@ int main(void)
     r = fm1anx_ui_set(&ui, 2, 19);                 /* arp type DAHouse */
     if (r & FM1ANX_UI_REFRESH) fm1anx_perf_refresh(&P);
     CHECK(P.arp_type == 19 && P.nheld == 1, "refresh keeps held notes");
+    v.common[0x51] = 1; fm1anx_ui_set(&ui, 2, 24);
+    fm1anx_ui_label(&ui, 2, nm, val, sizeof nm); printf("SEQ %s = %s\n", nm, val);
+    CHECK(!strcmp(val, "C#1:Usr025"), "step SEQ C#1 assign label");
+    v.common[0x51] = 0; fm1anx_ui_set(&ui, 2, 19);
     fm1anx_ui_label(&ui, 2, nm, val, sizeof nm); printf("ARP %s = %s\n", nm, val);
     fm1anx_ui_select(&ui, 1); fm1anx_ui_select(&ui, 1);       /* ARP B -> PLAY EF/SEQ A */
     fm1anx_ui_label(&ui, 3, nm, val, sizeof nm); printf("PLAY EF %s = %s\n", nm, val);

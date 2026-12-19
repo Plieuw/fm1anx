@@ -120,17 +120,41 @@ static int playmode_active(const fm1anx_perf_t *pf)
 }
 
 /* which notes go to the arp/seq, which are played normally (keyboard modes) */
+/* Step-SEQ keyboard modes (owner's manual):
+ *   0 norm        any key triggers the voice pattern at its own pitch
+ *   1 shift&norm  keys left of the split shift the pattern (base C2 = 48), keys right play normally
+ *   2 sel&norm    keys left of the split select: C1 = voice pattern, C#1.. = user patterns from "C#1 assign";
+ *                 keys right play normally
+ *   3 sel&shift   left of the split select as above, right of the split shift the pattern (base C4 = 72) */
+#define SEQ_SHIFT_BASE_1 48
+#define SEQ_SHIFT_BASE_3 72
 static int routes_to_playmode(const fm1anx_perf_t *pf, int note)
 {
     if (!pf->arp_seq) return 1;                                  /* arp: chord (and chord&normal) */
-    if (pf->kbd_mode == 1 || pf->kbd_mode == 3) return note < pf->split_note;   /* note-shift: left of split */
-    return 1;
+    if (pf->kbd_mode == 1 || pf->kbd_mode == 2) return note < pf->split_note;
+    return 1;                                                    /* 0: all keys; 3: select + shift */
 }
 static int plays_normally(const fm1anx_perf_t *pf, int note)
 {
     if (!pf->arp_seq) return pf->kbd_mode == 1;                  /* arp chord&normal: also sounds */
-    if (pf->kbd_mode == 1 || pf->kbd_mode == 3) return note >= pf->split_note;
+    if (pf->kbd_mode == 1 || pf->kbd_mode == 2) return note >= pf->split_note;
     return 0;
+}
+
+static void apply_pattern(fm1anx_perf_t *pf, const uint8_t *q)
+{
+    pf->cur_pat = q;
+    pf->seq_base = q[0] <= 9 ? q[0] : 7;
+    pf->seq_len = q[1] >= 1 && q[1] <= 16 ? q[1] : 16;
+    pf->seq_loop = q[2] & 3;
+    pf->seq_cc = q[3] <= 96 ? q[3] : 0;
+}
+
+static const uint8_t *select_pattern(const fm1anx_perf_t *pf, int key)
+{
+    if (key <= 36 || !pf->user_pat) return pf->p->seq;           /* C1 (and below): the voice pattern */
+    int n = pf->seq_first_usr + (key - 37);
+    return pf->user_pat + 0x46 * (n > 127 ? 127 : n);
 }
 
 static float cur_bpm(const fm1anx_perf_t *pf)
@@ -190,7 +214,10 @@ static void do_step(fm1anx_perf_t *pf, double len)
 {
     if (pf->nchord == 0) return;
     if (pf->arp_seq) {                                           /* step sequencer */
-        const uint8_t *q = pf->p->seq;
+        if (pf->pend_pat && pf->seq_pos > 0 && pf->seq_pos % pf->seq_len == 0) {   /* hold mode2: switch at loop end */
+            apply_pattern(pf, pf->pend_pat); pf->pend_pat = 0; pf->seq_pos = 0;
+        }
+        const uint8_t *q = pf->cur_pat ? pf->cur_pat : pf->p->seq;
         int i = seq_index(pf);
         int vel = q[22 + i];
         if (pf->seq_cc > 0) {                                     /* CC lane: as if that CC was received */
@@ -198,8 +225,9 @@ static void do_step(fm1anx_perf_t *pf, double len)
             else cc_input(pf, pf->seq_cc, q[54 + i]);
         }
         if (vel > 0) {
-            int key = pf->kbd_mode >= 1 ? pf->last_key : 60;      /* note-shift: relative to C3 */
-            int note = q[6 + i] + (key - 60) + pf->transpose;
+            int shift = pf->kbd_mode == 1 ? pf->shift_key - SEQ_SHIFT_BASE_1
+                      : pf->kbd_mode == 3 ? pf->shift_key - SEQ_SHIFT_BASE_3 : 0;
+            int note = q[6 + i] + shift + pf->transpose;
             float gate = (q[38 + i] / 64.f) * pf->gate_pct;       /* step gate (64 ~ one step) x play gate */
             play(pf, note, scale_vel(pf, vel, pf->chord_vel[pf->nchord - 1]), len * clampf(gate, 0.02f, 4.f));
         }
@@ -271,6 +299,7 @@ static void decode_patch(fm1anx_perf_t *pf, const an1x_voice_t *patch, int keep_
     pf->arp_type = c[0x52] < 30 ? c[0x52] : 0;
     pf->kbd_mode = c[0x53] & 3;
     pf->hold = c[0x54] ? 1 : 0;
+    pf->hold_mode2 = pf->arp_seq && pf->kbd_mode >= 2 && c[0x54] == 2;   /* sel modes: switch after the loop */
     pf->arp_scene = c[0x55] >= 1 && c[0x55] <= 3 ? c[0x55] : 3;
     pf->subdiv = c[0x56] <= 9 ? c[0x56] : 7;
     pf->swing = clampf(c[0x57] / 100.f, 0.5f, 0.83f);
@@ -278,10 +307,8 @@ static void decode_patch(fm1anx_perf_t *pf, const an1x_voice_t *patch, int keep_
     pf->vel_pct = vel <= 200 ? vel / 100.f : 1.f;
     pf->gate_pct = gate >= 1 && gate <= 200 ? gate / 100.f : 1.f;
     if (!keep_play) pf->transpose = 0;
-    pf->seq_base = patch->seq[0] <= 9 ? patch->seq[0] : 7;
-    pf->seq_len = patch->seq[1] >= 1 && patch->seq[1] <= 16 ? patch->seq[1] : 16;
-    pf->seq_loop = patch->seq[2] & 3;
-    pf->seq_cc = patch->seq[3] <= 96 ? patch->seq[3] : 0;
+    pf->seq_first_usr = c[0x52] & 127;                          /* step SEQ: user pattern on C#1 */
+    if (!keep_play || !pf->cur_pat || pf->cur_pat == patch->seq) apply_pattern(pf, patch->seq);
 
     /* free EG (0x5C-0x67) */
     pf->fe_trig = c[0x5C] <= 2 ? c[0x5C] : 1;
@@ -320,7 +347,11 @@ void fm1anx_perf_set_patch(fm1anx_perf_t *pf, const an1x_voice_t *patch)
     for (int i = 0; i < AN1X_SCENE_SIZE; i++) e->over[i] = -1;
     memset(pf->moved, 0, sizeof pf->moved); memset(pf->direct_over, 0, sizeof pf->direct_over);
     pf->nchord = pf->nheld = pf->nsus = 0; pf->keys_down = 0; pf->step = 0; pf->running = 0; pf->seq_pos = 0;
+    pf->pend_pat = 0;
+    pf->shift_key = pf->kbd_mode == 3 ? SEQ_SHIFT_BASE_3 : SEQ_SHIFT_BASE_1;
 }
+
+void fm1anx_perf_set_user_patterns(fm1anx_perf_t *pf, const uint8_t *pats) { pf->user_pat = pats; }
 
 void fm1anx_perf_refresh(fm1anx_perf_t *pf)
 {
@@ -337,6 +368,14 @@ void fm1anx_perf_note_on(fm1anx_perf_t *pf, int note, int vel)
     if (pf->fe_trig == 2 || (pf->fe_trig == 1 && first)) { pf->fe_pos = 0.0; pf->fe_dir = 1; pf->fe_pass = 0; pf->fe_done = 0; }
     if (playmode_active(pf)) {
         int to_pm = routes_to_playmode(pf, note), normal = plays_normally(pf, note);
+        if (to_pm && pf->arp_seq && pf->kbd_mode >= 1) {
+            int left = note < pf->split_note;
+            if (pf->kbd_mode >= 2 && left) {                       /* select a pattern */
+                const uint8_t *q = select_pattern(pf, note);
+                if (pf->running && pf->hold && pf->hold_mode2) pf->pend_pat = q;
+                else { apply_pattern(pf, q); pf->seq_pos = 0; pf->step = 0; pf->step_left = 0.0; }
+            } else pf->shift_key = note;                           /* mode 1 left / mode 3 right: shift */
+        }
         if (to_pm) {
             int none = pf->nchord == 0 || (first && pf->hold);
             if (first && pf->hold) pf->nchord = 0;               /* a new chord replaces the latched one */

@@ -67,7 +67,7 @@ static an1x_result_t write_user_voice(an1x_voice_t *v, const uint8_t *d, size_t 
 
 an1x_sysex_info_t an1x_sysex_parse(const uint8_t *m, size_t len, an1x_voice_t *v)
 {
-    an1x_sysex_info_t r = { AN1X_ERR_NOT_AN1X, 0, 0, 0, 0, -1, 0 };
+    an1x_sysex_info_t r = { AN1X_ERR_NOT_AN1X, 0, 0, 0, 0, -1, 0, -1, 0 };
     if (len < 9 || m[0] != 0xF0 || m[1] != 0x43 || m[3] != AN1X_MODEL_ID || m[len - 1] != 0xF7)
         return r;
     uint8_t sub = m[2] & 0xF0;
@@ -96,6 +96,9 @@ an1x_sysex_info_t an1x_sysex_parse(const uint8_t *m, size_t len, an1x_voice_t *v
     else if (r.addr_h == 0x11 && r.addr_l == 0x00) {
         r.user_voice = r.addr_m;
         r.result = write_user_voice(v, d, r.count, &r.updated);
+    } else if (r.addr_h == 0x01 && r.addr_l == 0x00) {
+        if (r.count != AN1X_SEQ_SIZE) { r.result = AN1X_ERR_SIZE; return r; }
+        r.user_pattern = r.addr_m; r.data = d; r.result = AN1X_OK;
     } else
         r.result = AN1X_ERR_ADDRESS;
     return r;

@@ -12,6 +12,7 @@ usage:
   an1x_extract.py FW.BIN strings [LO HI]    # printable strings with offsets (default UI region)
   an1x_extract.py FW.BIN syx OUT.syx        # factory voices as AN1x user-voice SysEx (local test file)
   an1x_extract.py FW.BIN initsyx OUT.syx    # the 8 Init voices as user voices 1-8 (local test file)
+  an1x_extract.py FW.BIN patsyx OUT.syx     # the 128 factory user step-SEQ patterns (local test file)
 """
 import re
 import sys
@@ -20,6 +21,7 @@ VOICE_SIZE = 0x496          # 1174 bytes per voice block (name included)
 FACTORY_NAME0 = 0x6CDA0     # name of factory voice 001 "Relaxx"
 EXTRA_NAME0 = 0x93BA0       # 13 extra/demo voices, then 8 Init voices
 INIT_NAME0 = 0x9773E        # "InitNormal"
+USER_PAT0 = 0x9185A         # 128 factory user step-SEQ patterns, 0x46 bytes each
 UI_LO, UI_HI = 0xC2000, 0xC7000
 
 
@@ -88,6 +90,13 @@ def main(a):
             out += bulk(0x11, i, 0x00, data)
         open(a[2], 'wb').write(out)
         print(f'wrote {a[2]} ({count} voices, {len(out)} bytes)')
+    elif cmd == 'patsyx':
+        # Local test file: the 128 factory user step-SEQ patterns as AN1x bulk messages (01 nn 00, 0x46 bytes).
+        out = bytearray()
+        for i in range(128):
+            out += bulk(0x01, i, 0x00, bytes(d[USER_PAT0 + i * 0x46:USER_PAT0 + (i + 1) * 0x46]))
+        open(a[2], 'wb').write(out)
+        print(f'wrote {a[2]} (128 user patterns, {len(out)} bytes)')
     elif cmd == 'strings':
         lo = int(a[2], 16) if len(a) > 2 else UI_LO
         hi = int(a[3], 16) if len(a) > 3 else UI_HI

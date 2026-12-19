@@ -21,7 +21,7 @@ cutoff 0, FEG depth +127, FEG sustain 0 (the decay sweeps) and attack 127 (the a
 | saw edge sweep (manual) | harmonic k falls as r^(k-1) (geometric) from saw to a pure sine (2nd harmonic −65 dB); the fundamental rises +8.8 dB towards the sine | closed-form smooth saw (sum r^(k-1) sin kφ / k) where band-limited, else the BLIT wave through 2 one-poles; fundamental gain table; edge 100 = −0.05 dB/harmonic, edge 0 = sine, exponential in between (estimate) |
 | saw + noise 127 | noise ~13 dB louder than the saw, near-Gaussian, peaks at the mixer ceiling, flat to 16 kHz | noise = sum of 4 uniforms, gain 2.9 at 127; mixer ceiling 8 (~14× saw rms) |
 | all of the above | absolute levels: saw −29 dB rms, ceiling ~−6 dB peak | output gain 0.077: renders now sit at the same level as the recordings (saw −29.3 dB, VCA feedback −8.7, self-oscillation ≈ −19 dB) |
-| factory presets 2, 5, 7, 55, 57, 59, 80, 83, 85, 123 | Uni-Bass loop 2.18 s and Csus4 loop 2.00 s match; Terraform runs in keyboard mode 3 (pattern select): the AN1x plays a preset pattern chosen by the key, ours plays the voice's own pattern | preset seq patterns from the ROM are still to do |
+| factory presets 2, 5, 7, 55, 57, 59, 80, 83, 85, 123 | Uni-Bass loop 2.18 s and Csus4 loop 2.00 s match; Terraform runs in keyboard mode 3 (pattern select): the AN1x plays a preset pattern chosen by the key, ours plays the voice's own pattern | user patterns and the select/shift keyboard modes are now in (PERFORMANCE.md); the recorded Terraform pitches match its voice pattern 2 octaves down |
 
 ## Still different / open
 
@@ -32,7 +32,7 @@ cutoff 0, FEG depth +127, FEG sustain 0 (the decay sweeps) and attack 127 (the a
   (e.g. decay 32 and 64) would confirm it.
 - HPF uses the same cutoff map (not measured).
 - Edge on pulse/mix/saw2: no recording; they use the 2-pole approximation (pulse at edge 0 is dark, not a pure sine).
-- Step-SEQ pattern select (keyboard modes 2/3) needs the AN1x preset patterns from the ROM.
+- Step-SEQ shift base: manual says C2 (mode 1) and C4 (mode 3); the recordings fit if the keys pressed were known.
 
 Tools used (local, not in the repo): spectral peak tracking per 0.5 s, harmonic-amplitude response with the
 saw's 1/k removed, and renders of the same settings through the engine for side-by-side numbers.

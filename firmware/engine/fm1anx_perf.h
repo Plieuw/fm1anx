@@ -47,6 +47,10 @@ typedef struct {
     /* keys */
     int8_t held[32]; uint8_t held_vel[32]; int nheld;   /* physically held (sorted for arp) */
     int   last_key;
+    int   shift_key, hold_mode2;                                     /* key that sets the pattern shift (sel/shift modes) */
+    const uint8_t *user_pat;                             /* 128 user patterns x 0x46 bytes (NULL = none) */
+    const uint8_t *cur_pat, *pend_pat;                   /* playing pattern, pattern waiting for the loop end */
+    int   seq_first_usr;                                 /* common 0x52 in step-SEQ mode: pattern on C#1 */
     int8_t chord[32]; uint8_t chord_vel[32]; int nchord; /* what the arp/seq plays (with hold) */
     int   sustain; int8_t sus_notes[32]; int nsus;
     int   keys_down;
@@ -67,6 +71,9 @@ void fm1anx_perf_init(fm1anx_perf_t *pf, fm1anx_engine_t *e, fm1anx_fx_t *fx, fl
 void fm1anx_perf_set_patch(fm1anx_perf_t *pf, const an1x_voice_t *patch);
 /* Re-read common/seq/matrix/FX settings after a live edit, without stopping notes or the arp/seq. */
 void fm1anx_perf_refresh(fm1anx_perf_t *pf);
+/* User pattern bank for the step-SEQ select modes: 128 patterns of 0x46 bytes (AN1x SysEx 01 nn 00 layout).
+ * The memory stays owned by the caller. */
+void fm1anx_perf_set_user_patterns(fm1anx_perf_t *pf, const uint8_t *pats);
 
 /* MIDI-style input */
 void fm1anx_perf_note_on(fm1anx_perf_t *pf, int note, int vel);

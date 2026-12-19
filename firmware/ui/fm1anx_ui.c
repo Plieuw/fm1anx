@@ -8,7 +8,7 @@
 
 enum { AR_NONE, AR_SCENE, AR_COMMON, AR_SEQ, AR_UI };
 enum { FM_NUM, FM_LIST, FM_NOTE, FM_MXSRC, FM_MXPAR, FM_CMXPAR, FM_FEPAR, FM_TEMPO, FM_VELPCT, FM_FELEN, FM_FESW,
-       FM_MXSET, FM_MXREF, FM_FESET, FM_FEREF };   /* cursor (Set No / Track No) and the slots it points at */
+       FM_MXSET, FM_MXREF, FM_FESET, FM_FEREF, FM_ARPTYPE };   /* cursor (Set No / Track No) and the slots it points at */
 
 typedef struct {
     const char *name;
@@ -140,7 +140,7 @@ static const page_t k_pages[] = {
         S("PB Up", AN1X_S_PB_UP, 40, 88, -64), S("PB Down", AN1X_S_PB_DOWN, 40, 88, -64), NONE, NONE } },
     /* ARP: Edit matrix VOICE ARPEGGIO/SEQ + SEQ EDIT/SETUP (pattern settings) */
     { FM1ANX_BTN_ARP, "ARP/SEQ", { CL("Arp/Seq", 0x50, 0, L_ONOFF), CL("Mode", 0x51, 0, L_ARPSEQ),
-        CL("Type", 0x52, 0, L_ARPT), CL("Subdivide", 0x56, 0, L_SUBDIV),
+        CF("Type/C#1", 0x52, FM_ARPTYPE, 0, 0, 29), CL("Subdivide", 0x56, 0, L_SUBDIV),
         CL("KbdMode", 0x53, 0, L_KBD), CL("Hold", 0x54, 0, L_HOLD), CL("SceneSw", 0x55, 1, L_SCSW), NONE } },
     { FM1ANX_BTN_ARP, "PLAY EF/SEQ", { C("Swing", 0x57, 50, 83, 0), CF("Velocity", 0x58, FM_VELPCT, 1, 0, 200),
         C2("GateTime", 0x5A, 1, 200, 0), CF("Tempo", 0x10, FM_TEMPO, 1, 39, 240),
@@ -187,6 +187,8 @@ static int resolve(const fm1anx_ui_t *ui, int slot, prm_t *out)
             out->fmt = which == 0 ? FM_MXSRC : which == 1 ? FM_CMXPAR : FM_NUM;
             out->lo = 0; out->hi = which == 0 ? 114 : which == 1 ? 5 : 127; out->disp = which == 2 ? -64 : 0;
         }
+    } else if (out->fmt == FM_ARPTYPE) {
+        out->hi = ui->v && ui->v->common[0x51] ? 127 : 29;     /* step SEQ: user pattern on C#1 (Usr001-128) */
     } else if (out->fmt == FM_FEREF) {
         int which = out->off;
         out->off = (uint8_t)(0x60 + 2 * ui->fe_track + which);
@@ -370,6 +372,10 @@ void fm1anx_ui_label(const fm1anx_ui_t *ui, int slot, char *name, char *val, int
         break;
     case FM_NOTE:   note_name(raw, val, n); break;
     case FM_FESW:   snprintf(val, (size_t)n, "%s", L_FESW[raw & 3]); break;
+    case FM_ARPTYPE:
+        if (p->hi == 127) snprintf(val, (size_t)n, "C#1:Usr%03d", raw + 1);
+        else snprintf(val, (size_t)n, "%s", raw <= 29 ? L_ARPT[raw] : "?");
+        break;
     case FM_MXSET:  if (raw < 16) snprintf(val, (size_t)n, "%d", raw + 1); else snprintf(val, (size_t)n, "C%d", raw - 15); break;
     case FM_FESET:  snprintf(val, (size_t)n, "%d", raw + 1); break;
     case FM_MXSRC:  src_name(raw, val, n); break;

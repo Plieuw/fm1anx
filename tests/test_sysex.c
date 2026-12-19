@@ -91,6 +91,15 @@ int main(int argc, char **argv)
     uint8_t other[] = { 0xF0, 0x43, 0x10, 0x4C, 0x00, 0x00, 0x7E, 0x00, 0xF7 };
     CHECK(an1x_sysex_parse(other, sizeof other, &v).result == AN1X_ERR_NOT_AN1X);
 
+    /* user step-SEQ pattern 01 nn 00: reported, voice untouched */
+    {
+        uint8_t pat[AN1X_SEQ_SIZE], msg[AN1X_SEQ_SIZE + 16];
+        for (int i = 0; i < AN1X_SEQ_SIZE; i++) pat[i] = (uint8_t)(i & 0x7F);
+        size_t n = an1x_sysex_build_bulk(0, 0x01, 0x05, 0x00, pat, AN1X_SEQ_SIZE, msg, sizeof msg);
+        uint8_t before = v.seq[10];
+        an1x_sysex_info_t pr = an1x_sysex_parse(msg, n, &v);
+        CHECK(pr.result == AN1X_OK && pr.user_pattern == 5 && pr.data && pr.data[10] == 10 && v.seq[10] == before);
+    }
     printf(fails ? "%d FAILED\n" : "all sysex tests passed\n", fails);
     return fails != 0;
 }

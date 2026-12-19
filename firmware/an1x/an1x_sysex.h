@@ -8,6 +8,7 @@
  *   10 00 00 current common   10 0E 00 current step seq
  *   10 10 00 current scene 1  10 11 00 current scene 2   10 12 00 current Free EG (2 B/step)
  *   11 nn 00 user voice nn (0-127): common, Free EG, scene1, scene2, seq = 0x796 bytes
+ *   01 nn 00 user step-SEQ pattern nn (0-127): 0x46 bytes, same layout as the voice pattern (10 0E 00)
  * plieuwski
  */
 #ifndef AN1X_SYSEX_H
@@ -33,6 +34,8 @@ typedef struct {
     uint16_t count;        /* data bytes */
     int      user_voice;   /* 0-127 for 11 nn 00, else -1 */
     uint8_t  updated;      /* AN1X_HAVE_* bits written into the voice */
+    int      user_pattern; /* 0-127 for 01 nn 00 (the voice is not touched), else -1 */
+    const uint8_t *data;   /* user pattern: its 0x46 bytes inside the message buffer (copy them right away) */
 } an1x_sysex_info_t;
 
 /* Parse one complete SysEx message (F0 ... F7) into *v. */
