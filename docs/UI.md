@@ -31,25 +31,45 @@ The knob position is ignored for voices with Scene select = 1 or 2 until it is t
 
 ## 2. Buttons
 
-Every menu page holds **8 knob settings**, like an AN1x edit page on its 8 knobs. The FM-1 has 4 pots, so a page
-has two halves: **A = settings 1–4, B = settings 5–8** on K1–K4. Code: `firmware/ui/fm1anx_ui.[ch]`.
+Every menu page holds **8 knob settings**. The FM-1 has 4 pots, so a page has two halves:
+**A = settings 1–4, B = settings 5–8** on K1–K4. Code: `firmware/ui/fm1anx_ui.[ch]`.
 
-| Row | Button (FM-1 print) | Section | Pages (8 settings each, A = 1–4 · B = 5–8) |
+The pages follow the two systems of the AN1x panel (owner's manual):
+- the **knob parameter groups** (SYNC/FM, PEG/LFO, VCO1, VCO2, VCF, MIX/VCF, VCA, ASSIGN): taken over 1:1,
+  knob 1–8 = setting 1–8 in the same order;
+- the **Edit matrix** on the right (EDIT ROTARY: Voice Scene Setup, Voice Common, Voice Free EG,
+  Voice Arpeggio/SEQ, SEQ Edit/Setup, Utility Setup): its columns are merged into 8-setting pages where they belong,
+  with the AN1x's own cursors (**Set No** for the ctrl matrix, **Track No** for the Free EG).
+
+| Row | Button (FM-1 print) | Pages · from | Settings 1–4 (A) · 5–8 (B) |
 |---|---|---|---|
-| top | FX → **FX** | EFFECT | **VARIATION** type, dry:wet · P1–P6 · **EQ** low f/g, mid f/g · mid Q, high f/g, Dly>Rev connection · **DELAY** type, return, P1–P2 · P3–P6 · **REVERB** type, return, time, high damp · diffusion, init delay, Er:Rev, LPF · **DLY/REV 2** delay P7, reverb HPF |
-| | SEL → **OSC** | VCO | **VCO1** wave, pitch, fine, edge · PW, PWM depth, PWM source, pmod depth · **VCO2** same · **SYNC/FM** algorithm, sync pitch, sync depth, sync source · pmod switch, FM depth, FM source 1, FM source 2 · **MIXER** VCO1, VCO2, ring, noise · feedback |
-| | ENV → **VCF** | FILTER/EG/AMP | **VCF** type, cutoff, resonance, HPF · FEG depth, FEG vel, key track, mod depth · **EG** FEG A D S R · AEG A D S R · **VCA** volume, AEG vel, mod depth, feedback |
-| | LFO → **MOD** | LFO/PITCH | **LFO** LFO1 wave, LFO1 speed, LFO1 delay, reset · LFO2 speed · **PEG/PITCH** PEG decay, PEG depth, PEG switch, poly mode · PB up, PB down, porta mode, porta time |
-| | EDIT → **MTX** | MATRIX / FREE EG | **MTX 1-2 … 15-16** slot n: source, param, depth · slot n+1: source, param, depth · **COMMON MTX** 2 common slots · **FREE EG** trigger, loop, length, key track · **FE TRACKS** track 1–2 param, scene sw · track 3–4 param, scene sw |
-| | GLO → **UTL** | COMMON / UTILITY | **LAYER** scene select, layer mode, layer pan, separation · unison detune, split point, porta switch, category · then the system pages (MIDI, SYSEX, BLUETOOTH, AUDIO, KEY LIGHTS, ABOUT: not voice data) |
-| bottom | HOME | PLAY screen | Name, category, morph bar, layer, BPM, ARP/SEQ, voices/CPU · QUICK knob pages · **tap: edit scene 1 ↔ 2** |
+| top | SEL → **OSC** | **VCO1** · knob group | Wave, Pitch, Fine, Edge · PW, PWM Depth, PWM Src, Pmod Depth |
+| | | **VCO2** · knob group | same as VCO1 |
+| | | **SYNC/FM** · knob group | Algorithm, Sync Pitch, Sync Pitch Depth, Sync Pitch Src · Sync Pmod Sw, FM Depth, FM Src 1, FM Src 2 |
+| | | **MIX/VCF** · knob group | VCO1 Level, VCO2 Level, Ring Mod, Noise Level · HPF, VCF Type, Fmod Depth, Key Track |
+| | ENV → **VCF** | **VCF** · knob group | Attack, Decay, Sustain, Release (FEG) · VCF Cutoff, Resonance, FEG Depth, Vel Sens |
+| | | **VCA** · knob group | Attack, Decay, Sustain, Release (AEG) · Feedback, Volume, Amod Depth, Vel Sens |
+| | LFO → **MOD** | **PEG/LFO** · knob group | PEG Decay, PEG Depth, PEG Sw, Port Time · LFO1 Wave, LFO1 Spd, LFO1 Dly, LFO2 Spd |
+| | | **SCENE SETUP** · Edit matrix: Mode + Layer | Poly, Port (mode), LFO Rst, Porta Sw · Unison (layer mode), Pan, Separate, Detune |
+| | | **CTRL MATRIX** · Edit matrix: Ctrl Matrix | Set No, Param, Source, Depth · Set No, Param, Source, Depth (two cursors; Set No 1–16 = scene sets, C1/C2 = common sets) |
+| | EDIT → **MTX** | **FREE EG** · Edit matrix: Track Common + Track | Trigger, LoopType, Length, Key Track · Track No, Param, SceneSw, `--` (Track Job: REC = record, SHIFT+HOME = undo) |
+| | FX → **FX** | **VARI EF** · Voice Common | Type, Dry:Wet, Param 1–2 · Param 3–6 |
+| | | **EQ** · Voice Common | Low Freq, Low Gain, Mid Freq, Mid Gain · Mid Q, High Freq, High Gain, Dly>Rev |
+| | | **DELAY** · Voice Common | Type, Return, Param 1–2 · Param 3–6 |
+| | | **REVERB** · Voice Common | Type, Return, Time, High Damp · Diffusion, Init Dly, Er:Rev, LPF |
+| | | **DLY/REV 2** | Delay Param 7, Reverb HPF |
+| | GLO → **UTL** | **COMMON** · Voice Common | Tempo, Split Pnt, Scene Sel, Category · PB Up, PB Down |
+| | | then the system pages (Utility Setup: MIDI, SYSEX, BLUETOOTH, AUDIO, KEY LIGHTS, ABOUT; not voice data) | |
+| bottom | ARP | **ARP/SEQ** · Voice Arpeggio/SEQ | Arp/Seq on, Mode (arp/SEQ), Type, Subdivide · KbdMode, Hold, SceneSw |
+| | | **PLAY EF/SEQ** · Play EF + SEQ Edit/Setup | Swing, Velocity, GateTime, Tempo · Base Unit, Length, LoopType, Ctrl No |
+| | HOME | PLAY screen + QUICK | QUICK = the ASSIGN group (Knob 1–4 · Knob 5–8), see §4 · **tap: edit scene 1 ↔ 2** |
 | | SAVE → **STO** | STORE | Store voice (incl. scenes, seq pattern, Free EG) → slot → name |
-| | ARP | ARP/SEQ settings | **ARP** on, arp/SEQ, type, subdivide · kbd mode, hold, scene switch, swing · **PLAY EF/SEQ** velocity, gate, tempo · SEQ base unit, length, loop, CC |
-| | SEQ | step SEQ | step editor (see §6) |
+| | SEQ | step SEQ | step editor (see §6): Knob Event, Step Hold |
 | | PLAY → **PLY** | ARP/SEQ ON | Arp/Seq on/off (CC90). SHIFT+PLY: arp ↔ step SEQ. Blinks on the beat |
 | | REC | REC / HOLD | HOME: hold (arp/seq latch) · FREE EG: record · SEQ: step record · lists: confirm · held 1 s: BT on/off |
 
-28 pages in total. Empty settings show `--`.
+18 voice pages. Empty settings show `--`. Turning **Set No** or **Track No** only changes what the other settings
+show (the other pots need a new pickup).
 
 **Edit target.** Every scene parameter is edited in the chosen scene: **S1**, **S2** or **S1+2**
 (the display shows it in the title strip). Tap on HOME: S1 ↔ S2; SHIFT+A#4 = S1, SHIFT+F#5 = S2,
@@ -58,10 +78,10 @@ SHIFT+A#4+F#5 = both. This replaces the "part A/B" of other firmware: on the AN1
 ## 3. Menu use: SELECT works the same in every section
 
 1. **Menu button** → first page of that section, half A (settings 1–4 on K1–K4).
-   Title strip: section, page, half, position and edit target, e.g. `VCF EG  A 2/3  S1`.
+   Title strip: section, page, half, position and edit target, e.g. `VCF VCA  A 2/2  S1`.
 2. **SELECT** (turn or press): half A → half B → next page A → … and wraps at the end; back the other way
    (SHIFT+SELECT when SELECT is a button). The display shows all 8 settings; the active half is lit, the other dimmed.
-3. **Same menu button again**: jump to the next page (half A), e.g. OSC: VCO1 → VCO2 → SYNC/FM → MIXER.
+3. **Same menu button again**: jump to the next page (half A), e.g. OSC: VCO1 → VCO2 → SYNC/FM → MIX/VCF.
 4. **Pickup on K1–K4**: after a page change a pot only takes over once it reaches or passes the stored value
    (the display shows an arrow towards it), so values never jump. Same on HOME/QUICK.
 5. List settings (wave, filter type, source, param, arp type) step through their names; the Free EG track
@@ -133,20 +153,22 @@ The **16 white keys F3–G5 = steps 1–16**, exactly the AN1x pattern length.
 - PLY starts the pattern. Keyboard mode (ARP › kbd mode) decides how keys play it: normal, or note-shift (keys left of the split transpose from C3).
 - SAVE on the SEQ page stores the voice including the pattern (on the AN1x the pattern belongs to the voice).
 
-## 7. Free EG (MTX › FREE EG)
+## 7. Free EG (MTX › FREE EG, like VOICE FREE EG on the AN1x)
 
-- 4 tracks, each with a parameter (the 56 from the Data List) and a scene switch (off/S1/S2/both).
-- **Record (like the AN1x):** choose FREE EG TRK, REC = record standby (display: REC STBY), the first key or REC starts.
+- 4 tracks, each with a parameter (the 56 from the Data List) and a scene switch (off/S1/S2/both): choose the track with Track No.
+- **Record (like the AN1x):** on the FREE EG page, REC = record standby (display: REC STBY), the first key or REC starts.
   K1–K4 now control tracks 1–4. Their movement is recorded over the length (½–8 bars at tempo, or 1–16 s). REC again = stop.
 - Playback by trigger (free / keyboard / all), loop (off, fwd, fwd-half, alt, alt-half) and key track.
 - SHIFT+HOME during Free EG: undo the last recording.
 
-## 8. Matrix (MTX › MATRIX)
+## 8. Ctrl matrix (MOD › CTRL MATRIX, like Ctrl Matrix in VOICE SCENE SETUP)
 
-- Per page one slot: K1 = slot (1–16, scene of the edit target), K2 = source (CC1–95, AT, PB, key track, velocity,
-  key random, MW, FV, FC, FS, ribbon X/Z, Knob 1–8), K3 = param (the 45 of the Data List), K4 = depth (−64…+63).
-- Slot list: lit = depth ≠ 0. The two **common** slots (volume, pan, effect returns) sit at the end of the list.
-- Shortcut: on a parameter page, hold SHIFT and turn a pot → "assign to Knob n" (sets a free slot).
+- Half A and half B each have their own cursor: **Set No** (1–16 = sets of the edit-target scene, C1/C2 = the two
+  common sets), then **Param** (the 45 of the Data List; for C1/C2: Common Volume, Pan, Vari Param, Dly/Rev Return),
+  **Source** (CC1–95, AT, PB, key track, velocity, key random, MW, FV, FC, FS, ribbon X/Z, Knob 1–8) and
+  **Depth** (−64…+63; 0 = direct control).
+- So two sets can be compared or edited side by side (A: set 5, B: set 6).
+- Shortcut: on a parameter page, hold SHIFT and turn a pot → "assign to Knob n" (sets a free set).
 
 ## 9. Display (HOME)
 

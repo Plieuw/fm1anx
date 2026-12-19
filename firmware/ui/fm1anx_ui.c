@@ -6,8 +6,9 @@
 #include <stdio.h>
 #include <string.h>
 
-enum { AR_NONE, AR_SCENE, AR_COMMON, AR_SEQ };
-enum { FM_NUM, FM_LIST, FM_NOTE, FM_MXSRC, FM_MXPAR, FM_CMXPAR, FM_FEPAR, FM_TEMPO, FM_VELPCT, FM_FELEN, FM_FESW };
+enum { AR_NONE, AR_SCENE, AR_COMMON, AR_SEQ, AR_UI };
+enum { FM_NUM, FM_LIST, FM_NOTE, FM_MXSRC, FM_MXPAR, FM_CMXPAR, FM_FEPAR, FM_TEMPO, FM_VELPCT, FM_FELEN, FM_FESW,
+       FM_MXSET, FM_MXREF, FM_FESET, FM_FEREF };   /* cursor (Set No / Track No) and the slots it points at */
 
 typedef struct {
     const char *name;
@@ -78,17 +79,48 @@ static const char *const L_SEQLOOP[] = { "fwd", "back", "alt A", "alt B" };
                S("Edge", b + 3, 0, 127, 0), S("PW", b + 4, 0, 127, 0), S("PWM Depth", b + 5, 0, 127, -64), \
                SL("PWM Src", b + 6, 0, L_PWMSRC), S2("Pmod Dpth", b + 7, 1, 255, -128)
 
-#define MXS(k) { "Source", AR_SCENE, AN1X_S_MATRIX + 3 * (k), FM_MXSRC, 0, 0, 114, 0, 0 }, \
-               { "Param", AR_SCENE, AN1X_S_MATRIX + 3 * (k) + 1, FM_MXPAR, 0, 0, 45, 0, 0 }, \
-               S("Depth", AN1X_S_MATRIX + 3 * (k) + 2, 0, 127, -64)
-#define MXPAGE(a, nm) { FM1ANX_BTN_MTX, nm, { MXS(a), NONE, MXS(a + 1), NONE } }
-#define CMX(k) CF("Source", 0x14 + 3 * (k), FM_MXSRC, 0, 0, 114), CF("Param", 0x15 + 3 * (k), FM_CMXPAR, 0, 0, 5), \
-               C("Depth", 0x16 + 3 * (k), 0, 127, -64)
-#define FET(t) CF("Param", 0x60 + 2 * (t), FM_FEPAR, 0, 0, 56), CF("Scene Sw", 0x61 + 2 * (t), FM_FESW, 0, 0, 3)
-
+/* Ctrl matrix: cursor c (0/1) = "Set No" 1-16 (scene) or C1/C2 (common), then Param, Source, Depth of that set */
+#define MXC(c) { "Set No", AR_UI, c, FM_MXSET, 0, 0, 17, 1, 0 }, { "Param", AR_SCENE, 1, FM_MXREF, 0, c, 0, 0, 0 }, \
+               { "Source", AR_SCENE, 0, FM_MXREF, 0, c, 0, 0, 0 }, { "Depth", AR_SCENE, 2, FM_MXREF, 0, c, 0, 0, 0 }
+/* Knob parameter groups = the AN1x's own 8-knob groups (owner's manual, Knob Parameters).
+ * The AN1x Edit matrix (EDIT ROTARY rows) is merged into 8-setting pages where it belongs. */
 static const page_t k_pages[] = {
-    /* FX */
-    { FM1ANX_BTN_FX, "VARIATION", { CL("Type", 0x1A, 0, L_VAR), S("Dry:Wet", AN1X_S_VAR_DRYWET, 1, 127, 0),
+    /* OSC: knob groups VCO1, VCO2, SYNC/FM, MIX/VCF */
+    { FM1ANX_BTN_OSC, "VCO1", { VCO(AN1X_S_VCO1) } },
+    { FM1ANX_BTN_OSC, "VCO2", { VCO(AN1X_S_VCO2) } },
+    { FM1ANX_BTN_OSC, "SYNC/FM", { SL("Algorithm", AN1X_S_ALGORITHM, 0, L_ALG), S("Sync Pitch", AN1X_S_SYNC_PITCH, 0, 127, -64),
+        S("SyncPitDpt", AN1X_S_SYNC_DEPTH, 0, 127, -64), SL("SyncPitSrc", AN1X_S_SYNC_SRC, 0, L_SRC5),
+        SL("SyncPmodSw", AN1X_S_SYNC_MODSW, 1, L_MODSW), S("FM Depth", AN1X_S_FM_DEPTH, 0, 127, -64),
+        SL("FM Src 1", AN1X_S_FM_SRC1, 0, L_SRC5), SL("FM Src 2", AN1X_S_FM_SRC2, 0, L_FMSRC2) } },
+    { FM1ANX_BTN_OSC, "MIX/VCF", { S("VCO1 Level", AN1X_S_VCO1_LEVEL, 0, 127, 0), S("VCO2 Level", AN1X_S_VCO2_LEVEL, 0, 127, 0),
+        S("Ring Mod", AN1X_S_RING, 0, 127, 0), S("NoiseLevel", AN1X_S_NOISE, 0, 127, 0),
+        S("HPF", AN1X_S_HPF_CUTOFF, 0, 127, 0), SL("VCF Type", AN1X_S_VCF_TYPE, 0, L_VCF),
+        S("Fmod Depth", AN1X_S_VCF_MOD, 0, 127, -64), S("Key Track", AN1X_S_VCF_KEYTRK, 32, 127, -64) } },
+    /* VCF: knob groups VCF (FEG + filter) and VCA (AEG + amp) */
+    { FM1ANX_BTN_VCF, "VCF", { S("Attack", AN1X_S_FEG_A, 0, 127, 0), S("Decay", AN1X_S_FEG_A + 1, 0, 127, 0),
+        S("Sustain", AN1X_S_FEG_A + 2, 0, 127, 0), S("Release", AN1X_S_FEG_A + 3, 0, 127, 0),
+        S("VCF Cutoff", AN1X_S_VCF_CUTOFF, 0, 127, 0), S("Resonance", AN1X_S_RESONANCE, 13, 127, -25),
+        S2("FEG Depth", AN1X_S_FEG_DEPTH, 0, 255, -128), S("Vel Sens", AN1X_S_FEG_VEL, 0, 127, -64) } },
+    { FM1ANX_BTN_VCF, "VCA", { S("Attack", AN1X_S_AEG_A, 0, 127, 0), S("Decay", AN1X_S_AEG_A + 1, 0, 127, 0),
+        S("Sustain", AN1X_S_AEG_A + 2, 0, 127, 0), S("Release", AN1X_S_AEG_A + 3, 0, 127, 0),
+        S("Feedback", AN1X_S_VCA_FEEDBACK, 0, 127, 0), S("Volume", AN1X_S_VCA_VOLUME, 0, 127, 0),
+        S("Amod Depth", AN1X_S_VCA_MOD, 0, 127, -64), S("Vel Sens", AN1X_S_AEG_VEL, 0, 127, -64) } },
+    /* MOD: knob group PEG/LFO + Edit matrix VOICE SCENE SETUP (Mode, Layer, Ctrl Matrix) */
+    { FM1ANX_BTN_MOD, "PEG/LFO", { S("PEG Decay", AN1X_S_PEG_DECAY, 0, 127, -64), S("PEG Depth", AN1X_S_PEG_DEPTH, 0, 127, -64),
+        SL("PEG Sw", AN1X_S_PEG_SW, 1, L_PEGSW), S("Port Time", AN1X_S_PORT_TIME, 0, 127, 0),
+        SL("LFO1 Wave", AN1X_S_LFO1_WAVE, 0, L_LFO1), S2("LFO1 Spd", AN1X_S_LFO1_SPEED, 0, 255, 1),
+        S("LFO1 Dly", AN1X_S_LFO1_DELAY, 0, 127, 0), S2("LFO2 Spd", AN1X_S_LFO2_SPEED, 0, 255, 1) } },
+    { FM1ANX_BTN_MOD, "SCENE SETUP", { SL("Poly", AN1X_S_VOICE_MODE, 0, L_POLY), SL("Port", AN1X_S_PORT_MODE, 0, L_PORTM),
+        SL("LFO Rst", AN1X_S_LFO_RESET, 0, L_LRST), CL("Porta Sw", 0x13, 0, L_ONOFF),
+        CL("Unison", 0x0C, 0, L_LAYER), CL("Pan", 0x0D, 0, L_LPAN), C("Separate", 0x0E, 0, 32, 0), C("Detune", 0x0F, 0, 32, 0) } },
+    { FM1ANX_BTN_MOD, "CTRL MATRIX", { MXC(0), MXC(1) } },
+    /* MTX (EDIT): Edit matrix VOICE FREE EG: Track Common + Track (Track Job = REC / SHIFT+HOME) */
+    { FM1ANX_BTN_MTX, "FREE EG", { CL("Trigger", 0x5C, 0, L_FETRIG), CL("LoopType", 0x5D, 0, L_FELOOP),
+        CF("Length", 0x5E, FM_FELEN, 0, 2, 96), C("Key Track", 0x5F, 0, 127, -64),
+        { "Track No", AR_UI, 0, FM_FESET, 0, 0, 3, 1, 0 }, { "Param", AR_COMMON, 0, FM_FEREF, 0, 0, 0, 0, 0 },
+        { "SceneSw", AR_COMMON, 1, FM_FEREF, 0, 0, 0, 0, 0 }, NONE } },
+    /* FX: Edit matrix VOICE COMMON effects (Vari EF/EQ, Dry:Wet, Dly/Rev EF) */
+    { FM1ANX_BTN_FX, "VARI EF", { CL("Type", 0x1A, 0, L_VAR), S("Dry:Wet", AN1X_S_VAR_DRYWET, 1, 127, 0),
         C2("Param 1", 0x1C, 0, 255, 0), C2("Param 2", 0x1E, 0, 255, 0), C2("Param 3", 0x20, 0, 255, 0),
         C2("Param 4", 0x22, 0, 255, 0), C2("Param 5", 0x24, 0, 255, 0), C2("Param 6", 0x26, 0, 255, 0) } },
     { FM1ANX_BTN_FX, "EQ", { C("Low Freq", 0x28, 0, 127, 0), C("Low Gain", 0x29, 52, 76, -64),
@@ -102,55 +134,18 @@ static const page_t k_pages[] = {
         C2("Init Dly", 0x48, 0, 1000, 0), C2("Er:Rev", 0x4A, 1, 127, -64), C2("LPF", 0x4E, 34, 60, 0) } },
     { FM1ANX_BTN_FX, "DLY/REV 2", { C2("Dly Prm 7", 0x3E, 0, 16383, 0), C2("Rev HPF", 0x4C, 0, 52, 0),
         NONE, NONE, NONE, NONE, NONE, NONE } },
-    /* OSC */
-    { FM1ANX_BTN_OSC, "VCO1", { VCO(AN1X_S_VCO1) } },
-    { FM1ANX_BTN_OSC, "VCO2", { VCO(AN1X_S_VCO2) } },
-    { FM1ANX_BTN_OSC, "SYNC/FM", { SL("Algorithm", AN1X_S_ALGORITHM, 0, L_ALG), S("Sync Pitch", AN1X_S_SYNC_PITCH, 0, 127, -64),
-        S("Sync Depth", AN1X_S_SYNC_DEPTH, 0, 127, -64), SL("Sync Src", AN1X_S_SYNC_SRC, 0, L_SRC5),
-        SL("Pmod Sw", AN1X_S_SYNC_MODSW, 1, L_MODSW), S("FM Depth", AN1X_S_FM_DEPTH, 0, 127, -64),
-        SL("FM Src 1", AN1X_S_FM_SRC1, 0, L_SRC5), SL("FM Src 2", AN1X_S_FM_SRC2, 0, L_FMSRC2) } },
-    { FM1ANX_BTN_OSC, "MIXER", { S("VCO1 Lvl", AN1X_S_VCO1_LEVEL, 0, 127, 0), S("VCO2 Lvl", AN1X_S_VCO2_LEVEL, 0, 127, 0),
-        S("Ring Mod", AN1X_S_RING, 0, 127, 0), S("Noise", AN1X_S_NOISE, 0, 127, 0),
-        S("Feedback", AN1X_S_VCA_FEEDBACK, 0, 127, 0), NONE, NONE, NONE } },
-    /* VCF / EG / VCA */
-    { FM1ANX_BTN_VCF, "VCF", { SL("Type", AN1X_S_VCF_TYPE, 0, L_VCF), S("Cutoff", AN1X_S_VCF_CUTOFF, 0, 127, 0),
-        S("Resonance", AN1X_S_RESONANCE, 13, 127, -25), S("HPF", AN1X_S_HPF_CUTOFF, 0, 127, 0),
-        S2("FEG Depth", AN1X_S_FEG_DEPTH, 0, 255, -128), S("FEG Vel", AN1X_S_FEG_VEL, 0, 127, -64),
-        S("Key Track", AN1X_S_VCF_KEYTRK, 32, 127, -64), S("Mod Depth", AN1X_S_VCF_MOD, 0, 127, -64) } },
-    { FM1ANX_BTN_VCF, "EG", { S("FEG Atk", AN1X_S_FEG_A, 0, 127, 0), S("FEG Dcy", AN1X_S_FEG_A + 1, 0, 127, 0),
-        S("FEG Sus", AN1X_S_FEG_A + 2, 0, 127, 0), S("FEG Rel", AN1X_S_FEG_A + 3, 0, 127, 0),
-        S("AEG Atk", AN1X_S_AEG_A, 0, 127, 0), S("AEG Dcy", AN1X_S_AEG_A + 1, 0, 127, 0),
-        S("AEG Sus", AN1X_S_AEG_A + 2, 0, 127, 0), S("AEG Rel", AN1X_S_AEG_A + 3, 0, 127, 0) } },
-    { FM1ANX_BTN_VCF, "VCA", { S("Volume", AN1X_S_VCA_VOLUME, 0, 127, 0), S("AEG Vel", AN1X_S_AEG_VEL, 0, 127, -64),
-        S("Mod Depth", AN1X_S_VCA_MOD, 0, 127, -64), S("Feedback", AN1X_S_VCA_FEEDBACK, 0, 127, 0),
-        NONE, NONE, NONE, NONE } },
-    /* MOD */
-    { FM1ANX_BTN_MOD, "LFO", { SL("LFO1 Wave", AN1X_S_LFO1_WAVE, 0, L_LFO1), S2("LFO1 Speed", AN1X_S_LFO1_SPEED, 0, 255, 1),
-        S("LFO1 Delay", AN1X_S_LFO1_DELAY, 0, 127, 0), SL("LFO Reset", AN1X_S_LFO_RESET, 0, L_LRST),
-        S2("LFO2 Speed", AN1X_S_LFO2_SPEED, 0, 255, 1), NONE, NONE, NONE } },
-    { FM1ANX_BTN_MOD, "PEG/PITCH", { S("PEG Decay", AN1X_S_PEG_DECAY, 0, 127, -64), S("PEG Depth", AN1X_S_PEG_DEPTH, 0, 127, -64),
-        SL("PEG Sw", AN1X_S_PEG_SW, 1, L_PEGSW), SL("Poly Mode", AN1X_S_VOICE_MODE, 0, L_POLY),
-        S("PB Up", AN1X_S_PB_UP, 40, 88, -64), S("PB Down", AN1X_S_PB_DOWN, 40, 88, -64),
-        SL("Porta Mode", AN1X_S_PORT_MODE, 0, L_PORTM), S("Porta Time", AN1X_S_PORT_TIME, 0, 127, 0) } },
-    /* MTX: matrix (2 slots per page), common matrix, Free EG */
-    MXPAGE(0, "MTX 1-2"), MXPAGE(2, "MTX 3-4"), MXPAGE(4, "MTX 5-6"), MXPAGE(6, "MTX 7-8"),
-    MXPAGE(8, "MTX 9-10"), MXPAGE(10, "MTX 11-12"), MXPAGE(12, "MTX 13-14"), MXPAGE(14, "MTX 15-16"),
-    { FM1ANX_BTN_MTX, "COMMON MTX", { CMX(0), NONE, CMX(1), NONE } },
-    { FM1ANX_BTN_MTX, "FREE EG", { CL("Trigger", 0x5C, 0, L_FETRIG), CL("Loop", 0x5D, 0, L_FELOOP),
-        CF("Length", 0x5E, FM_FELEN, 0, 2, 96), C("Key Track", 0x5F, 0, 127, -64), NONE, NONE, NONE, NONE } },
-    { FM1ANX_BTN_MTX, "FE TRACKS", { FET(0), FET(1), FET(2), FET(3) } },
-    /* UTL */
-    { FM1ANX_BTN_UTL, "LAYER", { CL("Scene Sel", 0x0B, 1, L_SCSEL), CL("Layer", 0x0C, 0, L_LAYER),
-        CL("Layer Pan", 0x0D, 0, L_LPAN), C("Separation", 0x0E, 0, 32, 0), C("Uni Detune", 0x0F, 0, 32, 0),
-        CF("Split", 0x12, FM_NOTE, 0, 0, 127), CL("Porta Sw", 0x13, 0, L_ONOFF), C("Category", 0x0A, 0, 31, 0) } },
-    /* ARP / SEQ settings */
-    { FM1ANX_BTN_ARP, "ARP", { CL("Arp/Seq", 0x50, 0, L_ONOFF), CL("Mode", 0x51, 0, L_ARPSEQ),
-        CL("Arp Type", 0x52, 0, L_ARPT), CL("Subdivide", 0x56, 0, L_SUBDIV), CL("Kbd Mode", 0x53, 0, L_KBD),
-        CL("Hold", 0x54, 0, L_HOLD), CL("Scene Sw", 0x55, 1, L_SCSW), C("Swing", 0x57, 50, 83, 0) } },
-    { FM1ANX_BTN_ARP, "PLAY EF/SEQ", { CF("Velocity", 0x58, FM_VELPCT, 1, 0, 200), C2("Gate", 0x5A, 1, 200, 0),
-        CF("Tempo", 0x10, FM_TEMPO, 1, 39, 240), NONE,
-        QL("Seq Base", 0, 0, L_SUBDIV), Q("Seq Length", 1, 1, 16, 0), QL("Seq Loop", 2, 0, L_SEQLOOP),
-        Q("Seq CC", 3, 0, 96, 0) } },
+    /* UTL: Edit matrix VOICE COMMON rest (Tempo, Split Pnt) + scene select, bend, category; then system pages */
+    { FM1ANX_BTN_UTL, "COMMON", { CF("Tempo", 0x10, FM_TEMPO, 1, 39, 240), CF("Split Pnt", 0x12, FM_NOTE, 0, 0, 127),
+        CL("Scene Sel", 0x0B, 1, L_SCSEL), C("Category", 0x0A, 0, 31, 0),
+        S("PB Up", AN1X_S_PB_UP, 40, 88, -64), S("PB Down", AN1X_S_PB_DOWN, 40, 88, -64), NONE, NONE } },
+    /* ARP: Edit matrix VOICE ARPEGGIO/SEQ + SEQ EDIT/SETUP (pattern settings) */
+    { FM1ANX_BTN_ARP, "ARP/SEQ", { CL("Arp/Seq", 0x50, 0, L_ONOFF), CL("Mode", 0x51, 0, L_ARPSEQ),
+        CL("Type", 0x52, 0, L_ARPT), CL("Subdivide", 0x56, 0, L_SUBDIV),
+        CL("KbdMode", 0x53, 0, L_KBD), CL("Hold", 0x54, 0, L_HOLD), CL("SceneSw", 0x55, 1, L_SCSW), NONE } },
+    { FM1ANX_BTN_ARP, "PLAY EF/SEQ", { C("Swing", 0x57, 50, 83, 0), CF("Velocity", 0x58, FM_VELPCT, 1, 0, 200),
+        C2("GateTime", 0x5A, 1, 200, 0), CF("Tempo", 0x10, FM_TEMPO, 1, 39, 240),
+        QL("Base Unit", 0, 0, L_SUBDIV), Q("Length", 1, 1, 16, 0), QL("LoopType", 2, 0, L_SEQLOOP),
+        Q("Ctrl No", 3, 0, 96, 0) } },
 };
 #define NPAGES ((int)(sizeof k_pages / sizeof *k_pages))
 
@@ -175,11 +170,35 @@ const char *fm1anx_ui_page_name(int btn, int page)
     return i < 0 ? "" : k_pages[i].name;
 }
 
-static const prm_t *slot_prm(const fm1anx_ui_t *ui, int slot)
+/* Resolve a page slot to a concrete descriptor (cursor-dependent slots point at the chosen set/track). */
+static int resolve(const fm1anx_ui_t *ui, int slot, prm_t *out)
 {
     int i = page_index(ui->btn, ui->page);
     if (i < 0 || slot < 0 || slot > 7 || k_pages[i].p[slot].area == AR_NONE) return 0;
-    return &k_pages[i].p[slot];
+    *out = k_pages[i].p[slot];
+    if (out->fmt == FM_MXREF) {
+        int set = ui->mx_set[out->lo & 1], which = out->off;         /* which: 0 source, 1 param, 2 depth */
+        if (set < 16) {
+            out->area = AR_SCENE; out->off = (uint8_t)(AN1X_S_MATRIX + 3 * set + which);
+            out->fmt = which == 0 ? FM_MXSRC : which == 1 ? FM_MXPAR : FM_NUM;
+            out->lo = 0; out->hi = which == 0 ? 114 : which == 1 ? 45 : 127; out->disp = which == 2 ? -64 : 0;
+        } else {
+            out->area = AR_COMMON; out->off = (uint8_t)(0x14 + 3 * (set - 16) + which);
+            out->fmt = which == 0 ? FM_MXSRC : which == 1 ? FM_CMXPAR : FM_NUM;
+            out->lo = 0; out->hi = which == 0 ? 114 : which == 1 ? 5 : 127; out->disp = which == 2 ? -64 : 0;
+        }
+    } else if (out->fmt == FM_FEREF) {
+        int which = out->off;
+        out->off = (uint8_t)(0x60 + 2 * ui->fe_track + which);
+        out->fmt = which == 0 ? FM_FEPAR : FM_FESW; out->lo = 0; out->hi = which == 0 ? 56 : 3;
+    }
+    return 1;
+}
+
+static const prm_t *slot_prm(const fm1anx_ui_t *ui, int slot)      /* static copy: valid until the next call */
+{
+    static prm_t tmp;
+    return resolve(ui, slot, &tmp) ? &tmp : 0;
 }
 
 static uint8_t *loc(an1x_voice_t *v, const prm_t *p, int scene)
@@ -188,7 +207,7 @@ static uint8_t *loc(an1x_voice_t *v, const prm_t *p, int scene)
     case AR_SCENE:  return v->scene[scene] + p->off;
     case AR_COMMON: return v->common + p->off;
     case AR_SEQ:    return v->seq + p->off;
-    default:        return 0;
+    default:        return 0;            /* AR_UI: handled by the callers */
     }
 }
 
@@ -215,7 +234,7 @@ static void unarm(fm1anx_ui_t *ui) { memset(ui->armed, 0, sizeof ui->armed); }
 void fm1anx_ui_init(fm1anx_ui_t *ui, an1x_voice_t *v)
 {
     memset(ui, 0, sizeof *ui);
-    ui->v = v; ui->btn = FM1ANX_BTN_OSC; ui->target = FM1ANX_EDIT_S1;
+    ui->v = v; ui->btn = FM1ANX_BTN_OSC; ui->target = FM1ANX_EDIT_S1; ui->mx_set[1] = 1;
     for (int k = 0; k < 4; k++) ui->last_pot[k] = -1.f;
 }
 
@@ -246,19 +265,32 @@ void fm1anx_ui_set_target(fm1anx_ui_t *ui, int target)
 
 int fm1anx_ui_slot_used(const fm1anx_ui_t *ui, int slot) { return slot_prm(ui, slot) != 0; }
 
+static int ui_cursor_get(const fm1anx_ui_t *ui, const prm_t *p)
+{
+    return p->fmt == FM_MXSET ? ui->mx_set[p->off & 1] : ui->fe_track;
+}
+
 int fm1anx_ui_get(const fm1anx_ui_t *ui, int slot)
 {
     const prm_t *p = slot_prm(ui, slot);
-    return p && ui->v ? read_raw(ui->v, p, edit_scene(ui)) : 0;
+    if (!p || !ui->v) return 0;
+    if (p->area == AR_UI) return ui_cursor_get(ui, p);
+    return read_raw(ui->v, p, edit_scene(ui));
 }
 
 int fm1anx_ui_set(fm1anx_ui_t *ui, int slot, int raw)
 {
-    const prm_t *p = slot_prm(ui, slot);
-    if (!p || !ui->v) return 0;
+    prm_t pc; const prm_t *p = &pc;
+    if (!resolve(ui, slot, &pc) || !ui->v) return 0;
     if (raw < p->lo) raw = p->lo;
     if (raw > p->hi) raw = p->hi;
     int flags = 0;
+    if (p->area == AR_UI) {                         /* cursor: Set No / Track No */
+        if (ui_cursor_get(ui, p) == raw) return 0;
+        if (p->fmt == FM_MXSET) ui->mx_set[p->off & 1] = (uint8_t)raw; else ui->fe_track = (uint8_t)raw;
+        for (int k = 0; k < 4; k++) if (k != (slot & 3)) ui->armed[k] = 0;   /* the other pots now show other data */
+        return FM1ANX_UI_VIEW;
+    }
     if (p->area == AR_SCENE) {
         for (int sc = 0; sc < 2; sc++) {
             if (!(ui->target & (1 << sc))) continue;
@@ -274,8 +306,8 @@ int fm1anx_ui_set(fm1anx_ui_t *ui, int slot, int raw)
 
 float fm1anx_ui_pickup_pos(const fm1anx_ui_t *ui, int k)
 {
-    const prm_t *p = slot_prm(ui, ui->half * 4 + k);
-    if (!p || p->hi == p->lo) return 0.f;
+    prm_t pc; const prm_t *p = &pc;
+    if (!resolve(ui, ui->half * 4 + k, &pc) || p->hi == p->lo) return 0.f;
     return (float)(fm1anx_ui_get(ui, ui->half * 4 + k) - p->lo) / (float)(p->hi - p->lo);
 }
 
@@ -285,7 +317,7 @@ int fm1anx_ui_pot(fm1anx_ui_t *ui, int k, float pos)
     if (pos < 0.f) pos = 0.f;
     if (pos > 1.f) pos = 1.f;
     int slot = ui->half * 4 + k;
-    const prm_t *p = slot_prm(ui, slot);
+    prm_t pc; const prm_t *p = resolve(ui, slot, &pc) ? &pc : 0;
     float prev = ui->last_pot[k];
     ui->last_pot[k] = pos;
     if (!p) return 0;
@@ -328,7 +360,7 @@ static void src_name(int s, char *out, int len)
 
 void fm1anx_ui_label(const fm1anx_ui_t *ui, int slot, char *name, char *val, int n)
 {
-    const prm_t *p = slot_prm(ui, slot);
+    prm_t pc; const prm_t *p = resolve(ui, slot, &pc) ? &pc : 0;
     if (!p) { snprintf(name, (size_t)n, "--"); snprintf(val, (size_t)n, " "); return; }
     snprintf(name, (size_t)n, "%s", p->name);
     int raw = fm1anx_ui_get(ui, slot);
@@ -338,6 +370,8 @@ void fm1anx_ui_label(const fm1anx_ui_t *ui, int slot, char *name, char *val, int
         break;
     case FM_NOTE:   note_name(raw, val, n); break;
     case FM_FESW:   snprintf(val, (size_t)n, "%s", L_FESW[raw & 3]); break;
+    case FM_MXSET:  if (raw < 16) snprintf(val, (size_t)n, "%d", raw + 1); else snprintf(val, (size_t)n, "C%d", raw - 15); break;
+    case FM_FESET:  snprintf(val, (size_t)n, "%d", raw + 1); break;
     case FM_MXSRC:  src_name(raw, val, n); break;
     case FM_MXPAR:  snprintf(val, (size_t)n, "%s", fm1anx_perf_mx_name(raw)); break;
     case FM_CMXPAR: snprintf(val, (size_t)n, "%s", fm1anx_perf_mx_name(raw ? 46 + raw : 0)); break;
@@ -347,7 +381,7 @@ void fm1anx_ui_label(const fm1anx_ui_t *ui, int slot, char *name, char *val, int
         if (off >= 0)                               /* name it after the menu entry for that scene offset */
             for (int i = 0; i < NPAGES && nm[0] == 'o'; i++)
                 for (int j = 0; j < 8; j++)
-                    if (k_pages[i].p[j].area == AR_SCENE && k_pages[i].p[j].off == off) {
+                    if (k_pages[i].p[j].area == AR_SCENE && k_pages[i].p[j].fmt != FM_MXREF && k_pages[i].p[j].off == off) {
                         nm = k_pages[i].p[j].name; break;
                     }
         snprintf(val, (size_t)n, "%s", nm);

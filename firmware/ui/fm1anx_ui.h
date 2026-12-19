@@ -1,6 +1,7 @@
 /* fm1anx: menu model for the FM-1 panel, laid out the AN1x way.
  *
- * Every menu page holds 8 knob settings, like an AN1x edit page on its 8 knobs.
+ * Every menu page holds 8 knob settings: the AN1x's knob parameter groups (SYNC/FM, PEG/LFO, VCO1, VCO2,
+ * VCF, MIX/VCF, VCA) exactly, plus the AN1x Edit matrix (EDIT ROTARY menus) merged into 8-setting pages.
  * The FM-1 has 4 pots (K1-K4), so a page has two halves: A = settings 1-4, B = settings 5-8.
  *   - menu button:          first page of that section; pressed again: next page
  *   - SELECT (+1 / -1):     A -> B -> next page A ... (and back)
@@ -21,6 +22,7 @@ enum { FM1ANX_EDIT_S1 = 1, FM1ANX_EDIT_S2 = 2, FM1ANX_EDIT_BOTH = 3 };
 /* return flags of a value change */
 #define FM1ANX_UI_CHANGED 1     /* voice data changed (scene data is read live by the engine) */
 #define FM1ANX_UI_REFRESH 2     /* common/seq/matrix/FX changed: call fm1anx_perf_refresh() */
+#define FM1ANX_UI_VIEW    4     /* only the view changed (Set No / Track No cursor): redraw */
 
 typedef struct {
     an1x_voice_t *v;
@@ -28,6 +30,8 @@ typedef struct {
     int target;                 /* edit target for scene settings */
     uint8_t armed[4];           /* pot has picked up the current value */
     float last_pot[4];
+    uint8_t mx_set[2];          /* Ctrl Matrix "Set No" cursors (half A, half B): 0-15 scene sets, 16-17 common C1/C2 */
+    uint8_t fe_track;           /* Free EG "Track No" 0-3 */
 } fm1anx_ui_t;
 
 void fm1anx_ui_init(fm1anx_ui_t *ui, an1x_voice_t *v);

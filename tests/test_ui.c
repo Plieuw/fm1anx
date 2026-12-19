@@ -38,34 +38,42 @@ int main(void)
     fm1anx_ui_select(&ui, -1); fm1anx_ui_title(&ui, t, sizeof t); printf("wrap back: %s\n", t);
     CHECK(ui.page == fm1anx_ui_page_count(FM1ANX_BTN_OSC) - 1 && ui.half == 1, "select wraps");
 
-    /* VCF page A: cutoff on K2 with pickup */
+    /* VCF knob group, half B: K1 = VCF Cutoff (knob 5 on the AN1x), with pickup */
     fm1anx_ui_button(&ui, FM1ANX_BTN_VCF); while (ui.page) fm1anx_ui_button(&ui, FM1ANX_BTN_VCF);
-    int r = fm1anx_ui_pot(&ui, 1, 0.9f);
+    fm1anx_ui_select(&ui, 1);
+    int r = fm1anx_ui_pot(&ui, 0, 0.9f);
     CHECK(r == 0 && v.scene[0][AN1X_S_VCF_CUTOFF] == 64, "no jump before pickup");
-    r = fm1anx_ui_pot(&ui, 1, 0.3f);              /* crosses 64/127 */
+    r = fm1anx_ui_pot(&ui, 0, 0.3f);              /* crosses 64/127 */
     CHECK(r & FM1ANX_UI_CHANGED, "picked up after crossing");
     printf("cutoff after pickup: %d (scene2 %d)\n", v.scene[0][AN1X_S_VCF_CUTOFF], v.scene[1][AN1X_S_VCF_CUTOFF]);
     CHECK(v.scene[1][AN1X_S_VCF_CUTOFF] == 64, "S1 edit leaves scene 2");
-    fm1anx_ui_label(&ui, 2, nm, val, sizeof nm); printf("K3: %s = %s\n", nm, val);
+    fm1anx_ui_label(&ui, 5, nm, val, sizeof nm); printf("knob 6: %s = %s\n", nm, val);
     CHECK(!strcmp(val, "0"), "resonance shows offset 25 = 0");
 
     /* both scenes */
     fm1anx_ui_set_target(&ui, FM1ANX_EDIT_BOTH);
-    fm1anx_ui_set(&ui, 1, 100);
+    fm1anx_ui_set(&ui, 4, 100);
     CHECK(v.scene[0][AN1X_S_VCF_CUTOFF] == 100 && v.scene[1][AN1X_S_VCF_CUTOFF] == 100, "S1+2 edits both");
 
-    /* 2-byte value: FEG depth on B half slot 4 */
-    fm1anx_ui_set(&ui, 4, 128 + 40);
-    fm1anx_ui_label(&ui, 4, nm, val, sizeof nm); printf("%s = %s (bytes %d %d)\n", nm, val,
+    /* 2-byte value: FEG depth = knob 7 */
+    fm1anx_ui_set(&ui, 6, 128 + 40);
+    fm1anx_ui_label(&ui, 6, nm, val, sizeof nm); printf("%s = %s (bytes %d %d)\n", nm, val,
         v.scene[0][AN1X_S_FEG_DEPTH], v.scene[0][AN1X_S_FEG_DEPTH + 1]);
     CHECK(!strcmp(val, "40") && v.scene[0][AN1X_S_FEG_DEPTH] == 1 && v.scene[0][AN1X_S_FEG_DEPTH + 1] == 40, "2-byte FEG depth");
 
-    /* matrix page: knob 5 -> cutoff, needs refresh */
+    /* Ctrl Matrix (MOD page 3): Set No cursor, then Param / Source / Depth of that set */
     fm1anx_ui_set_target(&ui, FM1ANX_EDIT_S1);
-    fm1anx_ui_button(&ui, FM1ANX_BTN_MTX);
-    r = fm1anx_ui_set(&ui, 0, 111) | fm1anx_ui_set(&ui, 1, 34) | fm1anx_ui_set(&ui, 2, 64);
+    fm1anx_ui_button(&ui, FM1ANX_BTN_MOD); while (strcmp(fm1anx_ui_page_name(ui.btn, ui.page), "CTRL MATRIX")) fm1anx_ui_button(&ui, FM1ANX_BTN_MOD);
+    r = fm1anx_ui_set(&ui, 0, 4);                  /* Set No 5 */
+    CHECK(r == FM1ANX_UI_VIEW, "Set No only changes the view");
+    r = fm1anx_ui_set(&ui, 2, 111) | fm1anx_ui_set(&ui, 1, 34) | fm1anx_ui_set(&ui, 3, 64);
     CHECK(r & FM1ANX_UI_REFRESH, "matrix edit asks for refresh");
-    for (int s = 0; s < 3; s++) { fm1anx_ui_label(&ui, s, nm, val, sizeof nm); printf("MTX1 %s = %s\n", nm, val); }
+    CHECK(v.scene[0][AN1X_S_MATRIX + 12] == 111 && v.scene[0][AN1X_S_MATRIX + 13] == 34, "set 5 written");
+    for (int s = 0; s < 8; s++) { fm1anx_ui_label(&ui, s, nm, val, sizeof nm); printf("MTX %s = %s%s", nm, val, s == 3 ? "\n" : s == 7 ? "\n" : " | "); }
+    fm1anx_ui_set(&ui, 4, 16);                     /* half B cursor -> common C1 */
+    fm1anx_ui_set(&ui, 5, 4);                      /* Dly Return */
+    fm1anx_ui_label(&ui, 5, nm, val, sizeof nm); printf("C1 %s = %s\n", nm, val);
+    CHECK(v.common[0x15] == 4 && !strcmp(val, "Dly Return"), "common matrix via Set No C1");
 
     /* live: engine + perf follow the edits */
     static fm1anx_engine_t E; static fm1anx_fx_t F; static fm1anx_perf_t P;
@@ -81,18 +89,21 @@ int main(void)
     CHECK(P.arp_type == 19 && P.nheld == 1, "refresh keeps held notes");
     fm1anx_ui_label(&ui, 2, nm, val, sizeof nm); printf("ARP %s = %s\n", nm, val);
     fm1anx_ui_select(&ui, 1); fm1anx_ui_select(&ui, 1);       /* ARP B -> PLAY EF/SEQ A */
-    fm1anx_ui_label(&ui, 2, nm, val, sizeof nm); printf("PLAY EF %s = %s\n", nm, val);
+    fm1anx_ui_label(&ui, 3, nm, val, sizeof nm); printf("PLAY EF %s = %s\n", nm, val);
     CHECK(!strcmp(val, "120 BPM"), "tempo label");
 
-    /* Free EG track names come from the menu entries */
-    fm1anx_ui_button(&ui, FM1ANX_BTN_MTX); while (strcmp(fm1anx_ui_page_name(ui.btn, ui.page), "FE TRACKS")) fm1anx_ui_button(&ui, FM1ANX_BTN_MTX);
+    /* Free EG: Track No cursor; track param names come from the menu entries */
+    fm1anx_ui_button(&ui, FM1ANX_BTN_MTX);
+    fm1anx_ui_set(&ui, 4, 2);                      /* Track No 3 */
+    fm1anx_ui_set(&ui, 6, 3);
+    CHECK((v.common[0x61 + 4] & 3) == 3, "track 3 scene sw written");
     for (int d = 1; d <= 56; d++) {
-        fm1anx_ui_set(&ui, 0, d); fm1anx_ui_label(&ui, 0, nm, val, sizeof nm);
+        fm1anx_ui_set(&ui, 5, d); fm1anx_ui_label(&ui, 5, nm, val, sizeof nm);
         if (d >= 2) CHECK(strcmp(val, "off"), "every Free EG param has a name");
         if (d == 44) printf("FE param 44 = %s\n", val);
     }
 
-    printf("%d pages, %d settings per page\n", total, 8);
+    printf("%d pages, 8 settings per page\n", total);
     if (!fails) printf("all ui tests passed\n");
     return fails != 0;
 }
