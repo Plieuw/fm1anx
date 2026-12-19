@@ -6,7 +6,7 @@
  * See docs/FX.md for which AN1x parameters are decoded and which are estimates.
  * plieuwski
  */
-#include <math.h>
+#include "fm1anx_math.h"
 #include <string.h>
 #include "fm1anx_fx.h"
 

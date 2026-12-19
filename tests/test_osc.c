@@ -3,6 +3,7 @@
  * Checks: finite output, no DC, amplitude in range, and for saw/pulse the (era-level, bounded)
  * aliasing below 16 kHz via a direct DFT on non-harmonic bins.
  */
+#include <math.h>
 #include "../firmware/engine/fm1anx_engine.c"
 #include <stdio.h>
 

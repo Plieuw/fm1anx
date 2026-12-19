@@ -2,7 +2,7 @@
  * for how each AN1x parameter is mapped (and which mappings are estimates).
  * plieuwski
  */
-#include <math.h>
+#include "fm1anx_math.h"
 #include <string.h>
 #include "fm1anx_engine.h"
 
@@ -218,7 +218,7 @@ static void derive(block_p_t *b, const float *s, float sr)
     b->keytrk     = bip(s[AN1X_S_VCF_KEYTRK]);
     b->vcf_mod_oct= bip(s[AN1X_S_VCF_MOD]) * 4.f;
     b->aeg        = eg_coefs(s, AN1X_S_AEG_A, sr);
-    b->aeg.sus    = powf(b->aeg.sus, 1.8f);   /* AEG sustain 64 (from Init) recorded ~10.7 dB below the peak: level^1.8 */
+    b->aeg.sus    = b->aeg.sus > 0.f ? powf(b->aeg.sus, 1.8f) : 0.f;   /* AEG sustain 64 (from Init) recorded ~10.7 dB below the peak: level^1.8 */
     float vol     = uni(s[AN1X_S_VCA_VOLUME]);
     b->volume     = vol * vol;
     b->aeg_vel    = bip(s[AN1X_S_AEG_VEL]);

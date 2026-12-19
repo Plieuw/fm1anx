@@ -1,11 +1,12 @@
 CC ?= cc
-CFLAGS ?= -std=c99 -Wall -Wextra -O2
+CFLAGS ?= -std=c99 -Wall -Wextra -O2 -ffp-contract=off
+CFLAGS += -I base/include
 
 build/test_sysex: tests/test_sysex.c firmware/an1x/an1x_sysex.c firmware/an1x/an1x_sysex.h firmware/an1x/an1x_voice.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) -I firmware/an1x tests/test_sysex.c firmware/an1x/an1x_sysex.c -o $@
 
-ENGINE_SRC = firmware/engine/fm1anx_engine.c firmware/engine/fm1anx_fx.c firmware/engine/fm1anx_perf.c firmware/an1x/an1x_sysex.c
+ENGINE_SRC = firmware/engine/fm1anx_engine.c firmware/engine/fm1anx_fx.c firmware/engine/fm1anx_perf.c firmware/an1x/an1x_sysex.c firmware/an1x/an1x_init.c
 ENGINE_HDR = firmware/engine/fm1anx_engine.h firmware/engine/fm1anx_fx.h firmware/engine/fm1anx_perf.h firmware/an1x/an1x_voice.h
 
 build/render: tests/render.c $(ENGINE_SRC) $(ENGINE_HDR)
@@ -37,7 +38,7 @@ build/reso_demo: tests/reso_demo.c firmware/engine/fm1anx_engine.c firmware/engi
 	@mkdir -p build
 	$(CC) $(CFLAGS) -I firmware/an1x -I firmware/engine tests/reso_demo.c firmware/engine/fm1anx_engine.c -lm -o $@
 
-UI_SRC = firmware/ui/fm1anx_ui.c
+UI_SRC = firmware/ui/fm1anx_ui.c firmware/ui/fm1anx_fmt.c
 build/test_ui: tests/test_ui.c $(UI_SRC) firmware/ui/fm1anx_ui.h $(ENGINE_SRC) $(ENGINE_HDR)
 	@mkdir -p build
 	$(CC) $(CFLAGS) -Ifirmware/an1x -Ifirmware/engine -Ifirmware/ui -o $@ tests/test_ui.c $(UI_SRC) $(ENGINE_SRC) -lm

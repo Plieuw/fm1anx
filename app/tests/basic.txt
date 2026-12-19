@@ -1,0 +1,100 @@
+# fm1anx in the host simulator: python3 base/tools/build.py app --host, then
+#   app/build/host/fm1anx_host app/tests/basic.txt app/build/host
+wait 800
+shot boot.png
+expect voice 0
+expect view 0
+wav play.wav
+key 7 down
+wait 300
+expect sound 1
+shot home.png
+key 7 up
+wait 1200
+# menus: SEL = OSC, page VCO1 half A; SELECT to half B; pressed again: VCO2
+tap SEL
+wait 30
+expect view 1
+expect page 100
+spin SELECT 1
+wait 30
+expect page 101
+shot osc_b.png
+tap SEL
+wait 30
+expect page 110
+# ENV = VCF menu: K1..K4 are FEG; SELECT to B: K1 = cutoff
+tap ENV
+wait 30
+expect page 200
+spin SELECT 1
+spin K1 -2
+wait 30
+spin K1 -2
+wait 30
+spin K1 -2
+wait 30
+spin K1 -2
+wait 30
+spin K1 -2
+wait 30
+expect cutoff 100
+expect vdirty 1
+shot vcf.png
+# SCENE morph and a chord through the effects
+spin ALGO 32
+wait 30
+expect morph 32
+key 0 down
+key 4 down
+key 7 down
+wait 600
+expect sound 1
+key 0 up
+key 4 up
+key 7 up
+wait 300
+wavstop
+# HOME: QUICK, tap again: edit scene 2
+tap HOME
+wait 30
+expect view 0
+tap HOME
+wait 30
+expect target 2
+spin K1 20
+wait 30
+shot quick.png
+# arp on/off
+tap PLAY
+wait 30
+expect arp 1
+tap PLAY
+wait 30
+expect arp 0
+# store to A001, then reload it after a voice change
+tap SAVE
+wait 30
+expect view 2
+tap SAVE
+wait 300
+expect vdirty 0
+expect used0 1
+spin PRESET 1
+wait 400
+expect voice 1
+expect cutoff 110
+spin PRESET -1
+wait 400
+expect voice 0
+expect cutoff 100
+# octave and panic
+tap OCT+
+wait 30
+expect octave 1
+wait 3500
+reboot
+wait 800
+expect voice 0
+expect octave 1
+expect cutoff 100

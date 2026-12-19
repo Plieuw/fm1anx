@@ -1,7 +1,7 @@
 /* fm1anx_perf.c - see fm1anx_perf.h. Written from scratch.
  * plieuwski
  */
-#include <math.h>
+#include "fm1anx_math.h"
 #include <string.h>
 #include "fm1anx_perf.h"
 

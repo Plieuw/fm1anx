@@ -3,7 +3,7 @@
  * plieuwski */
 #include "fm1anx_ui.h"
 #include "fm1anx_perf.h"
-#include <stdio.h>
+#include "fm1anx_fmt.h"
 #include <string.h>
 
 enum { AR_NONE, AR_SCENE, AR_COMMON, AR_SEQ, AR_UI };
@@ -340,47 +340,47 @@ static const char *const k_btn_name[FM1ANX_BTN_COUNT] = { "FX", "OSC", "VCF", "M
 void fm1anx_ui_title(const fm1anx_ui_t *ui, char *out, int n)
 {
     static const char *const tgt[4] = { "", "S1", "S2", "S1+2" };
-    snprintf(out, (size_t)n, "%s %s  %c %d/%d  %s", k_btn_name[ui->btn], fm1anx_ui_page_name(ui->btn, ui->page),
+    fm1anx_snprintf(out, (size_t)n, "%s %s  %c %d/%d  %s", k_btn_name[ui->btn], fm1anx_ui_page_name(ui->btn, ui->page),
              ui->half ? 'B' : 'A', ui->page + 1, fm1anx_ui_page_count(ui->btn), tgt[ui->target & 3]);
 }
 
 static void note_name(int n, char *out, int len)
 {
     static const char *const nm[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
-    snprintf(out, (size_t)len, "%s%d", nm[n % 12], n / 12 - 2);      /* Yamaha: middle C (60) = C3 */
+    fm1anx_snprintf(out, (size_t)len, "%s%d", nm[n % 12], n / 12 - 2);      /* Yamaha: middle C (60) = C3 */
 }
 
 static void src_name(int s, char *out, int len)
 {
     static const char *const fixed[] = { "AT", "PB", "KeyTrk", "Velocity", "KeyRnd", "MW", "FV", "FC", "FS",
                                          "RbnX", "RbnZ" };
-    if (s == 0) snprintf(out, (size_t)len, "off");
-    else if (s <= 95) snprintf(out, (size_t)len, "CC%d", s);
-    else if (s <= 106) snprintf(out, (size_t)len, "%s", fixed[s - 96]);
-    else snprintf(out, (size_t)len, "Knob%d", s - 106);
+    if (s == 0) fm1anx_snprintf(out, (size_t)len, "off");
+    else if (s <= 95) fm1anx_snprintf(out, (size_t)len, "CC%d", s);
+    else if (s <= 106) fm1anx_snprintf(out, (size_t)len, "%s", fixed[s - 96]);
+    else fm1anx_snprintf(out, (size_t)len, "Knob%d", s - 106);
 }
 
 void fm1anx_ui_label(const fm1anx_ui_t *ui, int slot, char *name, char *val, int n)
 {
     prm_t pc; const prm_t *p = resolve(ui, slot, &pc) ? &pc : 0;
-    if (!p) { snprintf(name, (size_t)n, "--"); snprintf(val, (size_t)n, " "); return; }
-    snprintf(name, (size_t)n, "%s", p->name);
+    if (!p) { fm1anx_snprintf(name, (size_t)n, "--"); fm1anx_snprintf(val, (size_t)n, " "); return; }
+    fm1anx_snprintf(name, (size_t)n, "%s", p->name);
     int raw = fm1anx_ui_get(ui, slot);
     switch (p->fmt) {
     case FM_LIST:
-        snprintf(val, (size_t)n, "%s", raw >= p->lo && raw <= p->hi ? p->list[raw - p->lo] : "?");
+        fm1anx_snprintf(val, (size_t)n, "%s", raw >= p->lo && raw <= p->hi ? p->list[raw - p->lo] : "?");
         break;
     case FM_NOTE:   note_name(raw, val, n); break;
-    case FM_FESW:   snprintf(val, (size_t)n, "%s", L_FESW[raw & 3]); break;
+    case FM_FESW:   fm1anx_snprintf(val, (size_t)n, "%s", L_FESW[raw & 3]); break;
     case FM_ARPTYPE:
-        if (p->hi == 127) snprintf(val, (size_t)n, "C#1:Usr%03d", raw + 1);
-        else snprintf(val, (size_t)n, "%s", raw <= 29 ? L_ARPT[raw] : "?");
+        if (p->hi == 127) fm1anx_snprintf(val, (size_t)n, "C#1:Usr%03d", raw + 1);
+        else fm1anx_snprintf(val, (size_t)n, "%s", raw <= 29 ? L_ARPT[raw] : "?");
         break;
-    case FM_MXSET:  if (raw < 16) snprintf(val, (size_t)n, "%d", raw + 1); else snprintf(val, (size_t)n, "C%d", raw - 15); break;
-    case FM_FESET:  snprintf(val, (size_t)n, "%d", raw + 1); break;
+    case FM_MXSET:  if (raw < 16) fm1anx_snprintf(val, (size_t)n, "%d", raw + 1); else fm1anx_snprintf(val, (size_t)n, "C%d", raw - 15); break;
+    case FM_FESET:  fm1anx_snprintf(val, (size_t)n, "%d", raw + 1); break;
     case FM_MXSRC:  src_name(raw, val, n); break;
-    case FM_MXPAR:  snprintf(val, (size_t)n, "%s", fm1anx_perf_mx_name(raw)); break;
-    case FM_CMXPAR: snprintf(val, (size_t)n, "%s", fm1anx_perf_mx_name(raw ? 46 + raw : 0)); break;
+    case FM_MXPAR:  fm1anx_snprintf(val, (size_t)n, "%s", fm1anx_perf_mx_name(raw)); break;
+    case FM_CMXPAR: fm1anx_snprintf(val, (size_t)n, "%s", fm1anx_perf_mx_name(raw ? 46 + raw : 0)); break;
     case FM_FEPAR: {
         int off = fm1anx_perf_fe_offset(raw);
         const char *nm = "off";
@@ -390,18 +390,18 @@ void fm1anx_ui_label(const fm1anx_ui_t *ui, int slot, char *name, char *val, int
                     if (k_pages[i].p[j].area == AR_SCENE && k_pages[i].p[j].fmt != FM_MXREF && k_pages[i].p[j].off == off) {
                         nm = k_pages[i].p[j].name; break;
                     }
-        snprintf(val, (size_t)n, "%s", nm);
+        fm1anx_snprintf(val, (size_t)n, "%s", nm);
         break;
     }
-    case FM_TEMPO:  if (raw <= 39) snprintf(val, (size_t)n, "MIDI"); else snprintf(val, (size_t)n, "%d BPM", raw); break;
-    case FM_VELPCT: if (raw == 0) snprintf(val, (size_t)n, "real"); else snprintf(val, (size_t)n, "%d%%", raw); break;
+    case FM_TEMPO:  if (raw <= 39) fm1anx_snprintf(val, (size_t)n, "MIDI"); else fm1anx_snprintf(val, (size_t)n, "%d BPM", raw); break;
+    case FM_VELPCT: if (raw == 0) fm1anx_snprintf(val, (size_t)n, "real"); else fm1anx_snprintf(val, (size_t)n, "%d%%", raw); break;
     case FM_FELEN: {
         static const char *const bars[8] = { "1/2 bar", "1 bar", "1.5 bar", "2 bar", "3 bar", "4 bar", "6 bar", "8 bar" };
-        if (raw >= 2 && raw <= 9) snprintf(val, (size_t)n, "%s", bars[raw - 2]);
-        else if (raw <= 80) snprintf(val, (size_t)n, "%d.%ds", raw / 10, raw % 10);
-        else { int t = 80 + (raw - 80) * 5; snprintf(val, (size_t)n, "%d.%ds", t / 10, t % 10); }  /* 8.5..16 s */
+        if (raw >= 2 && raw <= 9) fm1anx_snprintf(val, (size_t)n, "%s", bars[raw - 2]);
+        else if (raw <= 80) fm1anx_snprintf(val, (size_t)n, "%d.%ds", raw / 10, raw % 10);
+        else { int t = 80 + (raw - 80) * 5; fm1anx_snprintf(val, (size_t)n, "%d.%ds", t / 10, t % 10); }  /* 8.5..16 s */
         break;
     }
-    default:        snprintf(val, (size_t)n, "%d", raw + p->disp); break;
+    default:        fm1anx_snprintf(val, (size_t)n, "%d", raw + p->disp); break;
     }
 }

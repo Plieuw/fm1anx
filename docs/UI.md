@@ -4,6 +4,8 @@ UI design for fm1anx on the M-VAVE FM-1. The **hardware layout** follows the pro
 (as in the InfeKt-FM1 firmware: 4 pots, K1–K4, 12 buttons, OCT−/OCT+, 27 keys F3–G5).
 The **structure** follows the Yamaha AN1x: two scenes with morph, VCO → VCF → VCA, PEG/LFO,
 Free EG, control matrix, arp/step SEQ, 4-block effects.
+On fm1-base K1–K4 are endless encoders, so no pickup is needed in the firmware (the pickup in `fm1anx_ui_pot` stays for
+pots); the firmware's control table is in FIRMWARE.md.
 Parameter names, ranges and order come from the AN1x Data List (see VOICE_FORMAT.md, PERFORMANCE.md).
 
 ```

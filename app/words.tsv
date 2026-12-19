@@ -1,0 +1,18 @@
+# fm1anx: words for a screen reader (fm1-reader): the text on the screen <TAB> what to say.
+# url: https://plieuw.github.io/fm1anx/words/
+FM1ANX	f m 1 a n x
+QUICK	quick, assign knobs
+STORE	store
+S1	scene 1
+S2	scene 2
+S1+2	both scenes
+VCF	filter
+VCA	amplifier
+VCO1	oscillator 1
+VCO2	oscillator 2
+FEG	filter envelope
+AEG	amp envelope
+PEG	pitch envelope
+LFO1	l f o 1
+LFO2	l f o 2
+BPM	b p m

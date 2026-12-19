@@ -1,0 +1,97 @@
+# fm1anx: the FM-1 firmware
+
+The engine, menus and SysEx receiver are joined to the FM-1 hardware in `app/`, on top of
+**fm1-base** (Charles Vestal) and its **felucca-bsp** HAL (Hügelton Instruments), included as the git submodule
+`base/`. Both are MPL-2.0 per file: their files keep that licence, fm1anx's own files are not forced under it.
+
+```
+app/app.c       the firmware: render, controls, screen, flash banks, SysEx
+app/app.h       the contract with the platform, flash layout
+app/fm1.toml    build settings (engine units compiled apart at -O2, packed RAM layout, BLE MIDI)
+app/tests/      host simulator scripts (basic.txt, sysex.txt)
+base/           fm1-base (submodule, with felucca-bsp inside)
+```
+
+## Building
+
+```
+git clone --recursive https://github.com/Plieuw/fm1anx && cd fm1anx
+make test                                   # engine, SysEx, menu tests (host cc)
+python3 base/tools/build.py app --host      # host simulator: app/build/host/fm1anx_host
+app/build/host/fm1anx_host app/tests/basic.txt app/build/host   # screens (PNG) and audio (WAV) there
+base/tools/setup_toolchain.sh               # JieLi toolchain + AC79 SDK files (Linux x86-64)
+python3 base/tools/build.py app             # the device build: app/build/fm1anx*.fwsc
+```
+
+The device build needs the JieLi toolchain (`jl-update.oss-cn-shenzhen.aliyuncs.com`, pinned in
+`base/tools/toolchain.lock`) and the AC79 SDK (`gitee.com/Jieli-Tech`; a Bluetooth build needs a whole checkout,
+`AC79_SDK=...`). Install the `.fwsc` like any fm1-base firmware.
+
+## Threads
+
+- **Audio interrupt** (`app_render`, 128 frames): reads MIDI in (omni: notes, CC, pitch bend, channel pressure,
+  clock/start/stop), takes the main loop's events, runs `fm1anx_perf_process` (engine + FX) and writes 24-bit stereo
+  with MASTER as gain.
+- **Main loop** (`app_frame`, ~60 Hz): keys, buttons, encoders, screen, flash. It never touches the engine directly:
+  note on/off, voice change, refresh, morph, assign knobs and panic go through a 64-entry event queue.
+- **USB interrupt** (`app_sysex_byte`): SysEx bytes into an 8 KiB ring; the main loop parses them.
+- **Overload** (`app_overload`): the render took over 90 % of its time → one voice is shed (8 down to 4 at most).
+
+Maths: the FM-1 links no libm, so the engine uses fm1-base's float `fastmath.h` everywhere (also in `make test` and
+the host renders), through `firmware/engine/fm1anx_math.h`. Menu texts use a small own `snprintf`
+(`firmware/ui/fm1anx_fmt.c`).
+
+## Memory
+
+| What | Where | Size |
+|---|---|---|
+| FX lines (delay, variation, reverb) | `.pool` | 275 KiB |
+| Screen canvas (bands of 240×80) | `.pool` | 37.5 KiB |
+| Engine, perf, 2 voice buffers, SysEx ring + buffer, sector buffer | `.bss` | ~23 KiB |
+| Bank A, 128 voices | flash data area `0x97000–0xC2000` | 3 voices per 4 KiB sector |
+| User step-SEQ patterns, 128 × 0x46 | flash `0xC2000–0xC5000` | read in place by the step SEQ |
+| Bank B, 64 voices | flash XDATA1 `0xE5000–0xFB000` | sector tails `0xF00–0xF07` kept erased |
+| Settings (octave, voice, assign knobs, BLE) | store object | |
+
+`ram_layout = "packed"`: RAM code, data and pool share one 464 KiB budget (the build checks it).
+Empty slots play the own init voice `Basic Saw` (`firmware/an1x/an1x_init.c`, written from the parameter meanings;
+no Yamaha voice data).
+
+## Controls
+
+| Control | HOME (QUICK) | Menu page | STORE |
+|---|---|---|---|
+| K1–K4 | assign knobs 1–4 / 5–8 | the 4 settings of the half shown | |
+| SELECT | knobs 1–4 ↔ 5–8 | half A → B → next page | |
+| ALGO = SCENE | morph scene 1 ↔ 2 (65 steps) | same | |
+| PRESET = VOICE | voice A001–A128, B001–B064 (loads after 150 ms rest) | same | destination |
+| FX SEL ENV LFO EDIT GLO ARP | menus FX, OSC, VCF, MOD, MTX, UTL, ARP (again: next page) | | cancel |
+| HOME | tap again: edit scene 1 ↔ 2 | back to HOME | cancel |
+| SAVE | STORE: PRESET picks the slot, SAVE writes | | write |
+| PLAY | arp/SEQ on/off (lit when on) | | |
+| SEQ | arpeggio ↔ step SEQ | | |
+| REC | hold on/off · held 1 s: Bluetooth on/off | | |
+| OCT− / OCT+ | octave ±2 · both: panic | | |
+
+Encoders turn ×4 when turned fast (3 or more detents in one frame). The keys send velocity, and the hardest-pressed
+key's pressure as channel aftertouch; both go out over USB and Bluetooth MIDI. The SAVE light means "edited, not
+stored" (`*` after the name).
+
+## SysEx in (USB)
+
+| Message | Goes to |
+|---|---|
+| user voice `11 nn 00` | slot nn+1 of the bank shown (A: 1–128, B: 1–64), in flash |
+| user pattern `01 nn 00` | pattern nn+1, in flash |
+| current buffer `10 xx 00` | the edit buffer (parts not sent stay) |
+
+A voice write erases one or two sectors (8–17 ms each, sound held). Sent faster than the flash takes them, the
+8 KiB ring overflows: the screen says `SYSEX TOO FAST`. An AN1x itself sends at MIDI speed (0.6 s a voice) and is
+fine; from a computer, leave ~50 ms between voices.
+
+## Not done yet / to check on the FM-1
+
+- CPU: 8 float voices + FX at 44.1 kHz on the 360 MHz pi32v2 is not measured yet. Overload sheds voices; if it does
+  often, `cpu_clock = 396` and the engine's o2 units in RAM (`PLAT_RAM_CODE`) are the next steps.
+- The UTL system pages (MIDI channel, SysEx device number) are not there yet: MIDI is omni, out on channel 1.
+- Voice naming in STORE, the step-SEQ editor and Free EG recording from the panel.
