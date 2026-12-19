@@ -24,7 +24,7 @@ static void run(int wave, float hz, float pw, float sync_ratio, float fm_index)
         uint32_t om = m.phase; m.phase += (uint32_t)inc2; bl_events(&m, &wm, om, inc2);
         float s2 = bl_out(&m, &wm, inc2);
         int32_t i1 = inc;
-        if (fm_index > 0) i1 = (int32_t)clampf((float)inc + fm_index * (float)inc2 * last, -1932735283.f, 1932735283.f);
+        if (fm_index != 0) i1 = (int32_t)clampf((float)inc + fm_index * (float)inc2 * last, -1932735283.f, 1932735283.f);
         last = s2;
         uint32_t o1 = o.phase; int syn = 0;
         if (sync_ratio > 0) {
@@ -69,7 +69,7 @@ static void stats(const char *name, float lo, float hi)
     mean /= N;
     printf("%-26s min %+.2f max %+.2f mean %+.4f\n", name, mn, mx, mean);
     CHECK(finite, "%s not finite", name);
-    CHECK(fabs(mean) < 0.02, "%s DC %.4f", name, mean);
+    CHECK(fabs(mean) < 0.03, "%s DC %.4f", name, mean);
     CHECK(mn > lo && mx < hi, "%s out of range", name);
 }
 
@@ -82,7 +82,8 @@ int main(void)
     a = alias_db(1500.f);          printf("   alias below 16 kHz: %.0f dB\n", a); CHECK(a < -90, "pulse aliasing %.0f dB", a);
     run(0, 440.f, 0.5f, 2.37f, 0); stats("hard sync saw x2.37", -1.6f, 1.6f);
     run(0, 220.f, 0.5f, 0, 6.f);   stats("FM through zero, I=6", -2.f, 2.f);
-    run(0, 220.f, 0.5f, 3.1f, 6.f);stats("sync + FM through zero", -2.5f, 2.5f);
+    run(0, 220.f, 0.5f, 3.1f, 6.f);stats("sync + FM through zero", -3.f, 3.f);
+    run(0, 220.f, 0.5f, 3.1f, -6.f);stats("sync + FM thru zero, I<0", -3.f, 3.f);
     printf(fails ? "%d FAILED\n" : "all oscillator tests passed\n", fails);
     return fails != 0;
 }

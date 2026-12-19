@@ -22,7 +22,7 @@ typedef struct {
     float acc;                   /* leaky integrator (BLIT -> waveform) */
     float buf[FM1ANX_BL_TAPS];   /* future impulse samples */
     uint8_t idx;
-    float lp;                    /* edge filter state */
+    float lp, lp2;               /* edge filter state (2 one-poles) */
     float last;                  /* last output (FM / ring source) */
     uint8_t fresh;               /* set integrator start value on next sample */
 } fm1anx_osc_t;

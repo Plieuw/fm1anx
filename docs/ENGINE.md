@@ -34,6 +34,7 @@ The scene layout and ranges come from the AN1x Data List (see VOICE_FORMAT.md). 
 | Algorithm | 0 FM to VCO1 without sync, 1 sync + FM on master and slave, 2 FM master, 3 FM slave | sure |
 | FM source 1 / 2 | depth × (fixed/PEG/FEG/LFO1/LFO2); modulator VCO2 / VCO1 / VCO1-sub / PEG / FEG / LFO1 / LFO2 | sure |
 | Sync pitch-mod switch | LFO1 pitch mod to master / slave / both | sure |
+| VCO waves / edge | saw (falling), pulse, saw2 (knee at PW), mix (ramp then flat), inner 1–3; edge = geometric harmonic rolloff to a sine, fundamental +8.8 dB at the dark end | measured (CALIBRATION.md), inner waves estimated |
 | VCO fine / PW / pmod | ±50 cents / 0–99 % / 2 bytes ±127 (quadratic up to 12 semitones) | range sure, curve estimated |
 | Resonance | 0x0D–0x7F = −12..+102 → ladder feedback via a table fitted to recordings (0: +0.5 dB bump, +50: +13 dB, +90: ~+30 dB, +102: self-oscillation, −12: negative feedback) | measured (CALIBRATION.md) |
 | FEG depth | 2 bytes −128..+127 → +127 = 15.9 octaves | measured, assumes depth was at max in the recording |

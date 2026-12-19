@@ -86,7 +86,7 @@ static inline float eg_tick(fm1anx_env_t *g, const eg_coef_t *c)
 /* --- per-block parameter set (derived from the blended scene) ----------- */
 typedef struct {
     int   wave, pwm_src;
-    float pitch_mul, edge_oct, pw, pwm_depth, pmod;   /* pmod in semitones at full LFO1 */
+    float pitch_mul, edge_r, edge_db, edge_g, pw, pwm_depth, pmod;   /* pmod in semitones at full LFO1 */
     float level;
 } vco_p_t;
 
@@ -102,11 +102,58 @@ typedef struct {
     float lfo1_hz, lfo2_hz;
 } block_p_t;
 
+static float edge_gain(float r)                  /* fundamental gain vs r (measured, linear interpolation) */
+{
+    static const float rr[8] = { 0.f, 0.386f, 0.605f, 0.753f, 0.867f, 0.92f, 0.947f, 1.f };
+    static const float gd[8] = { 8.8f, 8.7f, 8.4f, 7.9f, 6.9f, 5.6f, 4.3f, 0.f };
+    int i = 0; while (i < 6 && r > rr[i + 1]) i++;
+    float t = clampf((r - rr[i]) / (rr[i + 1] - rr[i]), 0.f, 1.f);
+    return exp2f((gd[i] + (gd[i + 1] - gd[i]) * t) * 0.16609640f);
+}
+
+/* per-block edge setup for one oscillator: closed-form smooth saw where it is band-limited enough,
+ * otherwise the BLIT wave through a one-pole matched to the rolloff */
+typedef struct { int closed; float r, lp, g; } edge_t;
+static edge_t edge_setup(const vco_p_t *p, float f, float sr)
+{
+    edge_t e; e.r = p->edge_r; e.g = p->edge_g; e.closed = 0; e.lp = 1.f;
+    float K = 0.45f * sr / fmaxf(fabsf(f), 1.f);                   /* harmonics below Nyquist */
+    if (p->wave == 0 && K * p->edge_db < -60.f) { e.closed = 1; return e; }   /* r^K < -60 dB */
+    /* two one-poles at kc*f: loss at harmonic 4 vs the fundamental = 3|db| (max ~24 dB), fundamental kept */
+    float target = -3.f * p->edge_db;
+    if (target > 0.05f) {
+        float lo = 0.05f, hi = 200.f;                               /* bisection on kc (harmonic number) */
+        for (int it = 0; it < 18; it++) {
+            float kc = sqrtf(lo * hi), l = 10.f * log10f((1.f + 16.f / (kc * kc)) / (1.f + 1.f / (kc * kc)));
+            if (2.f * l > target) lo = kc; else hi = kc;
+        }
+        float kc = sqrtf(lo * hi), fc = kc * fabsf(f);
+        if (fc < 0.45f * sr) {
+            e.lp = clampf(1.f - expf(-2.f * PI_F * fc / sr), 0.f, 1.f);
+            e.g *= 1.f + 1.f / (kc * kc);                            /* undo the 2-pole loss at the fundamental */
+        }
+    }
+    return e;
+}
+
+static inline float edge_closed(float r, uint32_t ph)      /* sum r^(k-1) sin(k phi)/k, scaled to a +-1 saw */
+{
+    float phi = (float)ph * (2.f * PI_F / 4294967296.f);
+    if (r < 1e-3f) return sinf(phi) * (2.f / PI_F);
+    return atan2f(r * sinf(phi), 1.f - r * cosf(phi)) * (2.f / PI_F) / r;
+}
+
 static void vco_params(vco_p_t *p, const float *s, int base, float lvl)
 {
     p->wave      = (int)s[base + AN1X_VCO_WAVE];
     p->pitch_mul = semis((s[base + AN1X_VCO_PITCH] - 64.f) + clampf(s[base + AN1X_VCO_FINE] - 64.f, -50.f, 50.f) * 0.01f);
-    p->edge_oct  = 1.f + uni(s[base + AN1X_VCO_EDGE]) * 8.f;          /* edge LPF at f0 * 2^edge_oct */
+    /* edge, fitted to an AN1x edge sweep: harmonic k falls by r^(k-1) (r = 1 at 127: plain wave, r -> 0: sine),
+     * and the fundamental rises up to +8.8 dB as the wave darkens. */
+    /* edge 100 (Init) -> -0.05 dB/harmonic (as recorded), edge 0 -> pure sine (-65 dB 2nd harmonic recorded);
+     * exponential in between: estimate */
+    p->edge_db   = fmaxf(-0.05f * exp2f((100.f - s[base + AN1X_VCO_EDGE]) * (1.f / 9.6f)), -80.f);
+    p->edge_r    = exp2f(p->edge_db * 0.16609640f);                /* 10^(dB/20) */
+    p->edge_g    = edge_gain(p->edge_r);
     p->pw        = clampf(s[base + AN1X_VCO_PW] / 128.f, 0.01f, 0.99f); /* 0-99 %, 64 = 50 % */
     p->pwm_depth = bip(s[base + AN1X_VCO_PWM_DEPTH]) * 0.45f;
     p->pwm_src   = (int)s[base + AN1X_VCO_PWM_SRC];
@@ -142,7 +189,7 @@ static void derive(block_p_t *b, const float *s, float sr)
     vco_params(&b->v1, s, AN1X_S_VCO1, uni(s[AN1X_S_VCO1_LEVEL]));
     vco_params(&b->v2, s, AN1X_S_VCO2, uni(s[AN1X_S_VCO2_LEVEL]));
     b->ring       = uni(s[AN1X_S_RING]);
-    b->noise      = uni(s[AN1X_S_NOISE]) * uni(s[AN1X_S_NOISE]);
+    b->noise      = uni(s[AN1X_S_NOISE]) * uni(s[AN1X_S_NOISE]) * 2.9f;   /* x sum of 4 uniforms: noise 127 ~13 dB over a saw */
     b->feedback   = uni(s[AN1X_S_VCA_FEEDBACK]) * 1.2f;   /* positive, loop gain stays below 1 at DC */
     b->feg        = eg_coefs(s, AN1X_S_FEG_A, sr);
     b->hpf_hz     = cut_hz(s[AN1X_S_HPF_CUTOFF]) * (s[AN1X_S_HPF_CUTOFF] > 0.5f ? 1.f : 0.f);
@@ -217,26 +264,34 @@ static void bl_init(void)
     bl_ready = 1;
 }
 
-/* waveform as slope (per full cycle) + up to two jumps at phase positions */
-typedef struct { float slope; int n; uint32_t pos[2]; float jump[2]; } wave_desc_t;
+/* waveform as slope (per full cycle) + up to two jumps at phase positions, plus an optional slope change at
+ * phase tw: slope + a1 before tw, slope + a2 after (a1*tw + a2*(1-tw) = 0). The slope is integrated, so the
+ * corner is naive (1/k^2 harmonics), the jumps are band-limited impulses.
+ * Shapes from AN1x recordings (Dec 2026): saw falls; saw2 = saw at PW 50 %; mix = falling ramp until PW,
+ * then flat (odd harmonics as the saw, even ones -7 dB), +1.9 dB louder than the saw; pulse +4.9 dB. */
+typedef struct { float slope; int n; uint32_t pos[2]; float jump[2]; uint32_t tw; float a1, a2, twf; } wave_desc_t;
 
 static wave_desc_t wave_desc(int wave, float pw)
 {
     wave_desc_t w; uint32_t pwp = (uint32_t)(pw * 4294967295.f);
+    memset(&w, 0, sizeof w);
     switch (wave) {
-    case 0:  w = (wave_desc_t){ 2.f, 1, {0, 0}, {-2.f, 0.f} }; break;               /* saw */
-    case 1:  w = (wave_desc_t){ 0.f, 2, {0, pwp}, {2.f, -2.f} }; break;             /* pulse */
-    case 2:  w = (wave_desc_t){ 1.92f, 2, {0, 0x80000000u}, {-1.2f, -0.72f} }; break; /* saw2 */
-    case 3:  w = (wave_desc_t){ 1.2f, 2, {0, pwp}, {0.f, -1.2f} }; break;           /* mix */
+    case 0:  w.slope = -2.f; w.n = 1; w.jump[0] = 2.f; break;                        /* saw (falling) */
+    case 1:  w.slope = 0.f; w.n = 2; w.pos[1] = pwp; w.jump[0] = 2.f; w.jump[1] = -2.f; break;   /* pulse */
+    case 2:  w.slope = -2.f; w.n = 1; w.jump[0] = 2.f;                               /* saw2: knee at PW */
+             w.tw = pwp; w.twf = pw; w.a1 = 2.f - 1.f / pw; w.a2 = 2.f - 1.f / (1.f - pw); break;
+    case 3: { const float G = 1.348f;                                                 /* mix */
+             w.slope = -0.9f * G; w.n = 2; w.pos[1] = pwp; w.jump[0] = 1.45f * G; w.jump[1] = -0.55f * G;
+             w.tw = pwp; w.twf = pw; w.a1 = 0.9f * G * (1.f - 1.f / pw); w.a2 = 0.9f * G; break; }
     default: {                                                                      /* innr1-3 */
              uint32_t k = (uint32_t)(0.25f * (float)(wave - 3) * 4294967295.f);
-             w = (wave_desc_t){ 1.2f, 2, {0, k}, {-0.6f, -0.6f} }; }
+             w.slope = 1.2f; w.n = 2; w.pos[1] = k; w.jump[0] = -0.6f; w.jump[1] = -0.6f; }
     }
     return w;
 }
 
 /* zero-mean waveform value at a phase (sync jumps, integrator start value).
- * Raw shape: r(x) = slope*x + jumps already passed (pos > 0); slope + all jumps = 0. */
+ * Raw shape: r(x) = slope*x + slope change + jumps already passed (pos > 0); slope + all jumps = 0. */
 static float wave_value(const wave_desc_t *w, uint32_t ph)
 {
     float x = (float)ph * (1.f / 4294967296.f);
@@ -246,6 +301,11 @@ static float wave_value(const wave_desc_t *w, uint32_t ph)
         float px = (float)w->pos[i] * (1.f / 4294967296.f);
         if (ph >= w->pos[i]) r += w->jump[i];
         mean += w->jump[i] * (1.f - px);
+    }
+    if (w->a1 != 0.f || w->a2 != 0.f) {                    /* triangle part of the slope change */
+        float t = w->twf;
+        r += x < t ? w->a1 * x : w->a1 * t + w->a2 * (x - t);
+        mean += w->a1 * t * t * 0.5f + w->a1 * t * (1.f - t) + w->a2 * (1.f - t) * (1.f - t) * 0.5f;
     }
     return r - mean;
 }
@@ -287,7 +347,8 @@ static inline void bl_events(fm1anx_osc_t *o, const wave_desc_t *w, uint32_t old
 
 static inline float bl_out(fm1anx_osc_t *o, const wave_desc_t *w, int32_t inc)
 {
-    o->buf[(o->idx + BL_D) & (FM1ANX_BL_TAPS - 1)] += w->slope * (float)inc * (1.f / 4294967296.f);
+    float sl = w->slope + (o->phase < w->tw ? w->a1 : w->a2);  /* a1 = a2 = 0 without a slope change */
+    o->buf[(o->idx + BL_D) & (FM1ANX_BL_TAPS - 1)] += sl * (float)inc * (1.f / 4294967296.f);
     o->acc = o->acc * LEAK + o->buf[o->idx];
     o->buf[o->idx] = 0.f;
     o->idx = (uint8_t)((o->idx + 1) & (FM1ANX_BL_TAPS - 1));
@@ -409,7 +470,7 @@ void fm1anx_init(fm1anx_engine_t *e, float sample_rate, int voices)
     e->sr = sample_rate; e->inv_sr = 1.f / sample_rate;
     e->nvoices = voices < 1 ? 1 : voices > FM1ANX_MAX_VOICES ? FM1ANX_MAX_VOICES : voices;
     e->noise = 0x12345678u; e->rng = 0x9E3779B9u;
-    e->out_gain = 0.3f; e->vol = 1.f;
+    e->out_gain = 0.077f; e->vol = 1.f;   /* AN1x gain staging: saw peak ~0.12, mixer ceiling ~1.0 (recordings) */
     e->split_note = 60;
     for (int i = 0; i < AN1X_SCENE_SIZE; i++) e->over[i] = -1;
     bl_init();
@@ -625,8 +686,7 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
         float fm_amt = b.fm_depth * (b.fm_src1 == 0 ? 1.f : mod_src(b.fm_src1, v->peg, fegl, l1v, l2, l2p, l2f));
         float fm_slow = b.fm_src2 >= 3 ? mod_src(b.fm_src2 - 2, v->peg, fegl, l1v, l2, l2p, l2f) : 0.f;   /* PEG/FEG/LFO1/LFO2 */
         int fm_to_master = b.alg == 1 || b.alg == 2, fm_to_slave = b.alg == 0 || b.alg == 1 || b.alg == 3;
-        float e1 = clampf(1.f - expf(-2.f * PI_F * f1 * sync_mul * exp2f(b.v1.edge_oct) * isr), 0.f, 1.f);
-        float e2 = clampf(1.f - expf(-2.f * PI_F * f2 * exp2f(b.v2.edge_oct) * isr), 0.f, 1.f);
+        edge_t ed1 = edge_setup(&b.v1, f1 * sync_mul, sr), ed2 = edge_setup(&b.v2, f2, sr);
         float hpf_g = b.hpf_hz > 0.f ? 1.f - expf(-2.f * PI_F * b.hpf_hz * isr) : 0.f;
 
         /* filter cutoff for this block */
@@ -654,7 +714,9 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
             v->o2.phase += (uint32_t)inc2;
             bl_events(&v->o2, &w2, o2, inc2);
             float s2 = bl_out(&v->o2, &w2, inc2);
-            v->o2.lp += (s2 - v->o2.lp) * e2; s2 = v->o2.lp;
+            if (ed2.closed) s2 = edge_closed(ed2.r, v->o2.phase);
+            else { v->o2.lp += (s2 - v->o2.lp) * ed2.lp; v->o2.lp2 += (v->o2.lp - v->o2.lp2) * ed2.lp; s2 = v->o2.lp2; }
+            s2 *= ed2.g;
 
             /* FM modulator (source 2): VCO2, VCO1 (self), VCO1 sub-octave, or a slow source */
             float fmod;
@@ -689,17 +751,21 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
             }
             if (!synced) { v->o1.phase += (uint32_t)i1; bl_events(&v->o1, &w1, o1, i1); }
             float s1 = bl_out(&v->o1, &w1, i1);
-            v->o1.lp += (s1 - v->o1.lp) * e1; s1 = v->o1.lp;
+            if (ed1.closed) s1 = edge_closed(ed1.r, v->o1.phase);
+            else { v->o1.lp += (s1 - v->o1.lp) * ed1.lp; v->o1.lp2 += (v->o1.lp - v->o1.lp2) * ed1.lp; s1 = v->o1.lp2; }
+            s1 *= ed1.g;
             v->o2.last = s2; v->o1.last = s1;
 
             /* mixer + VCA feedback */
-            /* saturating mixer accumulator: one VCO at full level uses 1/4 of the headroom; strong VCA feedback
-             * drives it into hard symmetric clipping (a square at the note pitch, +22 dB, as recorded on the AN1x) */
+            /* saturating mixer accumulator: headroom ~14x the rms of one full saw (AN1x: saw -29 dB rms, ceiling
+             * -6 dB peak); strong VCA feedback drives it into hard symmetric clipping, noise 127 sits ~13 dB over
+             * a saw (near-Gaussian, peaks reach the ceiling) */
             float mix = s1 * b.v1.level + s2 * b.v2.level + s1 * s2 * b.ring
-                      + white(&e->noise) * b.noise + v->fb * b.feedback;
+                      + (white(&e->noise) + white(&e->noise) + white(&e->noise) + white(&e->noise)) * b.noise
+                      + v->fb * b.feedback;
 
             /* DC cut (~10 Hz): ring mod of correlated VCOs and sync/FM produce DC; then the saturation */
-            { float y0 = mix - v->dc_x + 0.9987f * v->dc_y; v->dc_x = mix; v->dc_y = y0; mix = clampf(y0, -4.f, 4.f); }
+            { float y0 = mix - v->dc_x + 0.9987f * v->dc_y; v->dc_x = mix; v->dc_y = y0; mix = clampf(y0, -8.f, 8.f); }
 
             /* HPF (one-pole) */
             if (hpf_g > 0.f) { v->hpf += (mix - v->hpf) * hpf_g; mix -= v->hpf; }
@@ -716,7 +782,7 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
         }
         if (v->aeg.stage == 0) { v->note = -1; v->gate = 0; }
         /* denormal guard (see fm1anx_fx.c) */
-        float *st[] = { &v->o1.lp, &v->o2.lp, &v->hpf, &v->fb, &v->dc_x, &v->dc_y, &v->vcf.low, &v->vcf.band,
+        float *st[] = { &v->o1.lp, &v->o2.lp, &v->o1.lp2, &v->o2.lp2, &v->hpf, &v->fb, &v->dc_x, &v->dc_y, &v->vcf.low, &v->vcf.band,
                         &v->vcf.y[0], &v->vcf.y[1], &v->vcf.y[2], &v->vcf.y[3] };
         for (unsigned k = 0; k < sizeof st / sizeof st[0]; k++) if (fabsf(*st[k]) < 1e-15f) *st[k] = 0.f;
     }

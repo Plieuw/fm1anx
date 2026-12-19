@@ -17,6 +17,11 @@ cutoff 0, FEG depth +127, FEG sustain 0 (the decay sweeps) and attack 127 (the a
 | Init Bass (cutoff 62, res 0, C3) | −12 dB point ≈ 400 Hz, slope h2 −6, h3 −11, h4 −18, h6 −30 dB | cutoff map 7.6 Hz·2^(v·10.5/127); ours now 0 −6 −12 −19 −28 −33 dB |
 | res +102, VCA feedback 105 | +22 dB louder, symmetric clipping (odd harmonics), level falls as the filter closes | positive feedback into a saturating mixer (4× VCO headroom, after the DC cut) |
 | Init 1–8 | used as a check (envelopes, brightness) | |
+| waveforms saw / pulse / saw2 / mix (Init Normal, C4) | saw falls (ramp down, jump up); pulse +4.9 dB; saw2 identical to saw at PW 50 %; mix = falling ramp until PW, then flat (odd harmonics as the saw, even ones ~7 dB lower), +1.9 dB | saw polarity flipped; saw2 = saw with a knee at PW; mix rebuilt; slope changes are integrated (naive corner) |
+| saw edge sweep (manual) | harmonic k falls as r^(k-1) (geometric) from saw to a pure sine (2nd harmonic −65 dB); the fundamental rises +8.8 dB towards the sine | closed-form smooth saw (sum r^(k-1) sin kφ / k) where band-limited, else the BLIT wave through 2 one-poles; fundamental gain table; edge 100 = −0.05 dB/harmonic, edge 0 = sine, exponential in between (estimate) |
+| saw + noise 127 | noise ~13 dB louder than the saw, near-Gaussian, peaks at the mixer ceiling, flat to 16 kHz | noise = sum of 4 uniforms, gain 2.9 at 127; mixer ceiling 8 (~14× saw rms) |
+| all of the above | absolute levels: saw −29 dB rms, ceiling ~−6 dB peak | output gain 0.077: renders now sit at the same level as the recordings (saw −29.3 dB, VCA feedback −8.7, self-oscillation ≈ −19 dB) |
+| factory presets 2, 5, 7, 55, 57, 59, 80, 83, 85, 123 | Uni-Bass loop 2.18 s and Csus4 loop 2.00 s match; Terraform runs in keyboard mode 3 (pattern select): the AN1x plays a preset pattern chosen by the key, ours plays the voice's own pattern | preset seq patterns from the ROM are still to do |
 
 ## Still different / open
 
@@ -26,6 +31,8 @@ cutoff 0, FEG depth +127, FEG sustain 0 (the decay sweeps) and attack 127 (the a
 - EG curve between the measured points (attack 127, decay 92 and 127) is the exponential law t(v); more points
   (e.g. decay 32 and 64) would confirm it.
 - HPF uses the same cutoff map (not measured).
+- Edge on pulse/mix/saw2: no recording; they use the 2-pole approximation (pulse at edge 0 is dark, not a pure sine).
+- Step-SEQ pattern select (keyboard modes 2/3) needs the AN1x preset patterns from the ROM.
 
 Tools used (local, not in the repo): spectral peak tracking per 0.5 s, harmonic-amplitude response with the
 saw's 1/k removed, and renders of the same settings through the engine for side-by-side numbers.
