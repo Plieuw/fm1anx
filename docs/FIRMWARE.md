@@ -60,7 +60,8 @@ the host renders), through `firmware/engine/fm1anx_math.h`. Menu texts use a sma
 | Bank B, 64 voices | flash XDATA1 `0xE5000–0xFB000` | sector tails `0xF00–0xF07` kept erased |
 | Settings (octave, voice, assign knobs, BLE) | store object | |
 
-`ram_layout = "packed"`: RAM code, data and pool share one 464 KiB budget (the build checks it).
+`ram_layout = "packed"`: RAM code, data and pool share one 464 KiB budget (the build checks it). First device
+build (0.1-b2): image 278 KB, SRAM 451 KB of 475 KB used (pool 343 KB, .data+.bss 101 KB), 23 KB free.
 Empty slots play the own init voice `Basic Saw` (`firmware/an1x/an1x_init.c`, written from the parameter meanings;
 no Yamaha voice data).
 
