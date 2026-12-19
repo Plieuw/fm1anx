@@ -183,7 +183,8 @@ static void derive(block_p_t *b, const float *s, float sr)
     b->sync_depth = bip(s[AN1X_S_SYNC_DEPTH]) * 48.f;
     b->sync_src   = (int)s[AN1X_S_SYNC_SRC];
     b->sync_modsw = (int)s[AN1X_S_SYNC_MODSW];           /* pitch mod to 1 master, 2 slave, 3 both */
-    b->fm_depth   = bip(s[AN1X_S_FM_DEPTH]) * 4.f;       /* FM index, bipolar */
+    { float fd = bip(s[AN1X_S_FM_DEPTH]);                 /* FM index, bipolar; cubic: depth 9 barely moves the */
+      b->fm_depth = fd * fd * fd * 4.f; }                   /* carrier on the AN1x (curve still an estimate) */
     b->fm_src1    = (int)s[AN1X_S_FM_SRC1];              /* depth source: fixed, PEG, FEG, LFO1, LFO2 */
     b->fm_src2    = (int)s[AN1X_S_FM_SRC2];              /* modulator: VCO2, VCO1, VCO1-sub, PEG, FEG, LFO1, LFO2 */
     vco_params(&b->v1, s, AN1X_S_VCO1, uni(s[AN1X_S_VCO1_LEVEL]));
@@ -724,9 +725,11 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
             /* FM modulator (source 2): VCO2, VCO1 (self), VCO1 sub-octave, or a slow source */
             float fmod;
             switch (b.fm_src2) {
-            case 0:  fmod = v->o2.last; break;
-            case 1:  fmod = v->o1.last; break;
-            case 2:  v->subph += (uint32_t)(int32_t)sub_inc; fmod = (v->subph & 0x80000000u) ? -1.f : 1.f; break;
+            /* oscillator modulators are unipolar (0..1) on the AN1x: FM depth also raises the carrier pitch
+             * (recorded: the carrier peak climbs from 264 to 538 Hz over an FM-depth sweep) */
+            case 0:  fmod = 0.5f * (v->o2.last + 1.f); break;
+            case 1:  fmod = 0.5f * (v->o1.last + 1.f); break;
+            case 2:  v->subph += (uint32_t)(int32_t)sub_inc; fmod = (v->subph & 0x80000000u) ? 0.f : 1.f; break;
             default: fmod = fm_slow; break;
             }
             /* VCO1: linear FM on the integer phase increment (can go through zero) */
@@ -763,7 +766,9 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
             /* saturating mixer accumulator: headroom ~14x the rms of one full saw (AN1x: saw -29 dB rms, ceiling
              * -6 dB peak); strong VCA feedback drives it into hard symmetric clipping, noise 127 sits ~13 dB over
              * a saw (near-Gaussian, peaks reach the ceiling) */
-            float mix = s1 * b.v1.level + s2 * b.v2.level + s1 * s2 * b.ring
+            /* ring mod on unipolar oscillator signals ((s1+1)(s2+1) - 1): the AN1x recording keeps both
+             * fundamentals as loud as the difference tone; level -2.9 dB vs one saw */
+            float mix = s1 * b.v1.level + s2 * b.v2.level + (s1 * s2 + s1 + s2) * 0.47f * b.ring
                       + (white(&e->noise) + white(&e->noise) + white(&e->noise) + white(&e->noise)) * b.noise
                       + v->fb * b.feedback;
 
