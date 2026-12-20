@@ -13,6 +13,24 @@ int main(void)
 {
     static an1x_voice_t v; memset(&v, 0, sizeof v); v.have = 1;
     for (int sc = 0; sc < 2; sc++) { v.scene[sc][AN1X_S_VCF_CUTOFF] = 64; v.scene[sc][AN1X_S_RESONANCE] = 25; }
+    {   /* Free EG drawing: grid on the tempo, rendered into the AN1x's 192 steps, read back the same */
+        static fm1anx_fd_t d; uint8_t trk[192], back[192];
+        fm1anx_fd_init(&d);
+        CHECK(fm1anx_fd_segments(4, 3) == 16 && fm1anx_fd_segments(3, 2) == 6 && fm1anx_fd_segments(6, 9) == 128, "fe draw grid");
+        memset(trk, 128, sizeof trk);
+        fm1anx_fd_load(&d, trk, 16);
+        fm1anx_fd_shape(&d, FM1ANX_FD_SH_UP);
+        fm1anx_fd_render(&d, trk);
+        CHECK(trk[0] == 64 && trk[191] == 192 && trk[96] > 126 && trk[96] < 131, "fe draw ramp");
+        d.val[16] = 127; d.val[0] = -127; d.curve[0] = FM1ANX_FD_STEP; fm1anx_fd_render(&d, trk);
+        int ok = 1; for (int i = 0; i < 192; i++) ok &= trk[i] >= 1 && trk[i] <= 255;
+        CHECK(ok && trk[0] == 1 && trk[191] == 255 && trk[5] == 1, "fe draw range 1..255, step holds");
+        static fm1anx_fd_t e; fm1anx_fd_init(&e); fm1anx_fd_load(&e, trk, 16); fm1anx_fd_render(&e, back);
+        int same = 1; for (int k = 0; k <= 16; k++) same &= e.val[k] == d.val[k];
+        CHECK(same, "fe draw points read back from the steps");
+        d.slew = 127; fm1anx_fd_render(&d, back);
+        CHECK(back[100] != trk[100] || back[13] != trk[13], "fe draw slew smooths");
+    }
     v.common[0x10] = 120 >> 7; v.common[0x11] = 120 & 127;
     fm1anx_ui_t ui; fm1anx_ui_init(&ui, &v);
     char t[48], nm[16], val[16];

@@ -39,7 +39,7 @@ build/reso_demo: tests/reso_demo.c firmware/engine/fm1anx_engine.c firmware/engi
 	@mkdir -p build
 	$(CC) $(CFLAGS) -I firmware/an1x -I firmware/engine tests/reso_demo.c firmware/engine/fm1anx_engine.c -lm -o $@
 
-UI_SRC = firmware/ui/fm1anx_ui.c firmware/ui/fm1anx_fmt.c
+UI_SRC = firmware/ui/fm1anx_ui.c firmware/ui/fm1anx_fmt.c firmware/ui/fm1anx_fedraw.c
 build/test_ui: tests/test_ui.c $(UI_SRC) firmware/ui/fm1anx_ui.h $(ENGINE_SRC) $(ENGINE_HDR)
 	@mkdir -p build
 	$(CC) $(CFLAGS) -Ifirmware/an1x -Ifirmware/engine -Ifirmware/ui -o $@ tests/test_ui.c $(UI_SRC) $(ENGINE_SRC) -lm

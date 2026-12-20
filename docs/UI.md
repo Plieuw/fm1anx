@@ -195,3 +195,17 @@ SELECT steps through the halves and pages of every menu (8 settings per page), l
 banks A–F × 128, 16 white keys as steps.
 Changed for the AN1x: ALGO → **scene morph**, part A/B → **scene 1/2**, menu buttons → the AN1x sections, PLAY → ARP/SEQ ON,
 matrix and Free EG under EDIT, LAYER/SPLIT under UTL, and step SEQ/Free EG laid out the AN1x way.
+
+## 7b. FE DRAW (LFO › FE DRAW): drawing the Free EG, as AN1x Edit does
+
+| Knob | A | B |
+|---|---|---|
+| 1 | Point: the cursor on the grid | Grid: 1/2, 1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32 of a bar (Length in bars) or 4..64 points (Length in seconds) |
+| 2 | Value: the point, -127..+127 (the knob's move from the scene value) | Track No |
+| 3 | Curve to the next point: step, line, smooth, fast, slow | Shape: flat, ramp up/down, triangle, sine, square, random |
+| 4 | Slew: a lag of up to one grid step over the whole track | Param (the track's destination) |
+
+Every change is rendered straight into the track's 192 steps (1..255, 128 = no move): the voice stays AN1x data, for
+SysEx, AN1x Edit and the hardware. The points are the editor's view only; on opening a track they are read from the
+steps. A drawn value goes out as the destination's CC (scene value + point); after 400 ms rest the Free EG block
+(10 12 00) goes out over USB, so AN1x Edit or an AN1x follows.

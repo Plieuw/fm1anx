@@ -14,6 +14,7 @@
 #define FM1ANX_UI_H
 
 #include <stdint.h>
+#include "fm1anx_fedraw.h"
 #include "an1x_voice.h"
 
 enum { FM1ANX_BTN_FX, FM1ANX_BTN_OSC, FM1ANX_BTN_VCF, FM1ANX_BTN_MOD, FM1ANX_BTN_MTX, FM1ANX_BTN_UTL,
@@ -39,7 +40,11 @@ typedef struct {
     float last_pot[4];
     uint8_t mx_set[2];          /* Ctrl Matrix "Set No" cursors (half A, half B): 0-15 scene sets, 16-17 common C1/C2 */
     uint8_t fe_track;           /* Free EG "Track No" 0-3 */
+    fm1anx_fd_t fd;             /* Free EG drawing (FE DRAW page) */
 } fm1anx_ui_t;
+
+int fm1anx_ui_is_fedraw(const fm1anx_ui_t *ui);      /* the FE DRAW page is shown */
+int fm1anx_ui_fedraw_slot(const fm1anx_ui_t *ui, int slot);   /* which FE DRAW setting a slot is (0 point, 1 value, ...), -1 */
 
 void fm1anx_ui_init(fm1anx_ui_t *ui, an1x_voice_t *v);
 void fm1anx_ui_set_voice(fm1anx_ui_t *ui, an1x_voice_t *v);

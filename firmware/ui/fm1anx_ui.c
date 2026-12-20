@@ -8,7 +8,7 @@
 
 enum { AR_NONE, AR_SCENE, AR_COMMON, AR_SEQ, AR_UI };
 enum { FM_NUM, FM_LIST, FM_NOTE, FM_MXSRC, FM_MXPAR, FM_CMXPAR, FM_FEPAR, FM_TEMPO, FM_VELPCT, FM_FELEN, FM_FESW,
-       FM_MXSET, FM_MXREF, FM_FESET, FM_FEREF, FM_ARPTYPE };   /* cursor (Set No / Track No) and the slots it points at */
+       FM_MXSET, FM_MXREF, FM_FESET, FM_FEREF, FM_ARPTYPE, FM_FD };   /* cursor (Set No / Track No) and the slots it points at */
 
 typedef struct {
     const char *name;
@@ -142,6 +142,12 @@ static const page_t k_pages[] = {
         CF("Length", 0x5E, FM_FELEN, 0, 2, 96), C("Key Track", 0x5F, 0, 127, -64),
         { "Track No", AR_UI, 0, FM_FESET, 0, 0, 3, 1, 0 }, { "Param", AR_COMMON, 0, FM_FEREF, 0, 0, 0, 0, 0 },
         { "SceneSw", AR_COMMON, 1, FM_FEREF, 0, 0, 0, 0, 0 }, NONE } },
+    /* Free EG drawing (as AN1x Edit): points on a tempo grid, curves between, slew; rendered into the 192 steps */
+    { FM1ANX_BTN_MOD, LM, FM1ANX_GRP_MXV, FM1ANX_ROW_FREEEG, "FE DRAW", { { "Point", AR_UI, 0, FM_FD, 0, 0, 16, 0, 0 },
+        { "Value", AR_UI, 1, FM_FD, 0, -127, 127, 0, 0 }, { "Curve", AR_UI, 2, FM_FD, 0, 0, FM1ANX_FD_CURVES - 1, 0, 0 },
+        { "Slew", AR_UI, 3, FM_FD, 0, 0, 127, 0, 0 }, { "Grid", AR_UI, 4, FM_FD, 0, 0, FM1ANX_FD_GRIDS - 1, 0, 0 },
+        { "Track No", AR_UI, 0, FM_FESET, 0, 0, 3, 1, 0 }, { "Shape", AR_UI, 6, FM_FD, 0, 0, FM1ANX_FD_SHAPES - 1, 0, 0 },
+        { "Param", AR_COMMON, 0, FM_FEREF, 0, 0, 0, 0, 0 } } },
     /* VOICE ARPEGGIO/SEQ (Common, Arpeggio, Play EF) */
     { FM1ANX_BTN_ARP, LM, FM1ANX_GRP_MXV, FM1ANX_ROW_ARP, "ARP/SEQ", { CL("Arp/Seq", 0x50, 0, L_ONOFF), CL("Mode", 0x51, 0, L_ARPSEQ),
         CF("Type/No", 0x52, FM_ARPTYPE, 0, 0, 29), CL("KbdMode", 0x53, 0, L_KBD),
@@ -236,6 +242,8 @@ static int resolve(const fm1anx_ui_t *ui, int slot, prm_t *out)
         }
     } else if (out->fmt == FM_ARPTYPE) {
         out->hi = ui->v && ui->v->common[0x51] ? 127 : 29;     /* step SEQ: user pattern on C#1 (Usr001-128) */
+    } else if (out->fmt == FM_FD && out->off == 0) {
+        out->hi = ui->v ? fm1anx_fd_segments(ui->fd.grid, ui->v->common[0x5E]) : 16;
     } else if (out->fmt == FM_FEREF) {
         int which = out->off;
         out->off = (uint8_t)(0x60 + 2 * ui->fe_track + which);
@@ -284,10 +292,11 @@ void fm1anx_ui_init(fm1anx_ui_t *ui, an1x_voice_t *v)
 {
     memset(ui, 0, sizeof *ui);
     ui->v = v; ui->btn = -1; ui->page = 0; ui->target = FM1ANX_EDIT_S1; ui->mx_set[1] = 1;
+    fm1anx_fd_init(&ui->fd);
     for (int k = 0; k < 4; k++) ui->last_pot[k] = -1.f;
 }
 
-void fm1anx_ui_set_voice(fm1anx_ui_t *ui, an1x_voice_t *v) { ui->v = v; unarm(ui); }
+void fm1anx_ui_set_voice(fm1anx_ui_t *ui, an1x_voice_t *v) { ui->v = v; ui->fd.track = -1; unarm(ui); }
 
 void fm1anx_ui_button(fm1anx_ui_t *ui, int btn)
 {
@@ -314,9 +323,61 @@ void fm1anx_ui_set_target(fm1anx_ui_t *ui, int target)
 
 int fm1anx_ui_slot_used(const fm1anx_ui_t *ui, int slot) { return slot_prm(ui, slot) != 0; }
 
+static fm1anx_fd_t *fd_of(const fm1anx_ui_t *ui)     /* the drawing, looking at the current track */
+{
+    fm1anx_fd_t *d = (fm1anx_fd_t *)&ui->fd;
+    if (ui->v) fm1anx_fd_view(d, ui->v->free_eg, ui->fe_track & 3, ui->v->common[0x5E]);
+    return d;
+}
+
+static int fd_get(const fm1anx_ui_t *ui, int which)
+{
+    fm1anx_fd_t *d = fd_of(ui);
+    switch (which) {
+    case 0: return d->cur;
+    case 1: return d->val[d->cur];
+    case 2: return d->curve[d->cur < d->nseg ? d->cur : d->nseg - 1];
+    case 3: return d->slew;
+    case 4: return d->grid;
+    case 6: return d->shape;
+    default: return 0;
+    }
+}
+
+static int fd_set(fm1anx_ui_t *ui, int which, int raw)
+{
+    fm1anx_fd_t *d = fd_of(ui);
+    switch (which) {
+    case 0: d->cur = (uint8_t)raw; return FM1ANX_UI_VIEW;
+    case 4: d->grid = (uint8_t)raw; fd_of(ui); if (d->cur > d->nseg) d->cur = d->nseg; return FM1ANX_UI_VIEW;
+    case 1: d->val[d->cur] = (int8_t)raw; break;
+    case 2: d->curve[d->cur < d->nseg ? d->cur : d->nseg - 1] = (uint8_t)raw; break;
+    case 3: d->slew = (uint8_t)raw; break;
+    case 6: fm1anx_fd_shape(d, raw); break;
+    default: return 0;
+    }
+    fm1anx_fd_render(d, ui->v->free_eg + 192 * (ui->fe_track & 3));
+    return FM1ANX_UI_CHANGED;
+}
+
 static int ui_cursor_get(const fm1anx_ui_t *ui, const prm_t *p)
 {
+    if (p->fmt == FM_FD) return fd_get(ui, p->off);
     return p->fmt == FM_MXSET ? ui->mx_set[p->off & 1] : ui->fe_track;
+}
+
+int fm1anx_ui_is_fedraw(const fm1anx_ui_t *ui)
+{
+    const char *n = fm1anx_ui_page_name(ui->btn, ui->page), *f = "FE DRAW";
+    while (*n && *n == *f) { n++; f++; }
+    return *n == *f;
+}
+
+int fm1anx_ui_fedraw_slot(const fm1anx_ui_t *ui, int slot)
+{
+    prm_t pc;
+    if (!resolve(ui, slot, &pc) || pc.fmt != FM_FD) return -1;
+    return pc.off;
 }
 
 int fm1anx_ui_get(const fm1anx_ui_t *ui, int slot)
@@ -336,6 +397,7 @@ int fm1anx_ui_set(fm1anx_ui_t *ui, int slot, int raw)
     int flags = 0;
     if (p->area == AR_UI) {                         /* cursor: Set No / Track No */
         if (ui_cursor_get(ui, p) == raw) return 0;
+        if (p->fmt == FM_FD) return fd_set(ui, p->off, raw);
         if (p->fmt == FM_MXSET) ui->mx_set[p->off & 1] = (uint8_t)raw; else ui->fe_track = (uint8_t)raw;
         for (int k = 0; k < 4; k++) if (k != (slot & 3)) ui->armed[k] = 0;   /* the other pots now show other data */
         return FM1ANX_UI_VIEW;
@@ -426,6 +488,16 @@ void fm1anx_ui_label(const fm1anx_ui_t *ui, int slot, char *name, char *val, int
         break;
     case FM_MXSET:  if (raw < 16) fm1anx_snprintf(val, (size_t)n, "%d", raw + 1); else fm1anx_snprintf(val, (size_t)n, "C%d", raw - 15); break;
     case FM_FESET:  fm1anx_snprintf(val, (size_t)n, "%d", raw + 1); break;
+    case FM_FD:
+        switch (p->off) {
+        case 0:  fm1anx_snprintf(val, (size_t)n, "%d/%d", raw + 1, p->hi + 1); break;
+        case 1:  fm1anx_snprintf(val, (size_t)n, "%s%d", raw > 0 ? "+" : "", raw); break;
+        case 2:  fm1anx_snprintf(val, (size_t)n, "%s", fm1anx_fd_curve_name(raw)); break;
+        case 4:  fm1anx_snprintf(val, (size_t)n, "%s", fm1anx_fd_grid_name(raw, ui->v ? ui->v->common[0x5E] : 9)); break;
+        case 6:  fm1anx_snprintf(val, (size_t)n, "%s", fm1anx_fd_shape_name(raw)); break;
+        default: fm1anx_snprintf(val, (size_t)n, "%d", raw); break;
+        }
+        break;
     case FM_MXSRC:  src_name(raw, val, n); break;
     case FM_MXPAR:  fm1anx_snprintf(val, (size_t)n, "%s", fm1anx_perf_mx_name(raw)); break;
     case FM_CMXPAR: fm1anx_snprintf(val, (size_t)n, "%s", fm1anx_perf_mx_name(raw ? 46 + raw : 0)); break;
@@ -498,10 +570,11 @@ int fm1anx_ui_slot_info(const fm1anx_ui_t *ui, int slot, fm1anx_slot_info_t *o)
     o->scene = pc.area == AR_SCENE;
     o->off = pc.off;
     o->lo = pc.lo; o->hi = pc.hi;
-    o->list = pc.fmt != FM_NUM && pc.fmt != FM_TEMPO && pc.fmt != FM_VELPCT;
+    o->list = pc.fmt != FM_NUM && pc.fmt != FM_TEMPO && pc.fmt != FM_VELPCT && !(pc.fmt == FM_FD && (pc.off <= 1 || pc.off == 3));
     o->w2 = pc.w2;
     o->bipolar = pc.fmt == FM_NUM && pc.disp < 0 && -pc.disp > pc.lo && -pc.disp < pc.hi;
     o->center = o->bipolar ? -pc.disp : pc.lo;
+    if (pc.fmt == FM_FD && pc.off == 1) { o->bipolar = 1; o->center = 0; }
     if (pc.area == AR_UI) { o->s1 = o->s2 = ui_cursor_get(ui, &pc); o->scene = 0; }
     else if (o->scene) { o->s1 = read_raw(ui->v, &pc, 0); o->s2 = read_raw(ui->v, &pc, 1); }
     else o->s1 = o->s2 = read_raw(ui->v, &pc, 0);

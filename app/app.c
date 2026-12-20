@@ -729,6 +729,28 @@ static int enc_step(const fm1anx_ui_t *m, int slot, int e)    /* a fast turn mov
 
 static int key_meter(uint32_t now, uint32_t *bright, uint32_t *mid, uint32_t *dim);
 
+/* FE DRAW: a drawn point goes out at once as the parameter's CC (the scene value plus the point, as a knob move would),
+ * and once the drawing rests 400 ms the track goes out as the AN1x's Free EG block (10 12 00): AN1x Edit or an AN1x
+ * on USB follows */
+static uint32_t fd_at;
+static void fd_drawn(uint32_t now, int which)
+{
+    fd_at = now | 1u;
+    if (which != 1) return;
+    int t = ui.m.fe_track & 3, off = fm1anx_perf_fe_offset(vbuf[vcur].common[0x60 + 2 * t]), cc;
+    if (off < 0 || (cc = fm1anx_perf_cc_of(off)) <= 0) return;
+    int v = (int)vbuf[vcur].scene[ui.m.target == FM1ANX_EDIT_S2 ? 1 : 0][off] + ui.m.fd.val[ui.m.fd.cur];
+    v = v < 0 ? 0 : v > 127 ? 127 : v;
+    plat_midi_send(0x0Bu | 0xB0u << 8 | (uint32_t)cc << 16 | (uint32_t)v << 24, TO_USB | TO_BLE);
+}
+static void fd_sysex_poll(uint32_t now)
+{
+    if (!fd_at || now - fd_at < 400u) return;
+    fd_at = 0;
+    for (uint32_t i = 0; i < sx_req_n; i++) if (sx_req[i] == 204) return;
+    if (sx_req_n < sizeof sx_req / sizeof sx_req[0]) sx_req[sx_req_n++] = 204;
+}
+
 /* step SEQ: the first 16 keys are the 16 steps (as the AN1x's Knob Event view): a step with a note lit by its velocity
  * (loud bright, soft mid), a rest dim, past the pattern's length dark; the step playing flashes */
 static void seq_lights(uint32_t *bright, uint32_t *mid, uint32_t *dim)
@@ -851,7 +873,9 @@ static void input(void)
             int slot = ui.m.half * 4 + (int)k;
             if (!fm1anx_ui_slot_used(&ui.m, slot)) continue;
             ui.meter_slot = (int8_t)slot; ui.meter_n = (int8_t)k; ui.meter_quick = 0; ui.meter_t = now | 1u;
-            edited(fm1anx_ui_set(&ui.m, slot, fm1anx_ui_get(&ui.m, slot) + enc_step(&ui.m, slot, e)));
+            int fl = fm1anx_ui_set(&ui.m, slot, fm1anx_ui_get(&ui.m, slot) + enc_step(&ui.m, slot, e));
+            edited(fl);
+            if ((fl & FM1ANX_UI_CHANGED) && fm1anx_ui_fedraw_slot(&ui.m, slot) >= 0) fd_drawn(now, fm1anx_ui_fedraw_slot(&ui.m, slot));
             {                            /* as the AN1x: a knob move goes out as its CC (USB and Bluetooth, channel 1) */
                 fm1anx_slot_info_t k;
                 int cc;
@@ -1649,7 +1673,7 @@ static void revband_graph(int32_t x0, int32_t y0, int32_t w, int32_t h)
 }
 
 /* ---- FREE EG: the four tracks, the one being edited bold, the playhead ---- */
-static void freeeg_graph(int32_t x0, int32_t y0, int32_t w, int32_t h)
+static void freeeg_graph(int32_t x0, int32_t y0, int32_t w, int32_t h, int draw)
 {
     static const uint16_t tc[4] = { AN_LBLUE, RGB(46, 196, 132), G_ORNG, G_PINK };
     const uint8_t *c = vbuf[vcur].common, *fe = vbuf[vcur].free_eg;
@@ -1687,6 +1711,20 @@ static void freeeg_graph(int32_t x0, int32_t y0, int32_t w, int32_t h)
         const uint8_t *tr = fe + 192 * sel;
         float fp = pos * 191.f; int i0 = (int)fp, i1 = i0 < 191 ? i0 + 1 : 191;
         live_dot(x, yb - ((float)tr[i0] + ((float)tr[i1] - (float)tr[i0]) * (fp - (float)i0)) / 255.f * H, tc[sel]);
+    }
+    if (draw) {                                        /* FE DRAW: the points, the cursor */
+        const fm1anx_fd_t *d = &ui.m.fd;
+        int n = d->nseg ? d->nseg : 1;
+        for (int k = 0; k <= n; k++) {
+            float x = (float)x0 + 0.5f + (float)k / (float)n * (float)(w - 1), y = yb - (128.f + (float)d->val[k]) / 255.f * H;
+            if (k == d->cur) {
+                aa_seg(x, (float)y0 + 3.f, x, (float)(y0 + h) - 3.f, 1.2f, G_WHITE, 0.8f);
+                aa_disc(x, y, 4.5f, tc[sel], 0.35f); aa_disc(x, y, 2.6f, G_WHITE, 1.f);
+            } else if (n <= 64) aa_disc(x, y, n <= 32 ? 1.7f : 1.1f, G_WHITE, 0.85f);
+        }
+        { char b[24]; fm1anx_snprintf(b, (int)sizeof b, "%s %s", fm1anx_fd_grid_name(d->grid, c[0x5E]),
+                                      fm1anx_fd_curve_name(d->curve[d->cur < n ? d->cur : n - 1]));
+          int32_t tw = cv_text(-400, y0 + 2, &FONT_XS, b, G_TXT) + 400; glabel(x0 + w - tw - 6, y0 + 2, b, G_TXT); }
     }
     { char b[16]; fm1anx_snprintf(b, (int)sizeof b, "TRACK %d", sel + 1); glabel(x0 + 5, y0 + 2, b, tc[sel]); }
 }
@@ -1728,7 +1766,7 @@ static void morph_graph(int32_t x0, int32_t y0, int32_t w, int32_t h)
 }
 
 /* the pages that draw a graph in the small knobs' row (the other half is a SELECT away) */
-enum { GP_NONE, GP_VCF, GP_MIX, GP_VCA, GP_VAR, GP_EQ, GP_DLY, GP_REV, GP_REV2, GP_FEG, GP_MORPH };
+enum { GP_NONE, GP_VCF, GP_MIX, GP_VCA, GP_VAR, GP_EQ, GP_DLY, GP_REV, GP_REV2, GP_FEG, GP_MORPH, GP_FDRAW };
 static int str_is(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return *a == *b; }
 static int graph_page(void)
 {
@@ -1743,6 +1781,7 @@ static int graph_page(void)
     if (str_is(n, "REVERB")) return GP_REV;
     if (str_is(n, "DLY/REV 2")) return GP_REV2;
     if (str_is(n, "FREE EG")) return GP_FEG;
+    if (str_is(n, "FE DRAW")) return GP_FDRAW;
     if (str_is(n, "SCENE SETUP")) return GP_MORPH;
     return GP_NONE;
 }
@@ -1758,7 +1797,8 @@ static void draw_graph(int gp)
     case GP_DLY:   delay_graph(6, 3, 228, 36); break;
     case GP_REV:   reverb_graph(6, 3, 228, 36); break;
     case GP_REV2:  revband_graph(6, 3, 228, 36); break;
-    case GP_FEG:   freeeg_graph(6, 3, 228, 36); break;
+    case GP_FEG:   freeeg_graph(6, 3, 228, 36, 0); break;
+    case GP_FDRAW: freeeg_graph(6, 3, 228, 36, 1); break;
     case GP_MORPH: morph_graph(6, 3, 228, 36); break;
     default: break;
     }
@@ -1778,7 +1818,8 @@ static uint32_t graph_sig(int gp, uint32_t now)
     switch (gp) {
     case GP_VCF: case GP_MIX: case GP_VCA: moving = newest_voice() != 0; break;
     case GP_VAR: { int t = fx.s.var_type; moving = t != FX_VAR_PITCH && t != FX_VAR_EXCITER && t < FX_VAR_DIST; break; }
-    case GP_FEG:
+    case GP_FEG: case GP_FDRAW:
+        h = (h ^ ui.m.fd.cur) * 16777619u; h = (h ^ ui.m.fd.grid) * 16777619u;
         moving = newest_voice() != 0 || pf.fe_trig == 0;
         for (int i = 0; i < 0x300; i += 5) h = (h ^ vbuf[vcur].free_eg[i]) * 16777619u;
         break;
@@ -1910,6 +1951,8 @@ void app_frame(void)
     sysex_poll();
     speak();
     if (ui.qfollow && render_has_taken()) { ui.qfollow = 0; quick_follow(); ui.redraw = 1; }
+    if (!(ui.view == V_EDIT && fm1anx_ui_is_fedraw(&ui.m))) ui.m.fd.track = -1;   /* FE DRAW reads the track afresh */
+    fd_sysex_poll(now);
     sx_reply_next();
     sx_out_drain();
     if (pc_req && render_has_taken()) {                  /* program change */
