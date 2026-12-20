@@ -933,25 +933,98 @@ static const struct { uint16_t bg, fg, ring; } k_grp_col[] = {
 };
 static uint16_t knob_ring = AN_BLUE;   /* the value ring of the page shown (its panel colour) */
 
-static void dot(int32_t x, int32_t y, int32_t r, uint16_t c)
+/* --- vector drawing: everything antialiased, blended into the canvas (RGB565, byte-swapped as gfx.c keeps it) --- */
+static inline void px_mix(int32_t x, int32_t y, uint16_t c, float a)
 {
-    for (int32_t j = -r; j <= r; j++)
-        for (int32_t i = -r; i <= r; i++)
-            if (i * i + j * j <= r * r + r) cv_pset(x + i, y + j, c);
+    if (a <= 0.004f) return;
+    y += cv_oy;
+    if ((uint32_t)x >= cv_w || y < cv_y0 || y >= cv_y1) return;
+    uint16_t *p = &cv_px[(uint32_t)y * cv_w + (uint32_t)x];
+    if (a >= 0.996f) { *p = swap16(c); return; }
+    uint32_t d = swap16(*p), k = (uint32_t)(a * 256.f);
+    uint32_t r = (((d >> 11) & 31) * (256 - k) + ((c >> 11) & 31) * k) >> 8;
+    uint32_t g = (((d >> 5) & 63) * (256 - k) + ((c >> 5) & 63) * k) >> 8;
+    uint32_t b = ((d & 31) * (256 - k) + (c & 31) * k) >> 8;
+    *p = swap16((r << 11) | (g << 5) | b);
+}
+static inline float cov(float x) { return x <= 0.f ? 0.f : x >= 1.f ? 1.f : x; }
+
+/* a round-capped stroke from (x0,y0) to (x1,y1), w pixels wide */
+static void aa_seg(float x0, float y0, float x1, float y1, float w, uint16_t c, float alpha)
+{
+    float hw = w * 0.5f, dx = x1 - x0, dy = y1 - y0, l2 = dx * dx + dy * dy;
+    int32_t xa = (int32_t)((x0 < x1 ? x0 : x1) - hw - 1.f), xb = (int32_t)((x0 > x1 ? x0 : x1) + hw + 2.f);
+    int32_t ya = (int32_t)((y0 < y1 ? y0 : y1) - hw - 1.f), yb = (int32_t)((y0 > y1 ? y0 : y1) + hw + 2.f);
+    for (int32_t y = ya; y <= yb; y++)
+        for (int32_t x = xa; x <= xb; x++) {
+            float px = (float)x + 0.5f - x0, py = (float)y + 0.5f - y0;
+            float t = l2 > 1e-6f ? fm_clampf((px * dx + py * dy) / l2, 0.f, 1.f) : 0.f;
+            float ex = px - t * dx, ey = py - t * dy;
+            px_mix(x, y, c, cov(hw + 0.5f - fm_sqrtf(ex * ex + ey * ey)) * alpha);
+        }
 }
 
-/* an arc of the knob's 270-degree sweep, t0..t1 in 0..1 (0 = lower left, 1 = lower right), radius r, th pixels */
+static void aa_disc(float cx, float cy, float r, uint16_t c, float alpha)
+{
+    for (int32_t y = (int32_t)(cy - r - 1.f); y <= (int32_t)(cy + r + 1.f); y++)
+        for (int32_t x = (int32_t)(cx - r - 1.f); x <= (int32_t)(cx + r + 1.f); x++) {
+            float dx = (float)x + 0.5f - cx, dy = (float)y + 0.5f - cy;
+            px_mix(x, y, c, cov(r + 0.5f - fm_sqrtf(dx * dx + dy * dy)) * alpha);
+        }
+}
+
+static void aa_rrect(float x0, float y0, float w, float h, float r, uint16_t c, float alpha)
+{
+    for (int32_t y = (int32_t)y0; y < (int32_t)(y0 + h + 1.f); y++)
+        for (int32_t x = (int32_t)x0; x < (int32_t)(x0 + w + 1.f); x++) {
+            float px = (float)x + 0.5f, py = (float)y + 0.5f;
+            float qx = fm_clampf(px, x0 + r, x0 + w - r), qy = fm_clampf(py, y0 + r, y0 + h - r);
+            float dx = px - qx, dy = py - qy;
+            px_mix(x, y, c, cov(r + 0.5f - fm_sqrtf(dx * dx + dy * dy)) * alpha);
+        }
+}
+
+static void dot(int32_t x, int32_t y, int32_t r, uint16_t c) { aa_disc((float)x + 0.5f, (float)y + 0.5f, (float)r + 0.3f, c, 1.f); }
+
+static float fast_atan2(float y, float x)          /* |err| < 0.005 rad: plenty for a 4-pixel ring */
+{
+    float ax = x < 0.f ? -x : x, ay = y < 0.f ? -y : y, mx = ax > ay ? ax : ay, mn = ax > ay ? ay : ax;
+    if (mx < 1e-9f) return 0.f;
+    float a = mn / mx, s = a * a, r = ((-0.0464964749f * s + 0.15931422f) * s - 0.327622764f) * s * a + a;
+    if (ay > ax) r = 1.57079637f - r;
+    if (x < 0.f) r = 3.14159274f - r;
+    return y < 0.f ? -r : r;
+}
+
+/* an arc of the knob's 270-degree sweep, t0..t1 in 0..1 (0 = lower left, 1 = lower right), radius r, th pixels:
+ * antialiased on both edges and at both ends */
 static void arc(int32_t cx, int32_t cy, int32_t r, int32_t th, float t0, float t1, uint16_t c)
 {
     if (t1 < t0) { float x = t0; t0 = t1; t1 = x; }
     t0 = fm_clampf(t0, 0.f, 1.f); t1 = fm_clampf(t1, 0.f, 1.f);
-    float steps = (t1 - t0) * 4.71f * (float)(r + th) * 1.6f + 1.f;
-    for (int k = 0; k <= (int)steps; k++) {
-        float a = 2.356f + (t0 + (t1 - t0) * (float)k / steps) * 4.712f;
-        float cs = fm_cosf(a), sn = fm_sinf(a);
-        for (int32_t w = 0; w < th; w++)
-            cv_pset(cx + (int32_t)((float)(r + w) * cs + 0.5f), cy + (int32_t)((float)(r + w) * sn + 0.5f), c);
-    }
+    float fcx = (float)cx + 0.5f, fcy = (float)cy + 0.5f, ri = (float)r - 0.5f, ro = (float)(r + th) - 0.5f;
+    int32_t R = r + th + 1;
+    for (int32_t y = cy - R; y <= cy + R; y++)
+        for (int32_t x = cx - R; x <= cx + R; x++) {
+            float dx = (float)x + 0.5f - fcx, dy = (float)y + 0.5f - fcy, d2 = dx * dx + dy * dy;
+            if (d2 < (ri - 1.f) * (ri - 1.f) || d2 > (ro + 1.f) * (ro + 1.f)) continue;
+            float d = fm_sqrtf(d2), a = cov((d - ri) + 0.5f) * cov((ro - d) + 0.5f);
+            if (a <= 0.f) continue;
+            float an = fast_atan2(dy, dx) - 2.35619449f;
+            if (an < 0.f) an += 6.28318531f;
+            float t = an * (1.f / 4.71238898f);
+            if (t > 1.16667f) t -= 1.33333f;           /* just before the start: negative */
+            float len = 4.71238898f * d;
+            a *= cov((t - t0) * len + 0.5f) * cov((t1 - t) * len + 0.5f);
+            px_mix(x, y, c, a);
+        }
+}
+
+static void arc_pointf(int32_t cx, int32_t cy, float r, float t, float *x, float *y)
+{
+    float a = 2.356f + fm_clampf(t, 0.f, 1.f) * 4.712f;
+    *x = (float)cx + 0.5f + r * fm_cosf(a);
+    *y = (float)cy + 0.5f + r * fm_sinf(a);
 }
 
 static void arc_point(int32_t cx, int32_t cy, int32_t r, float t, int32_t *x, int32_t *y)
@@ -1036,12 +1109,12 @@ static void big_knob(int32_t cx, int32_t cy, int n, int slot, const char *label,
         float from = quick_v < 0 && k->bipolar ? knob_t(k, (float)k->center) : 0.f;
         arc(cx, cy, R, 4, from, base, knob_ring);
         if (quick_v < 0 && k->scene && !k->list && k->s1 != k->s2) {   /* what the scenes do: S1 blue .. S2 green, */
-            int32_t x, y;                                                /* the morph between them white */
+            float x, y;                                                  /* the morph between them white */
             float a = knob_t(k, (float)k->s1), b = knob_t(k, (float)k->s2), m = ui.morph_i / 64.f;
             arc(cx, cy, R + 6, 1, a < b ? a : b, a < b ? b : a, RGB(70, 92, 124));
-            arc_point(cx, cy, R + 6, a, &x, &y); dot(x, y, 2, AN_LBLUE);
-            arc_point(cx, cy, R + 6, b, &x, &y); dot(x, y, 2, MOD_GRN);
-            arc_point(cx, cy, R + 6, a + (b - a) * m, &x, &y); dot(x, y, 1, RGB(255, 255, 255));
+            arc_pointf(cx, cy, R + 6.5f, a, &x, &y); aa_disc(x, y, 2.f, AN_LBLUE, 1.f);
+            arc_pointf(cx, cy, R + 6.5f, b, &x, &y); aa_disc(x, y, 2.f, MOD_GRN, 1.f);
+            arc_pointf(cx, cy, R + 6.5f, a + (b - a) * m, &x, &y); aa_disc(x, y, 1.4f, RGB(255, 255, 255), 1.f);
         }
         float live;
         if (quick_v < 0 && live_of(k, &live)) {         /* modulation: the ring and where it is now */
@@ -1049,18 +1122,18 @@ static void big_knob(int32_t cx, int32_t cy, int n, int slot, const char *label,
             kmod[n].lo = live < kmod[n].lo ? live : kmod[n].lo + (live - kmod[n].lo) * 0.03f;
             kmod[n].hi = live > kmod[n].hi ? live : kmod[n].hi + (live - kmod[n].hi) * 0.03f;
             if (kmod[n].hi - kmod[n].lo > 0.6f) arc(cx, cy, R + 8, 2, knob_t(k, kmod[n].lo), knob_t(k, kmod[n].hi), MOD_GRN);
-            int32_t x, y;
-            arc_point(cx, cy, R + 2, knob_t(k, live), &x, &y);
-            dot(x, y, 2, kmod[n].hi - kmod[n].lo > 0.6f ? MOD_GRN : TXT);
+            float x, y;
+            arc_pointf(cx, cy, R + 2, knob_t(k, live), &x, &y);
+            aa_disc(x, y, 2.3f, kmod[n].hi - kmod[n].lo > 0.6f ? MOD_GRN : TXT, 1.f);
         } else {
-            int32_t x, y;
-            arc_point(cx, cy, R + 2, base, &x, &y);
-            dot(x, y, 2, TXT);
+            float x, y;
+            arc_pointf(cx, cy, R + 2, base, &x, &y);
+            aa_disc(x, y, 2.3f, TXT, 1.f);
         }
-        dot(cx, cy, 9, RGB(24, 34, 52));               /* the knob's cap */
-        int32_t x, y;
-        arc_point(cx, cy, 8, base, &x, &y);
-        cv_line(cx, cy, x, y, AN_LBLUE);
+        aa_disc((float)cx + 0.5f, (float)cy + 0.5f, 9.3f, RGB(24, 34, 52), 1.f);   /* the knob's cap */
+        float x, y;
+        arc_pointf(cx, cy, 7.5f, base, &x, &y);
+        aa_seg((float)cx + 0.5f, (float)cy + 0.5f, x, y, 1.6f, AN_LBLUE, 1.f);
     }
     text_center(cx, cy + 26, &FONT_XS, label, has || quick_v >= 0 ? TXT : TXT_DIM, 58);
     text_center(cx, cy + 41, &FONT_T, val, has || quick_v >= 0 ? AN_LBLUE : TXT_DIM, 58);
@@ -1176,10 +1249,12 @@ static void panel_strip(void)
     text_center(120, 61, &FONT_T, t, TXT_DIM, 228);
 }
 
-/* --- the VCF / MIXER / VCA pages draw what they set: the filter's response (with the live cutoff: FEG, LFO,
- * matrix) and the envelope's shape with where the last note's envelope is now */
+/* --- the graphs: the pages that shape the sound draw it, as vectors (antialiased strokes, soft fills, live dots).
+ * VCF: filter response + FEG, MIXER: filter, VCA: AEG, FX: one picture per effect type, FREE EG: the four tracks with
+ * the playhead, SCENE SETUP: the morph (scene 1, scene 2 and where the morph is between them). */
 extern float fm1anx_cut_range, fm1anx_cut_pivot;
 static float cut_hz_ui(float v) { return 7.6f * fm_exp2f(fm1anx_cut_pivot * (10.5f / 127.f) + (v - fm1anx_cut_pivot) * (fm1anx_cut_range / 127.f)); }
+static const uint8_t *edit_scene(void) { return vbuf[vcur].scene[ui.m.target == FM1ANX_EDIT_S2 ? 1 : 0]; }
 
 static const fm1anx_voice_t *newest_voice(void)
 {
@@ -1191,82 +1266,515 @@ static const fm1anx_voice_t *newest_voice(void)
     return n;
 }
 
-static void graph_frame(int32_t x, int32_t y, int32_t w, int32_t h)
+#define G_BG    RGB(13, 19, 31)
+#define G_GRID  RGB(30, 42, 60)
+#define G_TXT   RGB(110, 130, 160)
+#define G_WHITE RGB(255, 255, 255)
+#define G_ORNG  RGB(232, 150, 64)
+#define G_PINK  RGB(222, 112, 172)
+
+static float gy[240];          /* a curve: one y per column (float: the stroke sits between pixels) */
+static float gy2[240];
+
+static void graph_frame(float x, float y, float w, float h) { aa_rrect(x, y, w, h, 4.f, G_BG, 1.f); }
+static void gline_h(float x, float y, float w, uint16_t c) { aa_seg(x, y, x + w, y, 1.f, c, 0.7f); }
+static void gline_v(float x, float y, float h, uint16_t c) { aa_seg(x, y, x, y + h, 1.f, c, 0.7f); }
+static void glabel(int32_t x, int32_t y, const char *s, uint16_t c)
 {
-    cv_rect(x, y, w, h, RGB(16, 24, 38));
-    cv_rect(x, y + h - 1, w, 1, TRACK);
+    int32_t w = cv_text(-400, y, &FONT_XS, s, c) + 400;   /* measure off-canvas */
+    aa_rrect((float)x - 3.f, (float)y - 1.f, (float)w + 6.f, 11.f, 3.f, G_BG, 0.78f);
+    cv_text(x, y, &FONT_XS, s, c);
 }
 
+static inline float seg_d2(float px, float py, float ax, float ay, float bx, float by)
+{
+    float dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy, t = 0.f;
+    if (l2 > 1e-6f) t = fm_clampf(((px - ax) * dx + (py - ay) * dy) / l2, 0.f, 1.f);
+    float ex = px - ax - t * dx, ey = py - ay - t * dy;
+    return ex * ex + ey * ey;
+}
+
+/* the polyline through ys[0..n-1] (column i at x0+i+0.5) as one smooth stroke: every pixel takes its distance to the
+ * nearest piece, so the joints have no beads */
+static void aa_poly(const float *ys, int32_t x0, int n, float w, uint16_t c, float alpha)
+{
+    float hw = w * 0.5f, r = hw + 0.5f;
+    for (int i = 0; i < n; i++) {
+        float lo = ys[i], hi = ys[i];
+        for (int j = i - 2; j <= i + 2; j++) if (j >= 0 && j < n) { if (ys[j] < lo) lo = ys[j]; if (ys[j] > hi) hi = ys[j]; }
+        int32_t x = x0 + i;
+        for (int32_t y = (int32_t)(lo - r - 1.f); y <= (int32_t)(hi + r + 1.f); y++) {
+            float px = (float)x + 0.5f, py = (float)y + 0.5f, d2 = 1e9f;
+            for (int j = i - 2; j < i + 2; j++) {
+                if (j < 0 || j + 1 >= n) continue;
+                float e = seg_d2(px, py, (float)(x0 + j) + 0.5f, ys[j], (float)(x0 + j + 1) + 0.5f, ys[j + 1]);
+                if (e < d2) d2 = e;
+            }
+            if (n == 1) d2 = (py - ys[0]) * (py - ys[0]);
+            px_mix(x, y, c, cov(r - fm_sqrtf(d2)) * alpha);
+        }
+    }
+}
+
+/* the area between ys and base (or ys2 when given), fading from `fill` at the curve to a third of it */
+static void aa_fill(const float *ys, const float *ys2, float base, int32_t x0, int n, uint16_t c, float fill)
+{
+    for (int i = 0; i < n; i++) {
+        float a = ys[i], b = ys2 ? ys2[i] : base, top = a < b ? a : b, bot = a < b ? b : a, span = bot - top + 1.f;
+        for (int32_t y = (int32_t)top; y <= (int32_t)bot; y++) {
+            float cv = cov((float)(y + 1) - top) * cov(bot - (float)y);
+            float g = ys2 ? fill : fill * (1.f - 0.65f * ((float)y - top) / span);
+            px_mix(x0 + i, y, c, cv * g);
+        }
+    }
+}
+
+static void graph_curve(int32_t x0, int n, float base, uint16_t col, float fill)
+{
+    if (fill > 0.f) aa_fill(gy, 0, base, x0, n, col, fill);
+    aa_poly(gy, x0, n, 1.7f, col, 1.f);
+}
+
+static void live_dot(float x, float y, uint16_t c)
+{
+    aa_disc(x, y, 4.5f, c, 0.25f);
+    aa_disc(x, y, 2.2f, G_WHITE, 1.f);
+}
+
+/* log frequency axis 20 Hz .. 20 kHz: column -> Hz, Hz -> x */
+static inline float col_hz(int i, int n) { return 20.f * fm_exp2f((float)i / (float)(n - 1) * 9.9658f); }
+static inline float hz_x(float x0, int n, float f) { return x0 + 0.5f + fm_log2f(fm_clampf(f, 20.f, 20000.f) / 20.f) / 9.9658f * (float)(n - 1); }
+static inline float db_y(float y0, float h, float db, float top, float bot) { return y0 + 2.f + (top - fm_clampf(db, bot, top)) / (top - bot) * (h - 4.f); }
+static inline float to_db(float m2) { return 3.0103f * fm_log2f(m2 + 1e-12f); }   /* power ratio -> dB */
+
+static void freq_grid(float x0, float y0, int w, float h, float y0db)
+{
+    static const float fl[] = { 100.f, 1000.f, 10000.f };
+    for (int i = 0; i < 3; i++) gline_v(hz_x(x0, w, fl[i]), y0 + 2.f, h - 4.f, G_GRID);
+    if (y0db > y0 && y0db < y0 + h) gline_h(x0 + 2.f, y0db, (float)w - 4.f, G_GRID);
+}
+
+/* magnitude² of one of the FX biquads at f */
+static float bq_mag2(const fx_biquad_t *b, float f, float sr)
+{
+    float w = 6.2831853f * f / sr, c1 = fm_cosf(w), s1 = fm_sinf(w), c2 = fm_cosf(2.f * w), s2 = fm_sinf(2.f * w);
+    float nr = b->b0 + b->b1 * c1 + b->b2 * c2, ni = -(b->b1 * s1 + b->b2 * s2);
+    float dr = 1.f + b->a1 * c1 + b->a2 * c2, di = -(b->a1 * s1 + b->a2 * s2);
+    return (nr * nr + ni * ni) / (dr * dr + di * di + 1e-12f);
+}
+
+/* ---- VCF ---- */
+static const char *const k_vcf_name[] = { "LPF24", "LPF18", "LPF12", "BPF", "HPF12", "BEF" };
 static void filter_graph(int32_t x0, int32_t y0, int32_t w, int32_t h, uint16_t col)
 {
-    const uint8_t *sc = vbuf[vcur].scene[ui.m.target == FM1ANX_EDIT_S2 ? 1 : 0];
-    int type = sc[AN1X_S_VCF_TYPE];
+    const uint8_t *sc = edit_scene();
+    int type = sc[AN1X_S_VCF_TYPE] < 6 ? sc[AN1X_S_VCF_TYPE] : 0;
     float cut = eng.live_cutoff >= 0.f ? eng.live_cutoff : (float)sc[AN1X_S_VCF_CUTOFF];
     float fc = cut_hz_ui(cut), rr = ((float)sc[AN1X_S_RESONANCE] - 25.f) / 102.f;
-    float q = rr > 0.f ? 0.7f + rr * rr * 14.f : 0.7f + rr * 1.5f;   /* resonance as a peak */
+    float q = rr > 0.f ? 0.7f + rr * rr * 14.f : 0.7f + rr * 1.5f;
     float hpf = sc[AN1X_S_HPF_CUTOFF] ? cut_hz_ui(sc[AN1X_S_HPF_CUTOFF]) : 0.f;
-    graph_frame(x0, y0, w, h);
-    int32_t py = -1;
-    for (int32_t i = 0; i < w; i++) {
-        float f = 20.f * fm_exp2f((float)i / (float)(w - 1) * 9.97f);   /* 20 Hz .. 20 kHz */
-        float x = f / fc, x2 = x * x, d = (1.f - x2) * (1.f - x2) + x2 / (q * q);
-        float m2;
+    graph_frame((float)x0, (float)y0, (float)w, (float)h);
+    float base = (float)(y0 + h - 2), y0db = db_y((float)y0, (float)h, 0.f, 18.f, -42.f);
+    freq_grid((float)x0, (float)y0, w, (float)h, y0db);
+    for (int i = 0; i < w; i++) {
+        float x = col_hz(i, w) / fc, x2 = x * x, d = (1.f - x2) * (1.f - x2) + x2 / (q * q), m2;
         switch (type) {
-        case 0:  m2 = (1.f / d) / ((1.f - x2) * (1.f - x2) + x2 / 0.36f); break;   /* LPF24 */
-        case 1:  m2 = (1.f / d) / (1.f + x2); break;                                /* LPF18 */
-        case 2:  m2 = 1.f / d; break;                                               /* LPF12 */
-        case 3:  m2 = (x2 / (q * q)) / d; break;                                    /* BPF */
-        case 4:  m2 = x2 * x2 / d; break;                                           /* HPF12 */
-        default: m2 = (1.f - x2) * (1.f - x2) / d + 1e-6f; break;                   /* BEF */
+        case 0:  m2 = (1.f / d) / ((1.f - x2) * (1.f - x2) + x2 / 0.36f); break;
+        case 1:  m2 = (1.f / d) / (1.f + x2); break;
+        case 2:  m2 = 1.f / d; break;
+        case 3:  m2 = (x2 / (q * q)) / d; break;
+        case 4:  m2 = x2 * x2 / d; break;
+        default: m2 = (1.f - x2) * (1.f - x2) / d + 1e-6f; break;
         }
-        if (hpf > 0.f) { float xh = f / hpf; m2 *= xh * xh / (1.f + xh * xh); }
-        float db = 10.f * fm_log2f(m2 + 1e-9f) * 0.30103f;
-        int32_t y = y0 + (int32_t)((18.f - fm_clampf(db, -42.f, 18.f)) / 60.f * (float)(h - 2));
-        if (py >= 0) cv_line(x0 + i - 1, py, x0 + i, y, col); else cv_rect(x0 + i, y, 1, 1, col);
-        py = y;
+        if (hpf > 0.f) { float xh = col_hz(i, w) / hpf; m2 *= xh * xh / (1.f + xh * xh); }
+        gy[i] = db_y((float)y0, (float)h, to_db(m2), 18.f, -42.f);
     }
-    {                                                  /* the cutoff's place */
-        int32_t xc = x0 + (int32_t)(fm_log2f(fm_clampf(fc, 20.f, 20000.f) / 20.f) / 9.97f * (float)(w - 1));
-        cv_rect(xc, y0 + 1, 1, h - 2, RGB(70, 92, 124));
-    }
+    graph_curve(x0, w, base, col, 0.42f);
+    float xc = hz_x((float)x0, w, fc);
+    int ic = (int)(xc - (float)x0); ic = ic < 0 ? 0 : ic >= w ? w - 1 : ic;
+    live_dot(xc, gy[ic], col);
+    glabel(x0 + 5, y0 + 2, k_vcf_name[type], G_TXT);
 }
 
+/* ---- envelopes: attack bowed, decay / release exponential, as they sound ---- */
+static inline float eg_exp(float u) { return (fm_expf(-4.f * u) - 0.0183156f) * (1.f / 0.9816844f); }
 static void env_graph(int32_t x0, int32_t y0, int32_t w, int32_t h, int a_off, int feg, uint16_t col)
 {
-    const uint8_t *sc = vbuf[vcur].scene[ui.m.target == FM1ANX_EDIT_S2 ? 1 : 0];
+    const uint8_t *sc = edit_scene();
     float A = sc[a_off], D = sc[a_off + 1], S = sc[a_off + 2] / 127.f, R = sc[a_off + 3];
-    float wa = 4.f + A * 0.25f, wd = 4.f + D * 0.25f, wr = 4.f + R * 0.25f, ws = 18.f, tot = wa + wd + ws + wr;
-    float k = (float)(w - 4) / tot;
-    int32_t xa = x0 + 2, x1 = xa + (int32_t)(wa * k), x2 = x1 + (int32_t)(wd * k), x3 = x2 + (int32_t)(ws * k),
-            x4 = x3 + (int32_t)(wr * k), yb = y0 + h - 3, yt = y0 + 2, ys = yb - (int32_t)(S * (float)(yb - yt));
-    graph_frame(x0, y0, w, h);
-    cv_line(xa, yb, x1, yt, col); cv_line(x1, yt, x2, ys, col); cv_line(x2, ys, x3, ys, col); cv_line(x3, ys, x4, yb, col);
+    float wa = 3.f + A * 0.3f, wd = 3.f + D * 0.3f, wr = 3.f + R * 0.3f, ws = 16.f, tot = wa + wd + ws + wr;
+    float k = (float)(w - 6) / tot, xa = 3.f, x1 = xa + wa * k, x2 = x1 + wd * k, x3 = x2 + ws * k, x4 = x3 + wr * k;
+    float yb = (float)(y0 + h) - 3.f, yt = (float)y0 + 4.f, H = yb - yt;
+    graph_frame((float)x0, (float)y0, (float)w, (float)h);
+    gline_v((float)x0 + x1, (float)y0 + 3.f, (float)h - 6.f, G_GRID);
+    gline_v((float)x0 + x2, (float)y0 + 3.f, (float)h - 6.f, G_GRID);
+    gline_v((float)x0 + x3, (float)y0 + 3.f, (float)h - 6.f, G_GRID);
+    for (int i = 0; i < w; i++) {
+        float x = (float)i + 0.5f, l;
+        if (x < xa) l = 0.f;
+        else if (x < x1) { float u = (x - xa) / (x1 - xa); l = 1.f - (1.f - u) * (1.f - u); }
+        else if (x < x2) l = S + (1.f - S) * eg_exp((x - x1) / (x2 - x1));
+        else if (x < x3) l = S;
+        else if (x < x4) l = S * eg_exp((x - x3) / (x4 - x3));
+        else l = 0.f;
+        gy[i] = yb - l * H;
+    }
+    graph_curve(x0, w, yb, col, 0.38f);
     const fm1anx_voice_t *v = newest_voice();
     if (!v) return;
     const fm1anx_env_t *g = feg ? &v->feg : &v->aeg;
-    float l = fm_clampf(g->level, 0.f, 1.f);
-    int32_t px, py = yb - (int32_t)(l * (float)(yb - yt));
+    float l = fm_clampf(g->level, 0.f, 1.f), px;
     switch (g->stage) {
-    case 1:  px = xa + (int32_t)(l * (float)(x1 - xa)); break;
-    case 2:  px = x1 + (int32_t)((S < 1.f ? (1.f - l) / (1.f - S) : 1.f) * (float)(x2 - x1)); break;
-    case 3:  px = (x2 + x3) / 2; break;
-    case 4:  px = x3 + (int32_t)((S > 0.01f ? 1.f - fm_clampf(l / S, 0.f, 1.f) : 1.f) * (float)(x4 - x3)); break;
+    case 1:  px = xa + (1.f - fm_sqrtf(1.f - l)) * (x1 - xa); break;
+    case 2:  px = x1 + (S < 0.999f ? 1.f - fm_clampf((l - S) / (1.f - S), 0.f, 1.f) : 1.f) * (x2 - x1); break;
+    case 3:  px = (x2 + x3) * 0.5f; break;
+    case 4:  px = x3 + (S > 0.01f ? 1.f - fm_clampf(l / S, 0.f, 1.f) : 1.f) * (x4 - x3); break;
     default: return;
     }
-    dot(px, py, 2, RGB(255, 255, 255));
+    live_dot((float)x0 + px, yb - l * H, col);
 }
 
-/* on the VCF / MIXER / VCA pages the graphs take the small knobs' row (the other half is a SELECT away) */
+/* ---- FX ---- */
+static void say(int32_t x, int32_t y, const char *a, int v10, const char *unit)
+{
+    char b[24];
+    if (v10 >= 0) fm1anx_snprintf(b, (int)sizeof b, "%s %d.%d%s", a, v10 / 10, v10 % 10, unit);
+    else fm1anx_snprintf(b, (int)sizeof b, "%s", a);
+    glabel(x, y, b, G_TXT);
+}
+static const char *const k_var_name[] = { "Chorus1", "Chorus2", "Flanger", "Symphonic", "Phaser", "AutoPan", "RotarySp",
+                                          "PitchChng", "AuralExc", "Compress", "Wah", "Dist", "OverDrive", "AmpSim" };
+static float shape_ui(float x, float edge)
+{
+    float c = fm_clampf(x, -3.f, 3.f), s = c * (27.f + c * c) / (27.f + 9.f * c * c), hh = fm_clampf(x, -1.f, 1.f);
+    return s + (hh - s) * edge;
+}
+
+static void var_graph(int32_t x0, int32_t y0, int32_t w, int32_t h)
+{
+    int t = fx.s.var_type;
+    float ph = (float)(fx.lfo_ph >> 8) * (1.f / 16777216.f), mid = (float)y0 + (float)h * 0.5f;
+    uint16_t col = k_grp_col[FM1ANX_GRP_VCF].ring;
+    graph_frame((float)x0, (float)y0, (float)w, (float)h);
+    const char *nm = t >= 0 && t < 14 ? k_var_name[t] : "Var";
+    switch (t) {
+    case FX_VAR_CHORUS1: case FX_VAR_CHORUS2: case FX_VAR_FLANGER: case FX_VAR_SYMPHONIC:
+    case FX_VAR_AUTOPAN: case FX_VAR_ROTARY: {                 /* the LFO over two seconds, now at the left */
+        float cyc = fm_clampf(fx.v_rate * 2.f, 0.4f, 12.f), amp = fm_clampf(fx.v_depth, 0.05f, 1.f) * ((float)h * 0.36f);
+        int two = t == FX_VAR_SYMPHONIC || t == FX_VAR_AUTOPAN || t == FX_VAR_ROTARY;
+        gline_h((float)x0 + 3.f, mid, (float)w - 6.f, G_GRID);
+        for (int i = 0; i < w; i++) {
+            float u = (float)i / (float)w;
+            gy[i] = mid - amp * fm_sinf(6.2831853f * (ph + u * cyc));
+            gy2[i] = mid + amp * fm_sinf(6.2831853f * (ph + u * cyc));
+        }
+        if (two) { aa_fill(gy, gy2, 0.f, x0, w, col, 0.10f); aa_poly(gy2, x0, w, 1.4f, MOD_GRN, 0.9f); }
+        else aa_fill(gy, 0, mid, x0, w, col, 0.32f);
+        aa_poly(gy, x0, w, 1.7f, two ? AN_LBLUE : col, 1.f);
+        live_dot((float)x0 + 0.5f, gy[0], col);
+        say(x0 + 5, y0 + 2, nm, (int)(fx.v_rate * 10.f + 0.5f), "Hz");
+        break; }
+    case FX_VAR_PHASER: {                                       /* the notches, where the sweep has them now */
+        float s0 = fm_sinf(6.2831853f * ph);
+        float fp = 100.f * fm_exp2f(5.f * fm_clampf(fx.v_offset + 0.5f * fx.v_depth * s0, 0.f, 1.f));
+        int nst = fx.v_stages > 0 ? fx.v_stages : 8;
+        float y0db = db_y((float)y0, (float)h, 0.f, 3.f, -30.f);
+        freq_grid((float)x0, (float)y0, w, (float)h, y0db);
+        for (int i = 0; i < w; i++) {
+            float m = fm_cosf((float)nst * 0.5f * fast_atan2(col_hz(i, w), fp));
+            gy[i] = db_y((float)y0, (float)h, to_db(m * m), 3.f, -30.f);
+        }
+        graph_curve(x0, w, (float)(y0 + h - 2), col, 0.35f);
+        say(x0 + 5, y0 + 2, nm, (int)(fx.v_rate * 10.f + 0.5f), "Hz");
+        break; }
+    case FX_VAR_PITCH: {
+        float yz = mid, ys = mid - fm_clampf(fx.v_semis, -24.f, 24.f) * ((float)h * 0.4f / 24.f);
+        gline_h((float)x0 + 3.f, yz, (float)w - 6.f, G_GRID);
+        for (int i = 0; i < w; i++) { float u = fm_clampf(((float)i - 20.f) / 30.f, 0.f, 1.f); u = u * u * (3.f - 2.f * u); gy[i] = yz + (ys - yz) * u; }
+        graph_curve(x0, w, yz, col, 0.3f);
+        { char b[24]; fm1anx_snprintf(b, (int)sizeof b, "%s %s%d st", nm, fx.v_semis > 0.f ? "+" : "", (int)fx.v_semis); glabel(x0 + 5, y0 + 2, b, G_TXT); }
+        break; }
+    case FX_VAR_EXCITER: {
+        float fh = -fm_logf(1.f - fm_clampf(fx.v_hpf_k, 1e-4f, 0.999f)) * fx.sr / 6.2831853f, mix = fx.v_mix;
+        float y0db = db_y((float)y0, (float)h, 0.f, 12.f, -6.f);
+        freq_grid((float)x0, (float)y0, w, (float)h, y0db);
+        for (int i = 0; i < w; i++) { float x = col_hz(i, w) / fh, hp = x * x / (1.f + x * x), m = 1.f + mix * 2.f * hp; gy[i] = db_y((float)y0, (float)h, to_db(m * m), 12.f, -6.f); }
+        graph_curve(x0, w, y0db, col, 0.35f);
+        say(x0 + 5, y0 + 2, nm, -1, "");
+        break; }
+    case FX_VAR_COMP: case FX_VAR_COMP_DIST: {                  /* in -> out (dB), the level going in now */
+        float thr = 20.f * fm_log2f(fm_clampf(fx.v_thr, 1e-4f, 1.f)) * 0.30103f, ra = fx.v_ratio > 1.f ? fx.v_ratio : 1.f;
+        float lo = -54.f;
+        aa_seg((float)x0 + 3.f, (float)(y0 + h) - 3.f, (float)(x0 + w) - 3.f, (float)y0 + 3.f, 1.f, G_GRID, 0.8f);
+        for (int i = 0; i < w; i++) {
+            float in = lo + (float)i / (float)(w - 1) * -lo, out = in < thr ? in : thr + (in - thr) / ra;
+            gy[i] = db_y((float)y0, (float)h, out, 0.f, lo);
+        }
+        graph_curve(x0, w, (float)(y0 + h - 2), col, 0.3f);
+        float e = 20.f * fm_log2f(fm_clampf(fx.env, 1e-4f, 1.f)) * 0.30103f;
+        int ie = (int)((e - lo) / -lo * (float)(w - 1)); ie = ie < 0 ? 0 : ie >= w ? w - 1 : ie;
+        if (fx.env > 2e-3f) live_dot((float)(x0 + ie) + 0.5f, gy[ie], col);
+        { char b[24]; fm1anx_snprintf(b, (int)sizeof b, "%s %d:1", nm, (int)(ra + 0.5f)); glabel(x0 + 5, y0 + 2, b, G_TXT); }
+        break; }
+    case FX_VAR_WAH: case FX_VAR_WAH_DIST: {
+        float fc = fm_clampf(fx.bl_wah_f * fx.sr * 0.3183099f, 60.f, 12000.f), q = fx.v_q > 0.3f ? fx.v_q : 0.3f;
+        float y0db = db_y((float)y0, (float)h, 0.f, 18.f, -30.f);
+        freq_grid((float)x0, (float)y0, w, (float)h, y0db);
+        for (int i = 0; i < w; i++) { float x = col_hz(i, w) / fc, x2 = x * x, d = (1.f - x2) * (1.f - x2) + x2 / (q * q); gy[i] = db_y((float)y0, (float)h, to_db(x2 / d), 18.f, -30.f); }
+        graph_curve(x0, w, (float)(y0 + h - 2), col, 0.38f);
+        float xc = hz_x((float)x0, w, fc); int ic = (int)(xc - (float)x0); ic = ic < 0 ? 0 : ic >= w ? w - 1 : ic;
+        live_dot(xc, gy[ic], col);
+        say(x0 + 5, y0 + 2, t == FX_VAR_WAH ? nm : "Wah+Dist", -1, "");
+        break; }
+    default: {                                                  /* distortion: the transfer curve */
+        float dr = fx.v_drive, edge = fx.v_edge, cx = (float)x0 + (float)w * 0.5f, sx = (float)h * 0.42f;
+        gline_h((float)x0 + 3.f, mid, (float)w - 6.f, G_GRID);
+        gline_v(cx, (float)y0 + 3.f, (float)h - 6.f, G_GRID);
+        aa_seg(cx - sx, mid + sx, cx + sx, mid - sx, 1.f, G_GRID, 0.8f);
+        for (int i = 0; i < w; i++) {
+            float x = ((float)i + 0.5f - (float)w * 0.5f) / ((float)w * 0.5f) * 1.25f;
+            gy[i] = mid - shape_ui(dr * x * 0.6f, edge) * sx;
+        }
+        graph_curve(x0, w, mid, t == FX_VAR_DIST_ROT ? MOD_GRN : G_ORNG, 0.28f);
+        { char b[24]; fm1anx_snprintf(b, (int)sizeof b, "%s x%d", nm, (int)(dr + 0.5f)); glabel(x0 + 5, y0 + 2, b, G_TXT); }
+        break; }
+    }
+}
+
+static void eq_graph(int32_t x0, int32_t y0, int32_t w, int32_t h)
+{
+    static const uint16_t bc[3] = { AN_LBLUE, RGB(46, 196, 132), G_ORNG };
+    graph_frame((float)x0, (float)y0, (float)w, (float)h);
+    float y0db = db_y((float)y0, (float)h, 0.f, 15.f, -15.f);
+    freq_grid((float)x0, (float)y0, w, (float)h, y0db);
+    for (int i = 0; i < w; i++) {
+        float f = col_hz(i, w), m2 = 1.f;
+        for (int b = 0; b < 3; b++) if (fx.eq_on[b]) m2 *= bq_mag2(&fx.eq[0][b], f, fx.sr);
+        gy[i] = db_y((float)y0, (float)h, to_db(m2), 15.f, -15.f);
+    }
+    graph_curve(x0, w, y0db, k_grp_col[FM1ANX_GRP_VCF].ring, 0.35f);
+    for (int b = 0; b < 3; b++) {
+        float x = hz_x((float)x0, w, fx.s.eq_f[b]), y = db_y((float)y0, (float)h, fx.s.eq_g[b], 15.f, -15.f);
+        aa_disc(x, y, 3.6f, bc[b], 0.35f); aa_disc(x, y, 2.f, bc[b], 1.f);
+    }
+    glabel(x0 + 5, y0 + 2, "EQ", G_TXT);
+}
+
+static const char *const k_dly_name[] = { "Dly LCR", "Dly LR", "Echo", "Cross Dly", "Tempo Dly", "EarlyRef1", "EarlyRef2", "Gate Rev", "Rev Gate" };
+static void delay_graph(int32_t x0, int32_t y0, int32_t w, int32_t h)
+{
+    const fm1anx_fx_settings_t *s = &fx.s;
+    int t = s->dly_type;
+    float mid = (float)y0 + (float)h * 0.5f, hh = (float)h * 0.5f - 4.f, ms[4];
+    for (int i = 0; i < 4; i++) ms[i] = s->dly_ms[i] > 0.f ? s->dly_ms[i] : 0.f;
+    float mx = 1.f; for (int i = 0; i < 4; i++) if (ms[i] > mx) mx = ms[i];
+    float W = fm_clampf(mx * 4.5f, 150.f, 2400.f), fb = s->dly_fb, fb2 = s->dly_fb2, sx = ((float)w - 8.f) / W;
+    graph_frame((float)x0, (float)y0, (float)w, (float)h);
+    gline_h((float)x0 + 3.f, mid, (float)w - 6.f, G_GRID);
+#define TAP(MS, AMP, COL, DIR) do { float _m = (MS), _a = (AMP); if (_m >= 0.f && _m <= W && (_a > 0.03f || _a < -0.03f)) { \
+        float _x = (float)x0 + 4.f + _m * sx, _l = fm_sqrtf(_a < 0.f ? -_a : _a) * hh; \
+        if ((DIR) >= 0) aa_seg(_x, mid - 1.f, _x, mid - 1.f - _l, 2.f, COL, 1.f); \
+        if ((DIR) <= 0) aa_seg(_x, mid + 1.f, _x, mid + 1.f + _l, 2.f, COL, 1.f); } } while (0)
+    TAP(0.f, 1.f, G_GRID, 0);
+    switch (t) {
+    case 0: {                                                   /* LCR: three taps, then the FB delay's repeats */
+        TAP(ms[0], 0.9f, AN_LBLUE, 1); TAP(ms[1], 0.9f, MOD_GRN, -1); TAP(ms[2], s->dly_clevel, G_WHITE, 0);
+        float a = 0.9f; for (int k = 1; k < 24 && ms[3] > 1.f; k++) { a *= fb; TAP(ms[3] * (float)k, a, G_ORNG, 0); }
+        break; }
+    case 1: {
+        TAP(ms[0], 0.9f, AN_LBLUE, 1); TAP(ms[1], 0.9f, MOD_GRN, -1);
+        float a = 0.9f; for (int k = 1; k < 24 && ms[2] > 1.f; k++) { a *= fb; TAP(ms[0] + ms[2] * (float)k, a, AN_LBLUE, 1); TAP(ms[1] + (ms[3] > 1.f ? ms[3] : ms[2]) * (float)k, a, MOD_GRN, -1); }
+        break; }
+    case 2: case 3: {                                           /* echo / cross: L and R with their own feedback */
+        float a = 0.9f, b = 0.9f;
+        for (int k = 1; k < 24; k++) {
+            if (t == 3) { TAP(ms[0] * (float)k, a, (k & 1) ? AN_LBLUE : MOD_GRN, (k & 1) ? 1 : -1); a *= fb; }
+            else { TAP(ms[0] * (float)k, a, AN_LBLUE, 1); TAP(ms[2] * (float)k, b, MOD_GRN, -1); a *= fb; b *= fb2; }
+        }
+        break; }
+    case 4: { float a = 0.9f; for (int k = 1; k < 24; k++) { TAP(ms[0] * (float)k, a, (k & 1) ? AN_LBLUE : MOD_GRN, 0); a *= fb; } break; }
+    default: {                                                  /* early reflections / gate: a dense, short cluster */
+        uint32_t r = 12345u; float len = t >= 7 ? 260.f : 120.f; W = len * 1.6f; sx = ((float)w - 8.f) / W;
+        for (int k = 0; k < 28; k++) {
+            r = r * 1664525u + 1013904223u; float u = (float)(r >> 8) / 16777216.f, m = len * ((float)k + u) / 28.f;
+            float a = t == 8 ? 0.25f + 0.65f * (float)k / 28.f : t == 7 ? 0.85f : 0.9f * fm_expf(-2.5f * (float)k / 28.f);
+            TAP(m, a, (k & 1) ? AN_LBLUE : MOD_GRN, (k & 1) ? 1 : -1);
+        }
+        break; }
+    }
+#undef TAP
+    { char b[24]; int m = (int)(ms[0] + 0.5f); fm1anx_snprintf(b, (int)sizeof b, "%s %dms", t >= 0 && t < 9 ? k_dly_name[t] : "Delay", m); glabel(x0 + 5, y0 + 2, b, G_TXT); }
+}
+
+static const char *const k_rev_name[] = { "Hall1", "Hall2", "Hall3", "Room1", "Room2", "Stage1", "Stage2", "Plate", "WhiteRoom", "Tunnel", "Canyon", "Basement" };
+static void reverb_graph(int32_t x0, int32_t y0, int32_t w, int32_t h)
+{
+    const fm1anx_fx_settings_t *s = &fx.s;
+    float rt = fm_clampf(s->rev_time, 0.1f, 30.f), pd = s->rev_predelay_ms * 0.001f, W = fm_clampf(pd + rt * 1.15f, 0.3f, 32.f);
+    float yb = (float)(y0 + h) - 3.f, H = (float)h - 9.f, er = s->rev_er, diff = s->rev_diffusion;
+    float bt = 0.004f + (1.f - diff) * 0.05f;                    /* how fast the tail builds up */
+    graph_frame((float)x0, (float)y0, (float)w, (float)h);
+    for (int i = 0; i < w; i++) {
+        float tt = (float)i / (float)(w - 1) * W - pd, a = 0.f;
+        if (tt > 0.f) a = (1.f - 0.45f * er) * fm_exp2f(-9.966f * tt / rt) * (1.f - fm_expf(-tt / bt));
+        gy[i] = yb - a * H;
+    }
+    uint16_t col = s->rev_lpf_hz < 6000.f ? RGB(120, 170, 220) : AN_LBLUE;
+    graph_curve(x0, w, yb, col, 0.40f);
+    uint32_t r = 777u;                                            /* the early reflections */
+    for (int k = 0; k < 9 && er > 0.02f; k++) {
+        r = r * 1664525u + 1013904223u;
+        float tm = pd + 0.006f + 0.075f * ((float)k + (float)(r >> 8) / 16777216.f) / 9.f, a = er * (1.f - (float)k / 11.f);
+        float x = (float)x0 + 0.5f + tm / W * (float)(w - 1);
+        aa_seg(x, yb, x, yb - a * H * 0.9f, 1.4f, G_WHITE, 0.85f);
+    }
+    { char b[24]; int r10 = (int)(rt * 10.f + 0.5f); fm1anx_snprintf(b, (int)sizeof b, "%s %d.%ds", s->rev_type >= 0 && s->rev_type < 12 ? k_rev_name[s->rev_type] : "Reverb", r10 / 10, r10 % 10);
+      glabel(x0 + 5, y0 + 2, b, G_TXT); }
+}
+
+static void revband_graph(int32_t x0, int32_t y0, int32_t w, int32_t h)
+{
+    const fm1anx_fx_settings_t *s = &fx.s;
+    graph_frame((float)x0, (float)y0, (float)w, (float)h);
+    float y0db = db_y((float)y0, (float)h, 0.f, 3.f, -30.f);
+    freq_grid((float)x0, (float)y0, w, (float)h, y0db);
+    for (int i = 0; i < w; i++) {
+        float f = col_hz(i, w), xh = f / s->rev_hpf_hz, xl = f / s->rev_lpf_hz;
+        float m2 = (xh * xh / (1.f + xh * xh)) / (1.f + xl * xl);
+        gy[i] = db_y((float)y0, (float)h, to_db(m2), 3.f, -30.f);
+    }
+    graph_curve(x0, w, (float)(y0 + h - 2), AN_LBLUE, 0.35f);
+    { char b[24]; fm1anx_snprintf(b, (int)sizeof b, "Rev %dHz-%dk", (int)s->rev_hpf_hz, (int)(s->rev_lpf_hz / 1000.f + 0.5f)); glabel(x0 + 5, y0 + 2, b, G_TXT); }
+}
+
+/* ---- FREE EG: the four tracks, the one being edited bold, the playhead ---- */
+static void freeeg_graph(int32_t x0, int32_t y0, int32_t w, int32_t h)
+{
+    static const uint16_t tc[4] = { AN_LBLUE, RGB(46, 196, 132), G_ORNG, G_PINK };
+    const uint8_t *c = vbuf[vcur].common, *fe = vbuf[vcur].free_eg;
+    int sel = ui.m.fe_track & 3;
+    float yb = (float)(y0 + h) - 3.f, H = (float)h - 6.f;
+    graph_frame((float)x0, (float)y0, (float)w, (float)h);
+    gline_h((float)x0 + 3.f, yb - H * 0.5f, (float)w - 6.f, G_GRID);
+    for (int k = 1; k < 4; k++) gline_v((float)x0 + (float)w * (float)k / 4.f, (float)y0 + 3.f, (float)h - 6.f, G_GRID);
+    for (int pass = 0; pass < 2; pass++)
+        for (int t = 0; t < 4; t++) {
+            if ((t == sel) != (pass == 1)) continue;
+            int on = c[0x60 + 2 * t] != 0;
+            const uint8_t *tr = fe + 192 * t;
+            for (int i = 0; i < w; i++) {
+                float fp = (float)i / (float)(w - 1) * 191.f; int i0 = (int)fp, i1 = i0 < 191 ? i0 + 1 : 191; float fr = fp - (float)i0;
+                gy[i] = yb - ((float)tr[i0] + ((float)tr[i1] - (float)tr[i0]) * fr) / 255.f * H;
+            }
+            if (t == sel) { aa_fill(gy, 0, yb - H * 0.5f, x0, w, tc[t], 0.28f); aa_poly(gy, x0, w, 2.f, tc[t], 1.f); }
+            else aa_poly(gy, x0, w, 1.2f, tc[t], on ? 0.55f : 0.2f);
+        }
+    if (newest_voice() || pf.fe_trig == 0) {
+        float pos = fm_clampf((float)pf.fe_pos, 0.f, 1.f), x = (float)x0 + 0.5f + pos * (float)(w - 1);
+        aa_seg(x, (float)y0 + 3.f, x, (float)(y0 + h) - 3.f, 1.f, G_WHITE, 0.55f);
+        const uint8_t *tr = fe + 192 * sel;
+        float fp = pos * 191.f; int i0 = (int)fp, i1 = i0 < 191 ? i0 + 1 : 191;
+        live_dot(x, yb - ((float)tr[i0] + ((float)tr[i1] - (float)tr[i0]) * (fp - (float)i0)) / 255.f * H, tc[sel]);
+    }
+    { char b[16]; fm1anx_snprintf(b, (int)sizeof b, "TRACK %d", sel + 1); glabel(x0 + 5, y0 + 2, b, tc[sel]); }
+}
+
+/* ---- MORPH: scene 1 (blue) and scene 2 (green) across the sound's main values, the morph white between ---- */
+static const uint8_t k_morph_off[16] = {
+    AN1X_S_VCO1 + AN1X_VCO_EDGE, AN1X_S_VCO2 + AN1X_VCO_EDGE, AN1X_S_VCO1 + AN1X_VCO_PW, AN1X_S_SYNC_DEPTH,
+    AN1X_S_VCO1_LEVEL, AN1X_S_VCO2_LEVEL, AN1X_S_RING, AN1X_S_NOISE,
+    AN1X_S_HPF_CUTOFF, AN1X_S_VCF_CUTOFF, AN1X_S_RESONANCE, AN1X_S_FEG_D,
+    AN1X_S_AEG_A, AN1X_S_AEG_D, AN1X_S_AEG_R, AN1X_S_VCA_FEEDBACK };
+static void morph_graph(int32_t x0, int32_t y0, int32_t w, int32_t h)
+{
+    const uint8_t *s1 = vbuf[vcur].scene[0], *s2 = vbuf[vcur].scene[1];
+    float m = (float)ui.morph_i / 64.f, yb = (float)(y0 + h) - 3.f, H = (float)h - 7.f, step = (float)(w - 1) / 15.f;
+    static const struct { int a, b, g; } band[4] = { { 0, 3, FM1ANX_GRP_VCO }, { 4, 7, FM1ANX_GRP_VCF }, { 8, 11, FM1ANX_GRP_VCF }, { 12, 15, FM1ANX_GRP_VCA } };
+    graph_frame((float)x0, (float)y0, (float)w, (float)h);
+    for (int b = 0; b < 4; b++) {                                /* the panel sections behind */
+        float xa = (float)x0 + (float)band[b].a * step - step * 0.45f + 2.f, xb = (float)x0 + (float)band[b].b * step + step * 0.45f;
+        aa_rrect(xa < (float)x0 + 2.f ? (float)x0 + 2.f : xa, (float)y0 + 2.f, (xb > (float)(x0 + w) - 2.f ? (float)(x0 + w) - 2.f : xb) - xa, (float)h - 4.f, 3.f,
+                 k_grp_col[band[b].g].ring, b == 2 ? 0.07f : 0.11f);
+    }
+    float v1[16], v2[16];
+    for (int k = 0; k < 16; k++) { v1[k] = (float)s1[k_morph_off[k]] / 127.f; v2[k] = (float)s2[k_morph_off[k]] / 127.f; }
+    for (int i = 0; i < w; i++) {
+        float p = (float)i / step; int k = (int)p; if (k > 14) k = 14; float fr = p - (float)k;
+        gy[i] = yb - (v1[k] + (v1[k + 1] - v1[k]) * fr) * H;
+        gy2[i] = yb - (v2[k] + (v2[k + 1] - v2[k]) * fr) * H;
+    }
+    aa_fill(gy, gy2, 0.f, x0, w, G_WHITE, 0.08f);
+    aa_poly(gy, x0, w, 1.3f, AN_LBLUE, 0.9f);
+    aa_poly(gy2, x0, w, 1.3f, MOD_GRN, 0.9f);
+    for (int i = 0; i < w; i++) gy[i] = gy[i] + (gy2[i] - gy[i]) * m;
+    aa_poly(gy, x0, w, 2.2f, G_WHITE, 1.f);
+    for (int k = 0; k < 16; k++) {
+        float x = (float)x0 + 0.5f + (float)k * step, y = yb - (v1[k] + (v2[k] - v1[k]) * m) * H;
+        aa_disc(x, y, 1.8f, G_WHITE, 1.f);
+    }
+    { char b[16]; fm1anx_snprintf(b, (int)sizeof b, "MORPH %d%s", ui.morph_i * 100 / 64, "%"); glabel(x0 + 5, y0 + 2, b, G_TXT); }
+}
+
+/* the pages that draw a graph in the small knobs' row (the other half is a SELECT away) */
+enum { GP_NONE, GP_VCF, GP_MIX, GP_VCA, GP_VAR, GP_EQ, GP_DLY, GP_REV, GP_REV2, GP_FEG, GP_MORPH };
+static int str_is(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return *a == *b; }
 static int graph_page(void)
 {
-    if (ui.view != V_EDIT || ui.list || fm1anx_ui_is_matrix(&ui.m)) return 0;
+    if (ui.view != V_EDIT || ui.list) return GP_NONE;
     const char *n = fm1anx_ui_page_name(ui.m.btn, ui.m.page);
-    if (n[0] == 'V' && n[1] == 'C' && n[2] == 'F') return 1;
-    if (n[0] == 'M' && n[1] == 'I') return 2;
-    if (n[0] == 'V' && n[1] == 'C' && n[2] == 'A') return 3;
-    return 0;
+    if (str_is(n, "VCF")) return GP_VCF;
+    if (str_is(n, "MIXER")) return GP_MIX;
+    if (str_is(n, "VCA")) return GP_VCA;
+    if (str_is(n, "VARI EF")) return GP_VAR;
+    if (str_is(n, "EQ")) return GP_EQ;
+    if (str_is(n, "DELAY")) return GP_DLY;
+    if (str_is(n, "REVERB")) return GP_REV;
+    if (str_is(n, "DLY/REV 2")) return GP_REV2;
+    if (str_is(n, "FREE EG")) return GP_FEG;
+    if (str_is(n, "SCENE SETUP")) return GP_MORPH;
+    return GP_NONE;
 }
 
+static void draw_graph(int gp)
+{
+    switch (gp) {
+    case GP_VCF:   filter_graph(6, 3, 112, 36, k_grp_col[FM1ANX_GRP_VCF].ring); env_graph(122, 3, 112, 36, AN1X_S_FEG_A, 1, k_grp_col[FM1ANX_GRP_VCF].ring); break;
+    case GP_MIX:   filter_graph(6, 3, 228, 36, k_grp_col[FM1ANX_GRP_VCF].ring); break;
+    case GP_VCA:   env_graph(6, 3, 228, 36, AN1X_S_AEG_A, 0, k_grp_col[FM1ANX_GRP_VCA].ring); break;
+    case GP_VAR:   var_graph(6, 3, 228, 36); break;
+    case GP_EQ:    eq_graph(6, 3, 228, 36); break;
+    case GP_DLY:   delay_graph(6, 3, 228, 36); break;
+    case GP_REV:   reverb_graph(6, 3, 228, 36); break;
+    case GP_REV2:  revband_graph(6, 3, 228, 36); break;
+    case GP_FEG:   freeeg_graph(6, 3, 228, 36); break;
+    case GP_MORPH: morph_graph(6, 3, 228, 36); break;
+    default: break;
+    }
+}
+
+/* when to redraw: a moving graph at most every 50 ms, a still one when what it shows changed */
+static uint32_t graph_sig(int gp, uint32_t now)
+{
+    uint32_t h = 2166136261u;
+    const uint8_t *c = vbuf[vcur].common, *sc = edit_scene();
+    for (int i = 0x1A; i < 0x68; i++) h = (h ^ c[i]) * 16777619u;
+    for (int i = 0; i < 0x44; i++) h = (h ^ sc[i]) * 16777619u;
+    h = (h ^ (uint32_t)ui.morph_i) * 16777619u;
+    h = (h ^ (uint32_t)ui.m.fe_track) * 16777619u;
+    h = (h ^ (uint32_t)ui.m.target) * 16777619u;
+    int moving = 0;
+    switch (gp) {
+    case GP_VCF: case GP_MIX: case GP_VCA: moving = newest_voice() != 0; break;
+    case GP_VAR: { int t = fx.s.var_type; moving = t != FX_VAR_PITCH && t != FX_VAR_EXCITER && t < FX_VAR_DIST; break; }
+    case GP_FEG:
+        moving = newest_voice() != 0 || pf.fe_trig == 0;
+        for (int i = 0; i < 0x300; i += 5) h = (h ^ vbuf[vcur].free_eg[i]) * 16777619u;
+        break;
+    default: break;
+    }
+    if (moving) h ^= (now / 50u) * 2654435761u;
+    return h;
+}
 static void draw_lower(void)
 {
     char name[24], val[24];
@@ -1275,9 +1783,7 @@ static void draw_lower(void)
     cv_begin(240, 76, PANEL);
     cv_rect(8, 0, 224, 1, TRACK);
     int gp = graph_page();
-    if (gp == 1) { filter_graph(6, 3, 112, 36, k_grp_col[FM1ANX_GRP_VCF].ring); env_graph(122, 3, 112, 36, AN1X_S_FEG_A, 1, k_grp_col[FM1ANX_GRP_VCF].ring); }
-    else if (gp == 2) filter_graph(6, 3, 228, 36, k_grp_col[FM1ANX_GRP_VCF].ring);
-    else if (gp == 3) env_graph(6, 3, 228, 36, AN1X_S_AEG_A, 0, k_grp_col[FM1ANX_GRP_VCA].ring);
+    if (gp) draw_graph(gp);
     else for (int i = 0; i < 4; i++) {                 /* the other half, small */
         knob_label(half * 4 + i, name, val, &has, &k, &qv);
         small_knob(30 + 60 * i, 13, name, has, &k, qv);
@@ -1428,9 +1934,8 @@ void app_frame(void)
             }
             if (sig != last_sig) { last_sig = sig; draw_knobs(); }
             if (graph_page()) {                       /* the graphs move with the sound */
-                static int32_t last_g;
-                const fm1anx_voice_t *v = newest_voice();
-                int32_t g = (int32_t)(eng.live_cutoff * 4.f) * 131 + (v ? (int32_t)(v->aeg.level * 200.f) * 7 + (int32_t)(v->feg.level * 200.f) + v->aeg.stage * 1000 : -1);
+                static uint32_t last_g;
+                uint32_t g = graph_sig(graph_page(), now);
                 if (g != last_g) { last_g = g; draw_lower(); }
             }
         }
