@@ -19,7 +19,7 @@
 #define FM1ANX_FX_VAR_LEN 4096       /* chorus/flanger/pitch, ~85 ms */
 #endif
 #ifndef FM1ANX_FX_REV_LEN
-#define FM1ANX_FX_REV_LEN 60000      /* all reverb delay lines together */
+#define FM1ANX_FX_REV_LEN 30000      /* all reverb delay lines together (the reverb runs at half rate) */
 #endif
 
 typedef struct { int16_t *buf; uint32_t len, w; } fx_line_t;
@@ -70,6 +70,10 @@ typedef struct {
     int16_t rev_mem[FM1ANX_FX_REV_LEN];
     fx_line_t rl[14];
     float rev_bw, rev_damp_st[2], rev_tank_fb[2], rev_lfo, rev_hp[2], rev_lp[2];
+    float rsr, rev_in, rev_out[2], rev_mid[2];        /* the reverb at half rate: its rate, input sum, outputs */
+    int   rev_ph;
+    uint16_t rev_tap[14];                             /* reverb output taps (samples)*/
+    uint8_t eq_on[3];                                 /* EQ bands with gain (the flat ones skipped) */
     float rev_size, rev_decay, rev_damp_k, rev_er_gain, rev_diff_in, rev_diff_tank;
     /* precomputed coefficients (fm1anx_fx_apply) */
     float k_rev_hg, k_rev_lg;

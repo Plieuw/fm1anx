@@ -235,6 +235,7 @@ $("send").addEventListener("click", async () => {
     if (a && a.kind === 1) { ok++; answering = true; log(`${a.code ? "B" : "A"}${String(a.nn + 1).padStart(3, "0")}  ${name10(m)}  stored`, "ok"); }
     else if (a && a.kind === 2) { ok++; answering = true; log(`pattern ${a.nn + 1} stored`, "ok"); }
     else if (a && a.kind === 3) { ok++; answering = true; log("edit buffer loaded", "ok"); }
+    else if (a && a.kind === 4) { answering = true; log("AN1x system settings: skipped (FM1ANX keeps its own)", "ok"); }
     else if (a && a.kind === 0x7E) { bad++; answering = true; log("FM1ANX: too fast, it dropped bytes. Waiting, then going on more slowly.", "bad"); await sleep(1000); }
     else if (a && a.kind === 0x7F) { bad++; answering = true; log(`${describe(m)} ${name10(m)}: refused, ${ERR[a.code] || "code " + a.code}`, "bad"); }
     else {

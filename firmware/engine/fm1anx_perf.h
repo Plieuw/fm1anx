@@ -65,6 +65,12 @@ typedef struct {
     /* free EG */
     double fe_pos; int fe_dir, fe_pass, fe_done;
     float fx_base_dly, fx_base_rev;    /* effect returns from the patch (matrix adds to these) */
+    /* the effects run one render block behind the voices (on the second core beside its voices, when there is one):
+     * the dry signal waits in a ring, the effects take the block FM1ANX_BLOCK samples back */
+    float dry_l[2 * FM1ANX_BLOCK], dry_r[2 * FM1ANX_BLOCK];
+    float wet_l[FM1ANX_BLOCK], wet_r[FM1ANX_BLOCK];
+    uint32_t dry_w;
+    int fx_m;
 } fm1anx_perf_t;
 
 void fm1anx_perf_init(fm1anx_perf_t *pf, fm1anx_engine_t *e, fm1anx_fx_t *fx, float sample_rate);

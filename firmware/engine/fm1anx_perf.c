@@ -639,6 +639,18 @@ static void modulate(fm1anx_perf_t *pf, int n)
 }
 
 /* --- process ------------------------------------------------------------------------------ */
+/* the effects' share of a block (runs on the second core when there is one): the dry block FM1ANX_BLOCK samples back */
+#define DRY_MASK (2u * FM1ANX_BLOCK - 1u)
+static void fx_post(void *ctx)
+{
+    fm1anx_perf_t *pf = ctx;
+    int m = pf->fx_m;
+    uint32_t r = pf->dry_w - (uint32_t)FM1ANX_BLOCK;
+    float il[FM1ANX_BLOCK], ir[FM1ANX_BLOCK];
+    for (int i = 0; i < m; i++) { il[i] = pf->dry_l[(r + (uint32_t)i) & DRY_MASK]; ir[i] = pf->dry_r[(r + (uint32_t)i) & DRY_MASK]; }
+    fm1anx_fx_process_stereo(pf->fx, il, ir, pf->wet_l, pf->wet_r, m);
+}
+
 void fm1anx_perf_process(fm1anx_perf_t *pf, float *outl, float *outr, int n)
 {
     while (n > 0) {
@@ -659,11 +671,19 @@ void fm1anx_perf_process(fm1anx_perf_t *pf, float *outl, float *outr, int n)
                 }
             }
             modulate(pf, m);
-            fm1anx_render_stereo(pf->e, outl, outr, m);
-            if (pf->fx) {
+            if (pf->fx) {                                /* the effects, a block behind, beside the voices */
                 fm1anx_fx_set_var_drywet(pf->fx, pf->e->s.v[AN1X_S_VAR_DRYWET]);
-                fm1anx_fx_process_stereo(pf->fx, outl, outr, outl, outr, m);
-            }
+                pf->fx_m = m;
+                fm1anx_set_post(pf->e, fx_post, pf);
+                fm1anx_render_stereo(pf->e, outl, outr, m);
+                fm1anx_set_post(pf->e, 0, 0);
+                for (int i = 0; i < m; i++) {
+                    pf->dry_l[(pf->dry_w + (uint32_t)i) & DRY_MASK] = outl[i];
+                    pf->dry_r[(pf->dry_w + (uint32_t)i) & DRY_MASK] = outr[i];
+                    outl[i] = pf->wet_l[i]; outr[i] = pf->wet_r[i];
+                }
+                pf->dry_w += (uint32_t)m;
+            } else fm1anx_render_stereo(pf->e, outl, outr, m);
         } else { memset(outl, 0, sizeof(float) * (size_t)m); memset(outr, 0, sizeof(float) * (size_t)m); }
         pf->t_now += (double)m / pf->sr;
         outl += m; outr += m; n -= m;

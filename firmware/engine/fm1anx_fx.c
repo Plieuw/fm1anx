@@ -38,6 +38,11 @@ static inline float ln_read(const fx_line_t *l, uint32_t d)          /* d = 1: n
     uint32_t i = l->w >= d ? l->w - d : l->w + l->len - d;
     return l->buf[i] * (1.f / 32768.f);
 }
+static inline float ln_tap(const fx_line_t *l, uint32_t d)           /* 1 <= d < len, checked by the caller */
+{
+    uint32_t i = l->w >= d ? l->w - d : l->w + l->len - d;
+    return l->buf[i] * (1.f / 32768.f);
+}
 static inline float ln_readf(const fx_line_t *l, float d)           /* linear interpolation */
 {
     if (d < 1.f) d = 1.f;
@@ -99,9 +104,9 @@ static const float k_dat[R_COUNT] = { 0, 142, 107, 379, 277, 672 + 40, 4453, 180
 static void rev_build(fm1anx_fx_t *fx)
 {
     const rev_type_t *t = &k_rev[fx->s.rev_type];
-    float r = fx->sr / 29761.f;
+    float r = fx->rsr / 29761.f;
     float total = 0.f; for (int i = 1; i < R_COUNT; i++) total += k_dat[i];
-    float pre_len = 0.2f * fx->sr;                                   /* predelay + ER span */
+    float pre_len = 0.2f * fx->rsr;                                  /* predelay + ER span */
     float size = t->size;
     float maxsize = ((float)FM1ANX_FX_REV_LEN - pre_len - 64.f) / (total * r);
     if (size > maxsize) size = maxsize;
@@ -113,13 +118,23 @@ static void rev_build(fm1anx_fx_t *fx)
         ln_init(&fx->rl[i], fx->rev_mem + off, len); off += len;
     }
     memset(fx->rev_mem, 0, sizeof fx->rev_mem);
-    fx->rev_built_type = fx->s.rev_type; fx->rev_built_sr = fx->sr;
+    {                                                       /* the output taps (Dattorro's, scaled) */
+        static const uint16_t tn[14] = { 266, 2974, 1913, 1996, 1990, 187, 1066, 353, 3627, 1228, 2673, 2111, 335, 121 };
+        static const uint8_t tl[14] = { R_DB1, R_DB1, R_APB2, R_DB2, R_DA1, R_APA2, R_DA2,
+                                        R_DA1, R_DA1, R_APA2, R_DA2, R_DB1, R_APB2, R_DB2 };
+        float rr = r * size;
+        for (int k = 0; k < 14; k++) {
+            uint32_t d = (uint32_t)((float)tn[k] * rr) + 1u, mx = fx->rl[tl[k]].len - 1u;
+            fx->rev_tap[k] = (uint16_t)(d < 1u ? 1u : d > mx ? mx : d);
+        }
+    }
+    fx->rev_built_type = fx->s.rev_type; fx->rev_built_sr = fx->rsr;
 }
 
 /* Schroeder allpass on a 16-bit line: v = x + g*d, y = d - g*v */
 static inline float ap_run(fx_line_t *l, float x, float g, float d_samples)
 {
-    float d = d_samples > 0.f ? ln_readf(l, d_samples) : ln_read(l, l->len - 1);
+    float d = d_samples > 0.f ? ln_readf(l, d_samples) : ln_tap(l, l->len - 1);
     float v = x + g * d;
     ln_write(l, v);
     return d - g * v;
@@ -128,42 +143,43 @@ static inline float ap_run(fx_line_t *l, float x, float g, float d_samples)
 static void rev_process(fm1anx_fx_t *fx, float in, float *ol, float *or_, float u)
 {
     const rev_type_t *t = &k_rev[fx->s.rev_type];
-    float sr = fx->sr, r = sr / 29761.f * fx->rev_size;
+    float sr = fx->rsr, r = sr / 29761.f * fx->rev_size;   /* half rate */
     /* predelay line also feeds the early reflections */
     ln_write(&fx->rl[R_PRE], in);
     float pre = clampf((fx->s.rev_predelay_ms + t->pre) * 0.001f * sr, 1.f, (float)fx->rl[R_PRE].len - 2.f);
     float x = ln_readf(&fx->rl[R_PRE], pre);
-    fx->rev_bw += (x - fx->rev_bw) * t->bw;                          /* input bandwidth */
+    { float q = 1.f - t->bw; fx->rev_bw += (x - fx->rev_bw) * (1.f - q * q); }   /* input bandwidth (2 samples a step) */
     x = fx->rev_bw;
     float gi = fx->rev_diff_in;
     x = ap_run(&fx->rl[R_IN1], x, gi, 0); x = ap_run(&fx->rl[R_IN2], x, gi, 0);
     x = ap_run(&fx->rl[R_IN3], x, gi * 0.83f, 0); x = ap_run(&fx->rl[R_IN4], x, gi * 0.83f, 0);
 
     float mod = 16.f * r / 1.6f * (fx->bl_rev[0] + (fx->bl_rev[1] - fx->bl_rev[0]) * u);
-    float dec = fx->rev_decay, gt = fx->rev_diff_tank, dk = fx->rev_damp_k;
+    float dec = fx->rev_decay, gt = fx->rev_diff_tank, dk = fx->rev_damp_k * fx->rev_damp_k;   /* 2 samples a step */
 
     float a = x + dec * fx->rev_tank_fb[1];
     a = ap_run(&fx->rl[R_APA], a, -gt, (float)fx->rl[R_APA].len - 22.f - mod);
-    ln_write(&fx->rl[R_DA1], a); a = ln_read(&fx->rl[R_DA1], fx->rl[R_DA1].len - 1);
+    ln_write(&fx->rl[R_DA1], a); a = ln_tap(&fx->rl[R_DA1], fx->rl[R_DA1].len - 1);
     fx->rev_damp_st[0] += (a - fx->rev_damp_st[0]) * (1.f - dk); a = fx->rev_damp_st[0] * dec;
     a = ap_run(&fx->rl[R_APA2], a, 0.5f, 0);
     ln_write(&fx->rl[R_DA2], a);
-    float fa = ln_read(&fx->rl[R_DA2], fx->rl[R_DA2].len - 1);
+    float fa = ln_tap(&fx->rl[R_DA2], fx->rl[R_DA2].len - 1);
 
     float b = x + dec * fx->rev_tank_fb[0];
     b = ap_run(&fx->rl[R_APB], b, -gt, (float)fx->rl[R_APB].len - 22.f + mod);
-    ln_write(&fx->rl[R_DB1], b); b = ln_read(&fx->rl[R_DB1], fx->rl[R_DB1].len - 1);
+    ln_write(&fx->rl[R_DB1], b); b = ln_tap(&fx->rl[R_DB1], fx->rl[R_DB1].len - 1);
     fx->rev_damp_st[1] += (b - fx->rev_damp_st[1]) * (1.f - dk); b = fx->rev_damp_st[1] * dec;
     b = ap_run(&fx->rl[R_APB2], b, 0.5f, 0);
     ln_write(&fx->rl[R_DB2], b);
-    float fb = ln_read(&fx->rl[R_DB2], fx->rl[R_DB2].len - 1);
+    float fb = ln_tap(&fx->rl[R_DB2], fx->rl[R_DB2].len - 1);
     fx->rev_tank_fb[0] = fa; fx->rev_tank_fb[1] = fb;
 
-#define TAP(line, n) ln_read(&fx->rl[line], (uint32_t)((n) * r) + 1)
-    float L = TAP(R_DB1, 266) + TAP(R_DB1, 2974) - TAP(R_APB2, 1913) + TAP(R_DB2, 1996)
-            - TAP(R_DA1, 1990) - TAP(R_APA2, 187) - TAP(R_DA2, 1066);
-    float R = TAP(R_DA1, 353) + TAP(R_DA1, 3627) - TAP(R_APA2, 1228) + TAP(R_DA2, 2673)
-            - TAP(R_DB1, 2111) - TAP(R_APB2, 335) - TAP(R_DB2, 121);
+    const uint16_t *tp = fx->rev_tap;                       /* output taps, set when the reverb is built */
+#define TAP(k, line) ln_tap(&fx->rl[line], tp[k])
+    float L = TAP(0, R_DB1) + TAP(1, R_DB1) - TAP(2, R_APB2) + TAP(3, R_DB2)
+            - TAP(4, R_DA1) - TAP(5, R_APA2) - TAP(6, R_DA2);
+    float R = TAP(7, R_DA1) + TAP(8, R_DA1) - TAP(9, R_APA2) + TAP(10, R_DA2)
+            - TAP(11, R_DB1) - TAP(12, R_APB2) - TAP(13, R_DB2);
 #undef TAP
     /* early reflections from the predelay line (halls, rooms, stages) */
     float el = 0.f, er = 0.f;
@@ -525,7 +541,7 @@ void fm1anx_fx_apply(fm1anx_fx_t *fx)
         bq_set(&fx->eq[ch][1], 1, s->eq_f[1], s->eq_g[1], s->eq_q, fx->sr);
         bq_set(&fx->eq[ch][2], 2, s->eq_f[2], s->eq_g[2], 0.707f, fx->sr);
     }
-    if (fx->rev_built_type != s->rev_type || fx->rev_built_sr != fx->sr) rev_build(fx);
+    if (fx->rev_built_type != s->rev_type || fx->rev_built_sr != fx->rsr) rev_build(fx);
     const rev_type_t *t = &k_rev[s->rev_type];
     float half = (k_dat[R_APA] + k_dat[R_DA1] + k_dat[R_APA2] + k_dat[R_DA2]) / 29761.f * fx->rev_size;
     fx->rev_decay = powf(10.f, -3.f * half / clampf(s->rev_time, 0.2f, 30.f));
@@ -534,9 +550,10 @@ void fm1anx_fx_apply(fm1anx_fx_t *fx)
     fx->rev_er_gain = t->er * (1.f - s->rev_er) * 2.f;
     fx->rev_diff_in = 0.5f + 0.25f * s->rev_diffusion;
     fx->rev_diff_tank = 0.5f + 0.2f * s->rev_diffusion;
-    float sr = fx->sr;
+    float sr = fx->rsr;
     fx->k_rev_hg = 1.f - expf(-2.f * PI_F * s->rev_hpf_hz / sr);
-    fx->k_rev_lg = 1.f - expf(-2.f * PI_F * s->rev_lpf_hz / sr);
+    fx->k_rev_lg = 1.f - expf(-2.f * PI_F * clampf(s->rev_lpf_hz, 20.f, 0.45f * sr) / sr);
+    for (int b = 0; b < 3; b++) fx->eq_on[b] = s->eq_g[b] > 0.05f || s->eq_g[b] < -0.05f;
     var_apply(fx);
 }
 
@@ -548,7 +565,7 @@ void fm1anx_fx_set_var_drywet(fm1anx_fx_t *fx, float raw)
 void fm1anx_fx_init(fm1anx_fx_t *fx, float sample_rate)
 {
     memset(fx, 0, sizeof *fx);
-    fx->sr = sample_rate;
+    fx->sr = sample_rate; fx->rsr = 0.5f * sample_rate;
     ln_init(&fx->var_l, fx->var_mem[0], FM1ANX_FX_VAR_LEN);
     ln_init(&fx->var_r, fx->var_mem[1], FM1ANX_FX_VAR_LEN);
     ln_init(&fx->dly_l, fx->dly_mem[0], FM1ANX_FX_DLY_LEN);
@@ -681,13 +698,22 @@ void fm1anx_fx_process_stereo(fm1anx_fx_t *fx, const float *inl, const float *in
             s->var_wet = 1.f; var_process(fx, 0.5f * (xl + xr), &wl, &wr, u); s->var_wet = w;
             l = xl * (1.f - w) + wl * w; r = xr * (1.f - w) + wr * w;
         } else { l = xl; r = xr; }
-        l = bq_run(&fx->eq[0][2], bq_run(&fx->eq[0][1], bq_run(&fx->eq[0][0], l)));
-        r = bq_run(&fx->eq[1][2], bq_run(&fx->eq[1][1], bq_run(&fx->eq[1][0], r)));
+        for (int b = 0; b < 3; b++) if (fx->eq_on[b]) { l = bq_run(&fx->eq[0][b], l); r = bq_run(&fx->eq[1][b], r); }
         float dl = 0, dr = 0, rl = 0, rr = 0;
         if (s->dly_return > 0.f) dly_process(fx, l, r, &dl, &dr);
         float rin = 0.5f * (l + r);
         if (s->serial) rin += 0.5f * (dl + dr) * s->dly_return;
-        if (s->rev_return > 0.f) rev_process(fx, rin * 0.5f, &rl, &rr, u);
+        if (s->rev_return > 0.f) {                    /* at half rate: two samples in, one step, outputs interpolated */
+            fx->rev_in += rin * 0.25f;
+            if ((fx->rev_ph ^= 1) == 0) {
+                float nl, nr;
+                rev_process(fx, fx->rev_in, &nl, &nr, u);
+                fx->rev_in = 0.f;
+                fx->rev_mid[0] = 0.5f * (fx->rev_out[0] + nl); fx->rev_mid[1] = 0.5f * (fx->rev_out[1] + nr);
+                fx->rev_out[0] = nl; fx->rev_out[1] = nr;
+                rl = fx->rev_mid[0]; rr = fx->rev_mid[1];
+            } else { rl = fx->rev_out[0]; rr = fx->rev_out[1]; }
+        }
         /* output stage: soft saturation like the engine (DAC headroom) */
         outl[i] = knee(l + dl * s->dly_return + rl * s->rev_return * 1.5f, 0.75f, 1.09f) * 0.92f;   /* clean below 0.75 */
         outr[i] = knee(r + dr * s->dly_return + rr * s->rev_return * 1.5f, 0.75f, 1.09f) * 0.92f;

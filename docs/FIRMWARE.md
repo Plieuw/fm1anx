@@ -162,8 +162,13 @@ fine; from a computer, leave ~50 ms between voices.
 
 ## Not done yet / to check on the FM-1
 
-- CPU: the second core renders the odd voices (`cpu2 = true`, `fm1anx_set_worker`; one core after a failure of it,
-  `cpu2_fallback`). The footer shows the render's load (`2C` = two cores) and, in red, dropouts since the start
+- CPU (Dec 2026): oscillators are naive waves with 2-point polyBLEP (they were 16-tap BLIT-SWS with a leaky
+  integrator, whose drift put a 25 Hz rumble under detuned pulses); envelopes at control rate (AEG ramps across the
+  32-sample block); noise and ring only when used; a release ends at -70 dB; the reverb runs at half rate; flat EQ
+  bands skipped. Unison runs inside the voice: a second oscillator pair, 2 x detune apart, through the same filter
+  (one voice per unison note, not two; the stereo spread of the old stacked voices is gone).
+- CPU: the second core renders part of the voices and the effects, one 32-sample block behind (`cpu2 = true`,
+  `fm1anx_set_worker`, `fm1anx_set_post`; one core after a failure of it, `cpu2_fallback`). The footer shows the render's load (`2C` = two cores) and, in red, dropouts since the start
   (`X n`). Overload still sheds voices; `cpu_clock = 396` and hot code in RAM (`PLAT_RAM_CODE` / `.c1_text`) are the
   next steps if the load stays high.
 - The UTL system pages (MIDI channel, SysEx device number) are not there yet: MIDI is omni, out on channel 1.

@@ -522,6 +522,11 @@ static void sysex_poll(void)
             }
             continue;
         }
+        if (info.result != AN1X_OK && anx_sx_rx.len > 9 && anx_sx_buf[1] == 0x43u && (anx_sx_buf[2] & 0xF0u) == 0x00u
+            && anx_sx_buf[3] == AN1X_MODEL_ID && anx_sx_buf[6] == 0u && anx_sx_buf[7] == 0u && anx_sx_buf[8] == 0u) {
+            sysex_ack(4, 0, 0);                          /* an AN1x system bulk (a full backup starts with one): not used */
+            continue;
+        }
         if (info.result != AN1X_OK) {
             if (info.result == AN1X_ERR_NOT_AN1X) continue;        /* other gear's SysEx: not ours, no word */
             sx_bad++;
