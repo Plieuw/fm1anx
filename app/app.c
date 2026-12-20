@@ -1420,6 +1420,7 @@ static void env_graph(int32_t x0, int32_t y0, int32_t w, int32_t h, int a_off, i
         gy[i] = yb - l * H;
     }
     graph_curve(x0, w, yb, col, 0.38f);
+    glabel(x0 + w - (feg ? 26 : 27), y0 + 2, feg ? "FEG" : "AEG", col);   /* which envelope this is */
     const fm1anx_voice_t *v = newest_voice();
     if (!v) return;
     const fm1anx_env_t *g = feg ? &v->feg : &v->aeg;
