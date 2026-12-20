@@ -17,7 +17,10 @@ typedef struct {
     const char *const *list;        /* FM_LIST: names, indexed by stored - lo */
 } prm_t;
 
-typedef struct { uint8_t btn; const char *name; prm_t p[8]; } page_t;
+/* list: 0 = the knob parameter groups, 1 = the Edit matrix; grp: the panel colour group (FM1ANX_GRP_*);
+ * row: the Edit matrix row (FM1ANX_ROW_*) */
+typedef struct { uint8_t list, grp, row; const char *name; prm_t p[8]; } page_t;
+enum { LK = 0, LM = 1 };
 
 /* --- value lists ---------------------------------------------------------------------- */
 static const char *const L_ONOFF[]   = { "off", "on" };
@@ -84,83 +87,106 @@ static const char *const L_SEQLOOP[] = { "fwd", "back", "alt A", "alt B" };
                { "Source", AR_SCENE, 0, FM_MXREF, 0, c, 0, 0, 0 }, { "Depth", AR_SCENE, 2, FM_MXREF, 0, c, 0, 0, 0 }
 /* Knob parameter groups = the AN1x's own 8-knob groups (owner's manual, Knob Parameters).
  * The AN1x Edit matrix (EDIT ROTARY rows) is merged into 8-setting pages where it belongs. */
+/* The panel's order and colours (AN1x front panel): knob parameter groups SYNC/FM, PEG/LFO, VCO1, VCO2, VCF,
+ * MIXER, VCA (ASSIGN = the QUICK knobs on HOME), each with the knobs' own order; then the Edit matrix rows
+ * VOICE SCENE SETUP, VOICE COMMON, VOICE FREE EG, VOICE ARPEGGIO/SEQ, SEQ EDIT/SETUP, left to right. */
 static const page_t k_pages[] = {
-    /* OSC: knob groups VCO1, VCO2, SYNC/FM, MIX/VCF */
-    { FM1ANX_BTN_OSC, "VCO1", { VCO(AN1X_S_VCO1) } },
-    { FM1ANX_BTN_OSC, "VCO2", { VCO(AN1X_S_VCO2) } },
-    { FM1ANX_BTN_OSC, "SYNC/FM", { SL("Algorithm", AN1X_S_ALGORITHM, 0, L_ALG), S("Sync Pitch", AN1X_S_SYNC_PITCH, 0, 127, -64),
+    /* knob parameter groups */
+    { LK, FM1ANX_GRP_SYNC, 0, "SYNC/FM", { SL("Algorithm", AN1X_S_ALGORITHM, 0, L_ALG), S("Sync Pitch", AN1X_S_SYNC_PITCH, 0, 127, -64),
         S("SyncPitDpt", AN1X_S_SYNC_DEPTH, 0, 127, -64), SL("SyncPitSrc", AN1X_S_SYNC_SRC, 0, L_SRC5),
         SL("SyncPmodSw", AN1X_S_SYNC_MODSW, 1, L_MODSW), S("FM Depth", AN1X_S_FM_DEPTH, 0, 127, -64),
         SL("FM Src 1", AN1X_S_FM_SRC1, 0, L_SRC5), SL("FM Src 2", AN1X_S_FM_SRC2, 0, L_FMSRC2) } },
-    { FM1ANX_BTN_OSC, "MIX/VCF", { S("VCO1 Level", AN1X_S_VCO1_LEVEL, 0, 127, 0), S("VCO2 Level", AN1X_S_VCO2_LEVEL, 0, 127, 0),
-        S("Ring Mod", AN1X_S_RING, 0, 127, 0), S("NoiseLevel", AN1X_S_NOISE, 0, 127, 0),
-        S("HPF", AN1X_S_HPF_CUTOFF, 0, 127, 0), SL("VCF Type", AN1X_S_VCF_TYPE, 0, L_VCF),
-        S("Fmod Depth", AN1X_S_VCF_MOD, 0, 127, -64), S("Key Track", AN1X_S_VCF_KEYTRK, 32, 127, -64) } },
-    /* VCF: knob groups VCF (FEG + filter) and VCA (AEG + amp) */
-    { FM1ANX_BTN_VCF, "VCF", { S("Attack", AN1X_S_FEG_A, 0, 127, 0), S("Decay", AN1X_S_FEG_A + 1, 0, 127, 0),
-        S("Sustain", AN1X_S_FEG_A + 2, 0, 127, 0), S("Release", AN1X_S_FEG_A + 3, 0, 127, 0),
-        S("VCF Cutoff", AN1X_S_VCF_CUTOFF, 0, 127, 0), S("Resonance", AN1X_S_RESONANCE, 13, 127, -25),
-        S2("FEG Depth", AN1X_S_FEG_DEPTH, 0, 255, -128), S("Vel Sens", AN1X_S_FEG_VEL, 0, 127, -64) } },
-    { FM1ANX_BTN_VCF, "VCA", { S("Attack", AN1X_S_AEG_A, 0, 127, 0), S("Decay", AN1X_S_AEG_A + 1, 0, 127, 0),
-        S("Sustain", AN1X_S_AEG_A + 2, 0, 127, 0), S("Release", AN1X_S_AEG_A + 3, 0, 127, 0),
-        S("Feedback", AN1X_S_VCA_FEEDBACK, 0, 127, 0), S("Volume", AN1X_S_VCA_VOLUME, 0, 127, 0),
-        S("Amod Depth", AN1X_S_VCA_MOD, 0, 127, -64), S("Vel Sens", AN1X_S_AEG_VEL, 0, 127, -64) } },
-    /* MOD: knob group PEG/LFO + Edit matrix VOICE SCENE SETUP (Mode, Layer, Ctrl Matrix) */
-    { FM1ANX_BTN_MOD, "PEG/LFO", { S("PEG Decay", AN1X_S_PEG_DECAY, 0, 127, -64), S("PEG Depth", AN1X_S_PEG_DEPTH, 0, 127, -64),
+    { LK, FM1ANX_GRP_PEG, 0, "PEG/LFO", { S("PEG Decay", AN1X_S_PEG_DECAY, 0, 127, -64), S("PEG Depth", AN1X_S_PEG_DEPTH, 0, 127, -64),
         SL("PEG Sw", AN1X_S_PEG_SW, 1, L_PEGSW), S("Port Time", AN1X_S_PORT_TIME, 0, 127, 0),
         SL("LFO1 Wave", AN1X_S_LFO1_WAVE, 0, L_LFO1), S2("LFO1 Spd", AN1X_S_LFO1_SPEED, 0, 255, 1),
         S("LFO1 Dly", AN1X_S_LFO1_DELAY, 0, 127, 0), S2("LFO2 Spd", AN1X_S_LFO2_SPEED, 0, 255, 1) } },
-    { FM1ANX_BTN_MOD, "SCENE SETUP", { SL("Poly", AN1X_S_VOICE_MODE, 0, L_POLY), SL("Port", AN1X_S_PORT_MODE, 0, L_PORTM),
+    { LK, FM1ANX_GRP_VCO, 0, "VCO1", { VCO(AN1X_S_VCO1) } },
+    { LK, FM1ANX_GRP_VCO, 0, "VCO2", { VCO(AN1X_S_VCO2) } },
+    { LK, FM1ANX_GRP_VCF, 0, "VCF", { S("Attack", AN1X_S_FEG_A, 0, 127, 0), S("Decay", AN1X_S_FEG_A + 1, 0, 127, 0),
+        S("Sustain", AN1X_S_FEG_A + 2, 0, 127, 0), S("Release", AN1X_S_FEG_A + 3, 0, 127, 0),
+        S("VCF Cutoff", AN1X_S_VCF_CUTOFF, 0, 127, 0), S("Resonance", AN1X_S_RESONANCE, 13, 127, -25),
+        S2("FEG Depth", AN1X_S_FEG_DEPTH, 0, 255, -128), S("Vel Sens", AN1X_S_FEG_VEL, 0, 127, -64) } },
+    { LK, FM1ANX_GRP_VCF, 0, "MIXER", { S("VCO1 Level", AN1X_S_VCO1_LEVEL, 0, 127, 0), S("VCO2 Level", AN1X_S_VCO2_LEVEL, 0, 127, 0),
+        S("Ring Mod", AN1X_S_RING, 0, 127, 0), S("NoiseLevel", AN1X_S_NOISE, 0, 127, 0),
+        S("HPF", AN1X_S_HPF_CUTOFF, 0, 127, 0), SL("VCF Type", AN1X_S_VCF_TYPE, 0, L_VCF),
+        S("Fmod Depth", AN1X_S_VCF_MOD, 0, 127, -64), S("Key Track", AN1X_S_VCF_KEYTRK, 32, 127, -64) } },
+    { LK, FM1ANX_GRP_VCA, 0, "VCA", { S("Attack", AN1X_S_AEG_A, 0, 127, 0), S("Decay", AN1X_S_AEG_A + 1, 0, 127, 0),
+        S("Sustain", AN1X_S_AEG_A + 2, 0, 127, 0), S("Release", AN1X_S_AEG_A + 3, 0, 127, 0),
+        S("Feedback", AN1X_S_VCA_FEEDBACK, 0, 127, 0), S("Volume", AN1X_S_VCA_VOLUME, 0, 127, 0),
+        S("Amod Depth", AN1X_S_VCA_MOD, 0, 127, -64), S("Vel Sens", AN1X_S_AEG_VEL, 0, 127, -64) } },
+    /* Edit matrix: VOICE SCENE SETUP (Mode, Ctrl Matrix, Layer, Unison) */
+    { LM, FM1ANX_GRP_MXV, FM1ANX_ROW_SCENE, "SCENE SETUP", { SL("Poly", AN1X_S_VOICE_MODE, 0, L_POLY), SL("Port", AN1X_S_PORT_MODE, 0, L_PORTM),
         SL("LFO Rst", AN1X_S_LFO_RESET, 0, L_LRST), CL("Porta Sw", 0x13, 0, L_ONOFF),
-        CL("Unison", 0x0C, 0, L_LAYER), CL("Pan", 0x0D, 0, L_LPAN), C("Separate", 0x0E, 0, 32, 0), C("Detune", 0x0F, 0, 32, 0) } },
-    { FM1ANX_BTN_MOD, "CTRL MATRIX", { MXC(0), MXC(1) } },
-    /* MTX (EDIT): Edit matrix VOICE FREE EG: Track Common + Track (Track Job = REC / SHIFT+HOME) */
-    { FM1ANX_BTN_MTX, "FREE EG", { CL("Trigger", 0x5C, 0, L_FETRIG), CL("LoopType", 0x5D, 0, L_FELOOP),
+        CL("Layer", 0x0C, 0, L_LAYER), CL("Pan", 0x0D, 0, L_LPAN), C("Separate", 0x0E, 0, 32, 0), C("Detune", 0x0F, 0, 32, 0) } },
+    { LM, FM1ANX_GRP_MXV, FM1ANX_ROW_SCENE, "CTRL MATRIX", { MXC(0), MXC(1) } },
+    /* VOICE COMMON (Tempo, Split Pnt, Vari EF/EQ, Dry:Wet, Dly/Rev EF) */
+    { LM, FM1ANX_GRP_MXV, FM1ANX_ROW_COMMON, "COMMON", { CF("Tempo", 0x10, FM_TEMPO, 1, 39, 240), CF("Split Pnt", 0x12, FM_NOTE, 0, 0, 127),
+        CL("Scene Sel", 0x0B, 1, L_SCSEL), C("Category", 0x0A, 0, 31, 0),
+        S("PB Up", AN1X_S_PB_UP, 40, 88, -64), S("PB Down", AN1X_S_PB_DOWN, 40, 88, -64), NONE, NONE } },
+    { LM, FM1ANX_GRP_MXV, FM1ANX_ROW_COMMON, "VARI EF", { CL("Type", 0x1A, 0, L_VAR), S("Dry:Wet", AN1X_S_VAR_DRYWET, 1, 127, 0),
+        C2("Param 1", 0x1C, 0, 255, 0), C2("Param 2", 0x1E, 0, 255, 0), C2("Param 3", 0x20, 0, 255, 0),
+        C2("Param 4", 0x22, 0, 255, 0), C2("Param 5", 0x24, 0, 255, 0), C2("Param 6", 0x26, 0, 255, 0) } },
+    { LM, FM1ANX_GRP_MXV, FM1ANX_ROW_COMMON, "EQ", { C("Low Freq", 0x28, 0, 127, 0), C("Low Gain", 0x29, 52, 76, -64),
+        C("Mid Freq", 0x2A, 0, 127, 0), C("Mid Gain", 0x2B, 52, 76, -64), C("Mid Q", 0x2C, 1, 120, 0),
+        C("High Freq", 0x2D, 0, 127, 0), C("High Gain", 0x2E, 52, 76, -64), CL("Dly>Rev", 0x2F, 0, L_CONN) } },
+    { LM, FM1ANX_GRP_MXV, FM1ANX_ROW_COMMON, "DELAY", { CL("Type", 0x30, 0, L_DLY), C("Return", 0x31, 0, 127, 0),
+        C2("Param 1", 0x32, 0, 16383, 0), C2("Param 2", 0x34, 0, 16383, 0), C2("Param 3", 0x36, 0, 16383, 0),
+        C2("Param 4", 0x38, 0, 16383, 0), C2("Param 5", 0x3A, 0, 16383, 0), C2("Param 6", 0x3C, 0, 16383, 0) } },
+    { LM, FM1ANX_GRP_MXV, FM1ANX_ROW_COMMON, "REVERB", { CL("Type", 0x40, 0, L_REV), C("Return", 0x41, 0, 127, 0),
+        C2("Time", 0x42, 0, 69, 0), C2("High Damp", 0x44, 0, 127, 0), C2("Diffusion", 0x46, 0, 127, 0),
+        C2("Init Dly", 0x48, 0, 1000, 0), C2("Er:Rev", 0x4A, 1, 127, -64), C2("LPF", 0x4E, 34, 60, 0) } },
+    { LM, FM1ANX_GRP_MXV, FM1ANX_ROW_COMMON, "DLY/REV 2", { C2("Dly Prm 7", 0x3E, 0, 16383, 0), C2("Rev HPF", 0x4C, 0, 52, 0),
+        NONE, NONE, NONE, NONE, NONE, NONE } },
+    /* VOICE FREE EG (Track Common, Track; Track Job = REC / SHIFT+HOME) */
+    { LM, FM1ANX_GRP_MXV, FM1ANX_ROW_FREEEG, "FREE EG", { CL("Trigger", 0x5C, 0, L_FETRIG), CL("LoopType", 0x5D, 0, L_FELOOP),
         CF("Length", 0x5E, FM_FELEN, 0, 2, 96), C("Key Track", 0x5F, 0, 127, -64),
         { "Track No", AR_UI, 0, FM_FESET, 0, 0, 3, 1, 0 }, { "Param", AR_COMMON, 0, FM_FEREF, 0, 0, 0, 0, 0 },
         { "SceneSw", AR_COMMON, 1, FM_FEREF, 0, 0, 0, 0, 0 }, NONE } },
-    /* FX: Edit matrix VOICE COMMON effects (Vari EF/EQ, Dry:Wet, Dly/Rev EF) */
-    { FM1ANX_BTN_FX, "VARI EF", { CL("Type", 0x1A, 0, L_VAR), S("Dry:Wet", AN1X_S_VAR_DRYWET, 1, 127, 0),
-        C2("Param 1", 0x1C, 0, 255, 0), C2("Param 2", 0x1E, 0, 255, 0), C2("Param 3", 0x20, 0, 255, 0),
-        C2("Param 4", 0x22, 0, 255, 0), C2("Param 5", 0x24, 0, 255, 0), C2("Param 6", 0x26, 0, 255, 0) } },
-    { FM1ANX_BTN_FX, "EQ", { C("Low Freq", 0x28, 0, 127, 0), C("Low Gain", 0x29, 52, 76, -64),
-        C("Mid Freq", 0x2A, 0, 127, 0), C("Mid Gain", 0x2B, 52, 76, -64), C("Mid Q", 0x2C, 1, 120, 0),
-        C("High Freq", 0x2D, 0, 127, 0), C("High Gain", 0x2E, 52, 76, -64), CL("Dly>Rev", 0x2F, 0, L_CONN) } },
-    { FM1ANX_BTN_FX, "DELAY", { CL("Type", 0x30, 0, L_DLY), C("Return", 0x31, 0, 127, 0),
-        C2("Param 1", 0x32, 0, 16383, 0), C2("Param 2", 0x34, 0, 16383, 0), C2("Param 3", 0x36, 0, 16383, 0),
-        C2("Param 4", 0x38, 0, 16383, 0), C2("Param 5", 0x3A, 0, 16383, 0), C2("Param 6", 0x3C, 0, 16383, 0) } },
-    { FM1ANX_BTN_FX, "REVERB", { CL("Type", 0x40, 0, L_REV), C("Return", 0x41, 0, 127, 0),
-        C2("Time", 0x42, 0, 69, 0), C2("High Damp", 0x44, 0, 127, 0), C2("Diffusion", 0x46, 0, 127, 0),
-        C2("Init Dly", 0x48, 0, 1000, 0), C2("Er:Rev", 0x4A, 1, 127, -64), C2("LPF", 0x4E, 34, 60, 0) } },
-    { FM1ANX_BTN_FX, "DLY/REV 2", { C2("Dly Prm 7", 0x3E, 0, 16383, 0), C2("Rev HPF", 0x4C, 0, 52, 0),
-        NONE, NONE, NONE, NONE, NONE, NONE } },
-    /* UTL: Edit matrix VOICE COMMON rest (Tempo, Split Pnt) + scene select, bend, category; then system pages */
-    { FM1ANX_BTN_UTL, "COMMON", { CF("Tempo", 0x10, FM_TEMPO, 1, 39, 240), CF("Split Pnt", 0x12, FM_NOTE, 0, 0, 127),
-        CL("Scene Sel", 0x0B, 1, L_SCSEL), C("Category", 0x0A, 0, 31, 0),
-        S("PB Up", AN1X_S_PB_UP, 40, 88, -64), S("PB Down", AN1X_S_PB_DOWN, 40, 88, -64), NONE, NONE } },
-    /* ARP: Edit matrix VOICE ARPEGGIO/SEQ + SEQ EDIT/SETUP (pattern settings) */
-    { FM1ANX_BTN_ARP, "ARP/SEQ", { CL("Arp/Seq", 0x50, 0, L_ONOFF), CL("Mode", 0x51, 0, L_ARPSEQ),
-        CF("Type/C#1", 0x52, FM_ARPTYPE, 0, 0, 29), CL("Subdivide", 0x56, 0, L_SUBDIV),
-        CL("KbdMode", 0x53, 0, L_KBD), CL("Hold", 0x54, 0, L_HOLD), CL("SceneSw", 0x55, 1, L_SCSW), NONE } },
-    { FM1ANX_BTN_ARP, "PLAY EF/SEQ", { C("Swing", 0x57, 50, 83, 0), CF("Velocity", 0x58, FM_VELPCT, 1, 0, 200),
-        C2("GateTime", 0x5A, 1, 200, 0), CF("Tempo", 0x10, FM_TEMPO, 1, 39, 240),
-        QL("Base Unit", 0, 0, L_SUBDIV), Q("Length", 1, 1, 16, 0), QL("LoopType", 2, 0, L_SEQLOOP),
-        Q("Ctrl No", 3, 0, 96, 0) } },
+    /* VOICE ARPEGGIO/SEQ (Common, Arpeggio, Play EF) */
+    { LM, FM1ANX_GRP_MXV, FM1ANX_ROW_ARP, "ARP/SEQ", { CL("Arp/Seq", 0x50, 0, L_ONOFF), CL("Mode", 0x51, 0, L_ARPSEQ),
+        CF("Type/No", 0x52, FM_ARPTYPE, 0, 0, 29), CL("KbdMode", 0x53, 0, L_KBD),
+        CL("Hold", 0x54, 0, L_HOLD), CL("SceneSw", 0x55, 1, L_SCSW), CL("Subdivide", 0x56, 0, L_SUBDIV), NONE } },
+    { LM, FM1ANX_GRP_MXV, FM1ANX_ROW_ARP, "PLAY EF", { C("Swing", 0x57, 50, 83, 0), CF("Velocity", 0x58, FM_VELPCT, 1, 0, 200),
+        C2("GateTime", 0x5A, 1, 200, 0), CF("Tempo", 0x10, FM_TEMPO, 1, 39, 240), NONE, NONE, NONE, NONE } },
+    /* SEQ EDIT/SETUP (Pattern) */
+    { LM, FM1ANX_GRP_MXS, FM1ANX_ROW_SEQ, "SEQ SETUP", { QL("Base Unit", 0, 0, L_SUBDIV), Q("Length", 1, 1, 16, 0),
+        QL("LoopType", 2, 0, L_SEQLOOP), Q("Ctrl No", 3, 0, 96, 0), NONE, NONE, NONE, NONE } },
 };
 #define NPAGES ((int)(sizeof k_pages / sizeof *k_pages))
 
 /* --- helpers -------------------------------------------------------------------------- */
-static int page_index(int btn, int page)
+/* each FM-1 menu button opens a list at a place of its own; pressed again it steps through that whole list in the
+ * panel's order */
+static const struct { uint8_t list; const char *start; } k_btn[FM1ANX_BTN_COUNT] = {
+    [FM1ANX_BTN_FX] = { LM, "VARI EF" }, [FM1ANX_BTN_OSC] = { LK, "SYNC/FM" }, [FM1ANX_BTN_VCF] = { LK, "VCF" },
+    [FM1ANX_BTN_MOD] = { LK, "PEG/LFO" }, [FM1ANX_BTN_MTX] = { LM, "SCENE SETUP" }, [FM1ANX_BTN_UTL] = { LM, "COMMON" },
+    [FM1ANX_BTN_ARP] = { LM, "ARP/SEQ" },
+};
+
+static int same(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return *a == *b; }   /* (no string.h) */
+
+static int list_of(int btn) { return btn >= 0 && btn < FM1ANX_BTN_COUNT ? k_btn[btn].list : LK; }
+
+static int page_index(int btn, int page)              /* page: position in the button's list */
 {
+    int l = list_of(btn);
     for (int i = 0, n = 0; i < NPAGES; i++)
-        if (k_pages[i].btn == btn) { if (n == page) return i; n++; }
+        if (k_pages[i].list == l) { if (n == page) return i; n++; }
     return -1;
+}
+
+static int start_page(int btn)
+{
+    int l = list_of(btn);
+    for (int i = 0, n = 0; i < NPAGES; i++)
+        if (k_pages[i].list == l) { if (same(k_pages[i].name, k_btn[btn].start)) return n; n++; }
+    return 0;
 }
 
 int fm1anx_ui_page_count(int btn)
 {
-    int n = 0;
-    for (int i = 0; i < NPAGES; i++) n += k_pages[i].btn == btn;
+    int n = 0, l = list_of(btn);
+    for (int i = 0; i < NPAGES; i++) n += k_pages[i].list == l;
     return n;
 }
 
@@ -169,6 +195,20 @@ const char *fm1anx_ui_page_name(int btn, int page)
     int i = page_index(btn, page);
     return i < 0 ? "" : k_pages[i].name;
 }
+
+int fm1anx_ui_group(const fm1anx_ui_t *ui)
+{
+    int i = page_index(ui->btn, ui->page);
+    return i < 0 ? FM1ANX_GRP_SYNC : k_pages[i].grp;
+}
+
+int fm1anx_ui_row(const fm1anx_ui_t *ui)
+{
+    int i = page_index(ui->btn, ui->page);
+    return i < 0 || k_pages[i].list != LM ? -1 : k_pages[i].row;
+}
+
+int fm1anx_ui_is_matrix(const fm1anx_ui_t *ui) { return list_of(ui->btn) == LM; }
 
 /* Resolve a page slot to a concrete descriptor (cursor-dependent slots point at the chosen set/track). */
 static int resolve(const fm1anx_ui_t *ui, int slot, prm_t *out)
@@ -236,7 +276,7 @@ static void unarm(fm1anx_ui_t *ui) { memset(ui->armed, 0, sizeof ui->armed); }
 void fm1anx_ui_init(fm1anx_ui_t *ui, an1x_voice_t *v)
 {
     memset(ui, 0, sizeof *ui);
-    ui->v = v; ui->btn = FM1ANX_BTN_OSC; ui->target = FM1ANX_EDIT_S1; ui->mx_set[1] = 1;
+    ui->v = v; ui->btn = -1; ui->page = 0; ui->target = FM1ANX_EDIT_S1; ui->mx_set[1] = 1;
     for (int k = 0; k < 4; k++) ui->last_pot[k] = -1.f;
 }
 
@@ -246,7 +286,7 @@ void fm1anx_ui_button(fm1anx_ui_t *ui, int btn)
 {
     if (btn < 0 || btn >= FM1ANX_BTN_COUNT || fm1anx_ui_page_count(btn) == 0) return;
     if (btn == ui->btn) ui->page = (ui->page + 1) % fm1anx_ui_page_count(btn);
-    else { ui->btn = btn; ui->page = 0; }
+    else { ui->btn = btn; ui->page = start_page(btn); }
     ui->half = 0;
     unarm(ui);
 }
@@ -335,13 +375,13 @@ int fm1anx_ui_pot(fm1anx_ui_t *ui, int k, float pos)
 }
 
 /* --- display -------------------------------------------------------------------------- */
-static const char *const k_btn_name[FM1ANX_BTN_COUNT] = { "FX", "OSC", "VCF", "MOD", "MTX", "UTL", "ARP" };
 
 void fm1anx_ui_title(const fm1anx_ui_t *ui, char *out, int n)
 {
     static const char *const tgt[4] = { "", "S1", "S2", "S1+2" };
-    fm1anx_snprintf(out, (size_t)n, "%s %s  %c %d/%d  %s", k_btn_name[ui->btn], fm1anx_ui_page_name(ui->btn, ui->page),
-             ui->half ? 'B' : 'A', ui->page + 1, fm1anx_ui_page_count(ui->btn), tgt[ui->target & 3]);
+    fm1anx_snprintf(out, (size_t)n, "%s %s  %c %d/%d  %s", list_of(ui->btn) == LM ? "EDIT" : "KNOB",
+             fm1anx_ui_page_name(ui->btn, ui->page), ui->half ? 'B' : 'A', ui->page + 1, fm1anx_ui_page_count(ui->btn),
+             tgt[ui->target & 3]);
 }
 
 static void note_name(int n, char *out, int len)
@@ -419,7 +459,7 @@ void fm1anx_ui_randomize(an1x_voice_t *v, uint32_t seed, float amount)
     if (amount > 1.f) amount = 1.f;
     for (int pg = 0; pg < NPAGES; pg++) {
         const page_t *P = &k_pages[pg];
-        if (P->btn != FM1ANX_BTN_OSC && P->btn != FM1ANX_BTN_VCF && P->p[0].off != AN1X_S_PEG_DECAY) continue;   /* + PEG/LFO */
+        if (P->list != LK) continue;                       /* the knob parameter groups */
         for (int i = 0; i < 8; i++) {
             const prm_t *p = &P->p[i];
             if (p->area != AR_SCENE || (p->fmt != FM_NUM && p->fmt != FM_LIST)) continue;

@@ -868,6 +868,20 @@ void app_input_only(void) { input(); }
 #define MOD_GRN  RGB(150, 232, 96)
 #define TXT      RGB(206, 220, 238)
 #define TXT_DIM  RGB(104, 122, 148)
+#define LED_RED  RGB(255, 60, 50)
+
+/* the AN1x panel's colours per knob group / Edit matrix row label: box, its text, the knob ring */
+static const struct { uint16_t bg, fg, ring; } k_grp_col[] = {
+    [FM1ANX_GRP_SYNC]   = { RGB(58, 72, 88),    RGB(236, 240, 246), RGB(150, 172, 200) },   /* SYNC/FM: slate */
+    [FM1ANX_GRP_PEG]    = { RGB(14, 14, 16),    RGB(236, 240, 246), RGB(210, 214, 222) },   /* PEG/LFO: black */
+    [FM1ANX_GRP_VCO]    = { RGB(36, 50, 58),    RGB(70, 206, 150),  RGB(70, 206, 150) },    /* VCO1/2: teal type */
+    [FM1ANX_GRP_VCF]    = { RGB(46, 186, 128),  RGB(16, 34, 30),    RGB(46, 196, 132) },    /* VCF, MIXER: green */
+    [FM1ANX_GRP_VCA]    = { RGB(232, 228, 214), RGB(30, 30, 34),    RGB(232, 228, 214) },   /* VCA: cream */
+    [FM1ANX_GRP_ASSIGN] = { RGB(196, 148, 82),  RGB(30, 24, 18),    RGB(214, 164, 92) },    /* ASSIGN: tan */
+    [FM1ANX_GRP_MXV]    = { RGB(20, 26, 34),    RGB(80, 200, 130),  AN_BLUE },              /* VOICE rows: green */
+    [FM1ANX_GRP_MXS]    = { RGB(20, 26, 34),    RGB(226, 140, 60),  RGB(226, 140, 60) },    /* SEQ / UTILITY: orange */
+};
+static uint16_t knob_ring = AN_BLUE;   /* the value ring of the page shown (its panel colour) */
 
 static void dot(int32_t x, int32_t y, int32_t r, uint16_t c)
 {
@@ -935,7 +949,7 @@ static void big_knob(int32_t cx, int32_t cy, int n, int slot, const char *label,
         float base = quick_v >= 0 ? (float)quick_v / 127.f
                    : knob_t(k, (float)(ui.m.target == FM1ANX_EDIT_S2 ? k->s2 : k->s1));
         float from = quick_v < 0 && k->bipolar ? knob_t(k, (float)k->center) : 0.f;
-        arc(cx, cy, R, 4, from, base, AN_BLUE);
+        arc(cx, cy, R, 4, from, base, knob_ring);
         if (quick_v < 0 && k->scene && !k->list) {      /* scene 1 / scene 2 marks just outside the track */
             int32_t x, y;
             arc_point(cx, cy, R + 6, knob_t(k, (float)k->s1), &x, &y); dot(x, y, 1, AN_LBLUE);
@@ -1040,6 +1054,7 @@ static void draw_knobs(void)
     char name[24], val[24];
     fm1anx_slot_info_t k;
     int has, qv, half = ui.view == V_EDIT ? ui.m.half : ui.qhalf;
+    knob_ring = ui.view == V_EDIT ? k_grp_col[fm1anx_ui_group(&ui.m)].ring : k_grp_col[FM1ANX_GRP_ASSIGN].ring;
     cv_begin(240, 80, PANEL);
     for (int i = 0; i < 4; i++) {
         int slot = half * 4 + i;
@@ -1047,6 +1062,40 @@ static void draw_knobs(void)
         big_knob(30 + 60 * i, 24, i, slot + ui.m.btn * 100 + ui.m.page * 10 + ui.view * 1000, name, val, has, &k, qv);
     }
     cv_blit(0, 46);
+}
+
+/* where you are, as on the AN1x panel: the knob parameter group buttons (2 rows of 4, their colours, the lit one
+ * with its red LED), or the Edit matrix rows (VOICE rows green, SEQ / UTILITY orange) */
+static void panel_strip(void)
+{
+    static const char *const kg[8] = { "SYNC/FM", "PEG/LFO", "VCO1", "VCO2", "VCF", "MIXER", "VCA", "ASSIGN" };
+    static const uint8_t kc[8] = { FM1ANX_GRP_SYNC, FM1ANX_GRP_PEG, FM1ANX_GRP_VCO, FM1ANX_GRP_VCO,
+                                   FM1ANX_GRP_VCF, FM1ANX_GRP_VCF, FM1ANX_GRP_VCA, FM1ANX_GRP_ASSIGN };
+    static const char *const mr[6] = { "SCENE SETUP", "COMMON", "FREE EG", "ARP/SEQ", "SEQ EDIT", "UTILITY" };
+    if (!fm1anx_ui_is_matrix(&ui.m)) {
+        const char *cur = fm1anx_ui_page_name(ui.m.btn, ui.m.page);
+        for (int i = 0; i < 8; i++) {
+            int32_t x = 6 + (i & 3) * 58, y = 42 + (i >> 2) * 17;
+            int on = 0;
+            for (const char *a = kg[i], *b = cur; ; a++, b++) { if (*a != *b) break; if (!*a) { on = 1; break; } }
+            uint16_t bg = k_grp_col[kc[i]].bg, fg = k_grp_col[kc[i]].fg;
+            cv_rect(x, y, 54, 14, on ? RGB(255, 255, 255) : PANEL);
+            cv_rect(x + 1, y + 1, 52, 12, bg);
+            text_center(x + 30, y + 1, &FONT_T, kg[i], fg, 40);
+            dot(x + 6, y + 7, 2, on ? LED_RED : RGB(60, 40, 40));
+        }
+    } else {
+        int row = fm1anx_ui_row(&ui.m);
+        for (int i = 0; i < 6; i++) {
+            int32_t x = 6 + (i % 3) * 77, y = 42 + (i / 3) * 17;
+            uint16_t fg = k_grp_col[i >= FM1ANX_ROW_SEQ ? FM1ANX_GRP_MXS : FM1ANX_GRP_MXV].fg;
+            int on = i == row;
+            cv_rect(x, y, 73, 14, on ? fg : TRACK);
+            cv_rect(x + 1, y + 1, 71, 12, RGB(20, 26, 34));
+            text_center(x + 40, y + 1, &FONT_T, mr[i], on ? fg : TXT_DIM, 60);
+            dot(x + 6, y + 7, 2, on ? LED_RED : RGB(60, 40, 40));
+        }
+    }
 }
 
 static void draw_lower(void)
@@ -1060,6 +1109,7 @@ static void draw_lower(void)
         knob_label(half * 4 + i, name, val, &has, &k, &qv);
         small_knob(30 + 60 * i, 13, name, has, &k, qv);
     }
+    if (ui.view == V_EDIT) panel_strip(); else {
     /* SCENE: the morph as a macro slider, scene 1 blue to scene 2 green */
     {
         int32_t x0 = 34, w = 172, px = x0 + ui.morph_i * w / 64;
@@ -1073,6 +1123,7 @@ static void draw_lower(void)
         }
         dot(px, 56, 5, TXT);
         text_center(120, 64, &FONT_T, "SCENE", TXT_DIM, 60);
+    }
     }
     cv_blit(0, 128);
 }

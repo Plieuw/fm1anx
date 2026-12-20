@@ -1,9 +1,12 @@
 /* fm1anx: menu model for the FM-1 panel, laid out the AN1x way.
  *
- * Every menu page holds 8 knob settings: the AN1x's knob parameter groups (SYNC/FM, PEG/LFO, VCO1, VCO2,
- * VCF, MIX/VCF, VCA) exactly, plus the AN1x Edit matrix (EDIT ROTARY menus) merged into 8-setting pages.
+ * Every menu page holds 8 knob settings, in two lists in the AN1x panel's order and colours: the knob parameter
+ * groups (SYNC/FM, PEG/LFO, VCO1, VCO2, VCF, MIXER, VCA; ASSIGN = the QUICK knobs on HOME) and the Edit matrix rows
+ * (VOICE SCENE SETUP, VOICE COMMON, VOICE FREE EG, VOICE ARPEGGIO/SEQ, SEQ EDIT/SETUP) as 8-setting pages.
+ * A menu button opens its list at its own place (OSC: SYNC/FM, VCF: VCF, MOD: PEG/LFO, EDIT: SCENE SETUP,
+ * FX: VARI EF, UTL: COMMON, ARP: ARP/SEQ); pressed again it steps on through the whole list.
  * The FM-1 has 4 pots (K1-K4), so a page has two halves: A = settings 1-4, B = settings 5-8.
- *   - menu button:          first page of that section; pressed again: next page
+ *   - menu button:          its place in its list; pressed again: next page of the list
  *   - SELECT (+1 / -1):     A -> B -> next page A ... (and back)
  *   - K1-K4:                the 4 settings of the shown half, with pickup (no value jumps)
  * Platform independent: the platform layer feeds buttons/pots and draws the labels.
@@ -16,6 +19,11 @@
 
 enum { FM1ANX_BTN_FX, FM1ANX_BTN_OSC, FM1ANX_BTN_VCF, FM1ANX_BTN_MOD, FM1ANX_BTN_MTX, FM1ANX_BTN_UTL,
        FM1ANX_BTN_ARP, FM1ANX_BTN_COUNT };
+
+/* panel colour groups (AN1x front panel) and Edit matrix rows */
+enum { FM1ANX_GRP_SYNC, FM1ANX_GRP_PEG, FM1ANX_GRP_VCO, FM1ANX_GRP_VCF, FM1ANX_GRP_VCA, FM1ANX_GRP_ASSIGN,
+       FM1ANX_GRP_MXV, FM1ANX_GRP_MXS };
+enum { FM1ANX_ROW_SCENE, FM1ANX_ROW_COMMON, FM1ANX_ROW_FREEEG, FM1ANX_ROW_ARP, FM1ANX_ROW_SEQ, FM1ANX_ROW_UTIL };
 
 enum { FM1ANX_EDIT_S1 = 1, FM1ANX_EDIT_S2 = 2, FM1ANX_EDIT_BOTH = 3 };
 
@@ -51,6 +59,9 @@ int  fm1anx_ui_slot_used(const fm1anx_ui_t *ui, int slot);
 /* display */
 int  fm1anx_ui_page_count(int btn);
 const char *fm1anx_ui_page_name(int btn, int page);
+int  fm1anx_ui_group(const fm1anx_ui_t *ui);        /* FM1ANX_GRP_* of the page shown */
+int  fm1anx_ui_row(const fm1anx_ui_t *ui);          /* FM1ANX_ROW_* (Edit matrix), -1 for a knob group */
+int  fm1anx_ui_is_matrix(const fm1anx_ui_t *ui);
 void fm1anx_ui_title(const fm1anx_ui_t *ui, char *out, int n);           /* "OSC VCO1  A 1/4  S1" */
 void fm1anx_ui_label(const fm1anx_ui_t *ui, int slot, char *name, char *val, int n);
 float fm1anx_ui_pickup_pos(const fm1anx_ui_t *ui, int k);                /* where pot k must go to pick up */
