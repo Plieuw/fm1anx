@@ -56,7 +56,7 @@ typedef struct {
     uint32_t lfo_ph;                 /* 32-bit LFO phase, read through a 256-entry sine ROM table */
     /* derived from var_p by fm1anx_fx_apply (XG tables) */
     float v_rate, v_depth, v_fb, v_dly, v_drive, v_edge, v_out, v_lpf_k, v_hpf_k, v_thr, v_ratio,
-          v_att, v_rel, v_mix, v_semis, v_q, v_cut, v_offset;
+          v_att, v_rel, v_mix, v_semis, v_pratio, v_q, v_cut, v_offset;
     int   v_dir, v_amp, v_stages, v_eq_on;
     fx_biquad_t v_eq[2][2], v_deq[2];
     float v_makeup, wet_dc[2][2];    /* compressor make-up, DC cut (AC coupling) after nonlinear types */

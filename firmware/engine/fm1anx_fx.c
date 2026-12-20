@@ -382,7 +382,7 @@ static void var_process(fm1anx_fx_t *fx, float x, float *ol, float *or_, float u
         break; }
     case FX_VAR_PITCH: {
         /* pitch change: two taps with triangular crossfade (P1 pitch) */
-        float ratio = exp2f(fx->v_semis / 12.f), win = 0.03f * sr;
+        float ratio = fx->v_pratio, win = 0.03f * sr;      /* exp2(semis / 12), set with the effect */
         fx->pitch_ph += (1.f - ratio) / win; fx->pitch_ph -= floorf(fx->pitch_ph);
         ln_write(&fx->var_l, x);
         float p2 = fx->pitch_ph + 0.5f; p2 -= floorf(p2);
@@ -455,7 +455,7 @@ static void var_apply(fm1anx_fx_t *fx)
     fx->v_rate = k_xg_lfo[p[0] & 0x7F];
     fx->v_depth = clampf(p[1] / 100.f, 0.f, 1.27f);
     fx->v_fb = 0.f; fx->v_dly = 0.f; fx->v_offset = 0.f; fx->v_eq_on = 0; fx->v_amp = 0;
-    fx->v_stages = 8; fx->v_mix = 0.f; fx->v_semis = 0.f; fx->v_q = 1.f;
+    fx->v_stages = 8; fx->v_mix = 0.f; fx->v_semis = 0.f; fx->v_pratio = 1.f; fx->v_q = 1.f;
     fx->v_drive = 1.f; fx->v_edge = 0.6f; fx->v_out = 1.f;
     fx->v_hpf_k = 1.f - expf(-2.f * PI_F * 90.f / sr);
     fx->v_lpf_k = 1.f; fx->v_makeup = 1.f;
@@ -489,6 +489,7 @@ static void var_apply(fm1anx_fx_t *fx)
         break;
     case FX_VAR_PITCH:
         fx->v_semis = (float)((int)(p[0] & 0x7F) - 24);                    /* estimate */
+        fx->v_pratio = exp2f(fx->v_semis / 12.f);
         break;
     case FX_VAR_EXCITER:
         fx->v_hpf_k = 1.f - expf(-2.f * PI_F * clampf(xg_freq(p[0]), 500.f, 16000.f) / sr);
@@ -684,11 +685,10 @@ static void flush_denormals(fm1anx_fx_t *fx)
     dn(fx->rev_hp, 2); dn(fx->rev_lp, 2);
 }
 
-void fm1anx_fx_process_stereo(fm1anx_fx_t *fx, const float *inl, const float *inr, float *outl, float *outr, int n)
+/* the per-sample part of the effects (in RAM on the device: FM1ANX_HOT) */
+FM1ANX_HOT static void fx_loop(fm1anx_fx_t *fx, const float *inl, const float *inr, float *outl, float *outr, int n)
 {
-    flush_denormals(fx);
     fm1anx_fx_settings_t *s = &fx->s;
-    block_lfos(fx, n);
     float du = 1.f / (float)n;
     for (int i = 0; i < n; i++) {
         float l, r, u = (float)i * du;
@@ -718,6 +718,13 @@ void fm1anx_fx_process_stereo(fm1anx_fx_t *fx, const float *inl, const float *in
         outl[i] = knee(l + dl * s->dly_return + rl * s->rev_return * 1.5f, 0.75f, 1.09f) * 0.92f;   /* clean below 0.75 */
         outr[i] = knee(r + dr * s->dly_return + rr * s->rev_return * 1.5f, 0.75f, 1.09f) * 0.92f;
     }
+}
+
+void fm1anx_fx_process_stereo(fm1anx_fx_t *fx, const float *inl, const float *inr, float *outl, float *outr, int n)
+{
+    flush_denormals(fx);
+    block_lfos(fx, n);
+    FM1ANX_FAR(fx_loop)(fx, inl, inr, outl, outr, n);
 }
 
 void fm1anx_fx_process(fm1anx_fx_t *fx, const float *in, float *outl, float *outr, int n)

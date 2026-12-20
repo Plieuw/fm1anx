@@ -18,7 +18,7 @@ float fm1anx_lad_k = 4.2f, fm1anx_lad_c = 5.f;   /* ladder input headroom: a ful
 float fm1anx_mix_k = 6.f, fm1anx_mix_c = 10.f;   /* mixer: clean up to 6 (~10x a saw's rms), ceiling 10 */
 /* linear up to k, then bending smoothly towards c (slope continuous at k): a fixed-point accumulator's headroom
  * that leaves normal levels clean (a sine stays a sine, as on the AN1x) and only rounds off the hot ones */
-static inline float knee(float x, float k, float c)
+static inline __attribute__((always_inline)) float knee(float x, float k, float c)
 {
     float a = fabsf(x);
     if (a <= k) return x;
@@ -51,7 +51,7 @@ static inline float lfo_hz(float v) { v = clampf(v, 1.f, 256.f) / 256.f; return 
 /* 2-byte scene value (MSB*128 + LSB) */
 static inline float w2(const float *s, int o) { return s[o] * 128.f + s[o + 1]; }
 
-static inline float white(uint32_t *s)
+static inline __attribute__((always_inline)) float white(uint32_t *s)
 {
     *s = *s * 1664525u + 1013904223u;
     return (float)(int32_t)*s * (1.f / 2147483648.f);
@@ -210,7 +210,7 @@ static edge_t edge_setup(const vco_p_t *p, float f, float sr)
     return e;
 }
 
-static inline float rom_sine(uint32_t ph)
+static inline __attribute__((always_inline)) float rom_sine(uint32_t ph)
 {
     uint32_t i = ph >> 24; float u = (float)(ph & 0xFFFFFF) * (1.f / 16777216.f);
     return sine_rom[i] + (sine_rom[i + 1] - sine_rom[i]) * u;
@@ -375,7 +375,7 @@ static float wave_fund(const wave_desc_t *w)
 
 /* zero-mean waveform value at a phase (sync jumps, integrator start value).
  * Raw shape: r(x) = slope*x + slope change + jumps already passed (pos > 0); slope + all jumps = 0. */
-static inline float wave_value(const wave_desc_t *w, uint32_t ph)
+static inline __attribute__((always_inline)) float wave_value(const wave_desc_t *w, uint32_t ph)
 {
     float x = (float)ph * (1.f / 4294967296.f);
     float r = w->slope * x - w->mean;
@@ -390,7 +390,7 @@ static inline float wave_value(const wave_desc_t *w, uint32_t ph)
 
 /* hard-sync reset: written as a plain step (not band-limited), as on the AN1x, whose sync aliases heavily */
 /* a jump J crossed d of a sample ago (0..1): the residual before it goes to the held sample, after it to cur */
-static inline void pb_jump(fm1anx_osc_t *o, float J, float d, float *cur)
+static inline __attribute__((always_inline)) void pb_jump(fm1anx_osc_t *o, float J, float d, float *cur)
 {
     float e = 1.f - d;
     o->prev += J * (d * d * 0.5f);
@@ -398,7 +398,7 @@ static inline void pb_jump(fm1anx_osc_t *o, float J, float d, float *cur)
 }
 
 /* the jumps crossed going from `old` by signed increment `inc` (inv = 1 / |inc|) */
-static inline void pb_events(fm1anx_osc_t *o, const wave_desc_t *w, uint32_t old, int32_t inc, float inv, float *cur)
+static inline __attribute__((always_inline)) void pb_events(fm1anx_osc_t *o, const wave_desc_t *w, uint32_t old, int32_t inc, float inv, float *cur)
 {
     if (inc > 0) {
         uint32_t ainc = (uint32_t)inc;
@@ -407,7 +407,7 @@ static inline void pb_events(fm1anx_osc_t *o, const wave_desc_t *w, uint32_t old
             if (d < ainc) pb_jump(o, w->jump[i], (float)(ainc - 1u - d) * inv, cur);
         }
     } else if (inc < 0) {
-        uint32_t ainc = (uint32_t)(-(int64_t)inc);
+        uint32_t ainc = 0u - (uint32_t)inc;
         for (int i = 0; i < w->n; i++) {
             uint32_t d = old - w->pos[i];                 /* going backwards: jump reversed */
             if (d < ainc) pb_jump(o, -w->jump[i], (float)(ainc - d) * inv, cur);
@@ -416,7 +416,7 @@ static inline void pb_events(fm1anx_osc_t *o, const wave_desc_t *w, uint32_t old
 }
 
 /* the output: the held sample; cur (this sample, corrected) is held for the next */
-static inline float pb_out(fm1anx_osc_t *o, float cur)
+static inline __attribute__((always_inline)) float pb_out(fm1anx_osc_t *o, float cur)
 {
     float y = o->prev;
     o->prev = cur;
@@ -552,7 +552,7 @@ static vcf_coef_t vcf_coefs(float fc, float res, float sr)
     return c;
 }
 
-static inline float vcf_tick(fm1anx_vcf_t *f, float x, const vcf_coef_t *c, int type)
+static inline __attribute__((always_inline)) float vcf_tick(fm1anx_vcf_t *f, float x, const vcf_coef_t *c, int type)
 {
     if (type <= 1) {                                       /* ladder */
         /* compensated; the feedback term saturates at the level that sets the self-oscillation (k 4.15 x 2), so at
@@ -794,6 +794,50 @@ static inline float mod_src(int src, float peg, float feg, float l1, float l2, f
                    case 5: return l2p; case 6: return l2f; default: return 0.f; }
 }
 
+/* the per-sample part of a voice (in RAM on the device: FM1ANX_HOT) */
+typedef struct {
+    pair_p_t pp, ppb; int uni, noisy, ringy;
+    float lv1, lv2, fbk, ring, noise, hpf_g; vcf_coef_t vc; int vcf_type;
+    float amp, gl, gr, a0, da, mk, mc;
+} vloop_t;
+FM1ANX_HOT static void voice_loop(fm1anx_voice_t *v, const vloop_t *L, float *outl, float *outr, int n)
+{
+    float a = L->a0;
+    for (int i = 0; i < n; i++) {
+        float s1, s2;
+        osc_pair(&L->pp, &v->o1, &v->o2, &v->subph, &s1, &s2);
+        if (L->uni) {                                     /* unison: the second pair, the two halves summed */
+            float t1, t2;
+            osc_pair(&L->ppb, &v->o1b, &v->o2b, &v->subphb, &t1, &t2);
+            s1 = 0.5f * (s1 + t1); s2 = 0.5f * (s2 + t2);
+        }
+
+        /* mixer + VCA feedback */
+        /* saturating mixer accumulator: headroom ~14x the rms of one full saw (AN1x: saw -29 dB rms, ceiling
+         * -6 dB peak); strong VCA feedback drives it into hard symmetric clipping, noise 127 sits ~13 dB over
+         * a saw (near-Gaussian, peaks reach the ceiling) */
+        /* ring mod on unipolar oscillator signals ((s1+1)(s2+1) - 1): the AN1x recording keeps both
+         * fundamentals as loud as the difference tone; level -2.9 dB vs one saw */
+        float mix = s1 * L->lv1 + s2 * L->lv2 + v->fb * L->fbk;
+        if (L->ringy) mix += (s1 * s2 + s1 + s2) * 0.47f * L->ring;
+        if (L->noisy) mix += (white(&v->noise) + white(&v->noise) + white(&v->noise) + white(&v->noise)) * L->noise;
+
+        /* DC cut (~10 Hz): ring mod of correlated VCOs and sync/FM produce DC; then the saturation */
+        { float y0 = mix - v->dc_x + 0.9987f * v->dc_y; v->dc_x = mix; v->dc_y = y0; mix = knee(y0, L->mk, L->mc); }
+
+        /* HPF (one-pole) */
+        if (L->hpf_g > 0.f) { v->hpf += (mix - v->hpf) * L->hpf_g; mix -= v->hpf; }
+
+        float y = vcf_tick(&v->vcf, mix * 0.8f, &L->vc, L->vcf_type);
+
+        a += L->da;
+
+        float o = y * a * L->amp;
+        v->fb = y * a;                                  /* VCA output (before volume) back into the mixer */
+        outl[i] += o * L->gl; outr[i] += o * L->gr;
+    }
+}
+
 typedef struct { float sr, isr, l1, l2, l2p, l2f, glide_k; } rctx_t;
 static block_p_t g_bset[3];
 static float g_scn[3][AN1X_SCENE_SIZE];
@@ -902,41 +946,9 @@ static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *li
         float a0 = v->aeg.level, a1 = eg_block(&v->aeg, &b.aeg, n), da = (a1 - a0) / (float)n, a = a0;
         eg_block(&v->feg, &b.feg, n);
         v->peg *= pow_n(1.f - b.peg_coef, n);
-        int noisy = b.noise > 0.f, ringy = b.ring > 0.f;
-
-        for (int i = 0; i < n; i++) {
-            float s1, s2;
-            osc_pair(&pp, &v->o1, &v->o2, &v->subph, &s1, &s2);
-            if (uni) {                                     /* unison: the second pair, the two halves summed */
-                float t1, t2;
-                osc_pair(&ppb, &v->o1b, &v->o2b, &v->subphb, &t1, &t2);
-                s1 = 0.5f * (s1 + t1); s2 = 0.5f * (s2 + t2);
-            }
-
-            /* mixer + VCA feedback */
-            /* saturating mixer accumulator: headroom ~14x the rms of one full saw (AN1x: saw -29 dB rms, ceiling
-             * -6 dB peak); strong VCA feedback drives it into hard symmetric clipping, noise 127 sits ~13 dB over
-             * a saw (near-Gaussian, peaks reach the ceiling) */
-            /* ring mod on unipolar oscillator signals ((s1+1)(s2+1) - 1): the AN1x recording keeps both
-             * fundamentals as loud as the difference tone; level -2.9 dB vs one saw */
-            float mix = s1 * b.v1.level + s2 * b.v2.level + v->fb * b.feedback;
-            if (ringy) mix += (s1 * s2 + s1 + s2) * 0.47f * b.ring;
-            if (noisy) mix += (white(&v->noise) + white(&v->noise) + white(&v->noise) + white(&v->noise)) * b.noise;
-
-            /* DC cut (~10 Hz): ring mod of correlated VCOs and sync/FM produce DC; then the saturation */
-            { float y0 = mix - v->dc_x + 0.9987f * v->dc_y; v->dc_x = mix; v->dc_y = y0; mix = knee(y0, fm1anx_mix_k, fm1anx_mix_c); }
-
-            /* HPF (one-pole) */
-            if (hpf_g > 0.f) { v->hpf += (mix - v->hpf) * hpf_g; mix -= v->hpf; }
-
-            float y = vcf_tick(&v->vcf, mix * 0.8f, &vc, b.vcf_type);
-
-            a += da;
-
-            float o = y * a * amp;
-            v->fb = y * a;                                  /* VCA output (before volume) back into the mixer */
-            outl[i] += o * gl; outr[i] += o * gr;
-        }
+        vloop_t L = { pp, ppb, uni, b.noise > 0.f, b.ring > 0.f, b.v1.level, b.v2.level, b.feedback, b.ring, b.noise,
+                      hpf_g, vc, b.vcf_type, amp, gl, gr, a, da, fm1anx_mix_k, fm1anx_mix_c };
+        FM1ANX_FAR(voice_loop)(v, &L, outl, outr, n);
         if (v->aeg.stage == 0) { v->note = -1; v->gate = 0; }
         /* denormal guard (see fm1anx_fx.c) */
         float *st[] = { &v->o1.lp, &v->o2.lp, &v->o1.lp2, &v->o2.lp2, &v->hpf, &v->fb, &v->dc_x, &v->dc_y, &v->vcf.low, &v->vcf.band,

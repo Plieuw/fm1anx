@@ -33,4 +33,15 @@ static inline float fm1anx_atanf(float x)          /* init-time only (edge table
 #define fminf(a, b) fm_minf(a, b)
 static inline long fm1anx_lrintf(float x) { return (long)(x >= 0.f ? x + 0.5f : x - 0.5f); }
 #define lrintf(x)  fm1anx_lrintf(x)
+/* hot loops in RAM (device: the o2 units get -DFM1ANX_RAM=1): out of the XIP cache, which both cores share.
+ * flatten inlines everything they call, so they call nothing in the flash; the flash code reaches them through a
+ * pointer (a direct call does not reach that far). Host and tests: plain functions. */
+#if defined(FM1ANX_RAM) && FM1ANX_RAM
+#define FM1ANX_HOT __attribute__((section(".c1_text"), noinline, flatten))
+static inline void *fm1anx_far(void *f) { void *volatile h = f; return h; }
+#define FM1ANX_FAR(fn) ((__typeof__(&(fn)))fm1anx_far((void *)&(fn)))
+#else
+#define FM1ANX_HOT
+#define FM1ANX_FAR(fn) (&(fn))
+#endif
 #endif
