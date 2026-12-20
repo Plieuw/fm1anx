@@ -50,9 +50,6 @@ typedef struct {
     float    dc_x, dc_y;         /* DC cut after the mixer (AC coupling) */
     fm1anx_env_t aeg, feg;
     uint32_t noise;              /* own noise generator: the voices may render on two cores */
-    float    uni_d;              /* unison inside the voice: a second oscillator pair, +-uni_d semitones */
-    fm1anx_osc_t o1b, o2b;       /* .. its oscillators */
-    uint32_t subphb;
 } fm1anx_voice_t;
 
 /* Engine-side scene: AN1x 7-bit values blended by morph, kept as floats */

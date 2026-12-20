@@ -582,7 +582,7 @@ static inline __attribute__((always_inline)) float vcf_tick(fm1anx_vcf_t *f, flo
 
 /* --- voice allocation ----------------------------------------------------- */
 static void voice_start(fm1anx_engine_t *e, fm1anx_voice_t *v, int note, int vel, int retrig,
-                        int layer, float detune, float pan, float uni)
+                        int layer, float detune, float pan)
 {
     float target = note_hz((float)note);
     int glide = e->porta_on && e->porta_s > 0.f && e->last_hz > 0.f;
@@ -593,7 +593,7 @@ static void voice_start(fm1anx_engine_t *e, fm1anx_voice_t *v, int note, int vel
     if (!glide && !(v->gate && !retrig)) v->glide_freq = target;     /* no portamento: jump */
     else if (!v->gate || retrig) v->glide_freq = glide ? e->last_hz : target;
     v->note = (int8_t)note; v->velocity = (uint8_t)vel; v->gate = 1; v->age = ++e->age;
-    v->freq = target; v->layer = (int8_t)layer; v->detune = detune; v->pan = pan; v->uni_d = uni;
+    v->freq = target; v->layer = (int8_t)layer; v->detune = detune; v->pan = pan;
     if (retrig) {
         v->rnd = rnd_bip(&e->rng);
         v->lfo_t = 0.f;
@@ -602,9 +602,6 @@ static void voice_start(fm1anx_engine_t *e, fm1anx_voice_t *v, int note, int vel
         if (v->aeg.level < 1e-4f) {
             memset(&v->o1, 0, sizeof v->o1); memset(&v->o2, 0, sizeof v->o2);
             v->o1.fresh = v->o2.fresh = 1;   /* the held sample from the wave at the phase */
-            memset(&v->o1b, 0, sizeof v->o1b); memset(&v->o2b, 0, sizeof v->o2b);
-            v->o1b.phase = v->o2b.phase = e->rng * 2654435761u;   /* the unison pair starts elsewhere in the cycle */
-            v->o1b.fresh = v->o2b.fresh = 1;
             v->fb = 0.f;
             v->glide_freq = glide ? e->last_hz : target;
         }
@@ -637,26 +634,44 @@ static int mode_of(const fm1anx_engine_t *e)
     return s[AN1X_S_VOICE_MODE];
 }
 
-/* voices a note expands to, by layer mode: layer (-1 morph / 0 / 1), detune, pan */
-typedef struct { int n; int8_t layer[4]; float det[4], pan[4]; float uni; } stack_t_;
-static stack_t_ note_stack(const fm1anx_engine_t *e, int note)
+/* voices a note expands to, by layer mode, as the AN1x divides its 10 voices: layer (-1 morph / 0 / 1), detune,
+ * pan. Unison in poly mode: 2 voices a note (5-note polyphony), in mono / legato: 5 voices a note. Dual / split
+ * unison stack only in mono / legato (5 voices a scene); in poly they are dual / split. Separate spreads them in
+ * the stereo field, Unison Detune detunes them (owner's manual, Layer parameters). */
+#define STACK_MAX 10
+typedef struct { int n; int8_t layer[STACK_MAX]; float det[STACK_MAX], pan[STACK_MAX]; } stack_t_;
+static void stack_uni(stack_t_ *st, int layer, int count, float d, float p0, float p1)
 {
-    stack_t_ st; float d = e->separation * 0.5f, p = e->layer_pan;
-    /* unison runs inside the voice (a second, detuned oscillator pair through the same filter): a unison note
-     * costs one voice and a pair of oscillators instead of two voices */
-    switch (e->layer_mode) {
+    for (int k = 0; k < count && st->n < STACK_MAX; k++) {
+        float t = count > 1 ? (float)k / (float)(count - 1) : 0.5f;   /* 0..1 across the stack */
+        st->layer[st->n] = (int8_t)layer;
+        st->det[st->n] = d * (2.f * t - 1.f);
+        st->pan[st->n] = p0 + (p1 - p0) * t;
+        st->n++;
+    }
+}
+static stack_t_ note_stack(const fm1anx_engine_t *e, int note, int mono)
+{
+    stack_t_ st; st.n = 0;
+    float d = e->separation * 0.5f, p = e->layer_pan;
+    int side = note < e->split_note ? 0 : 1;
+    int m = e->layer_mode;
+    if (!mono && m == FM1ANX_LAYER_DUAL_UNISON) m = FM1ANX_LAYER_DUAL;     /* poly: no unison stack */
+    if (!mono && m == FM1ANX_LAYER_SPLIT_UNISON) m = FM1ANX_LAYER_SPLIT;
+    switch (m) {
     case FM1ANX_LAYER_UNISON:
-        st = (stack_t_){ 1, { -1 }, { 0 }, { 0 }, d }; break;
-    case FM1ANX_LAYER_DUAL:
-        st = (stack_t_){ 2, { 0, 1 }, { -d, d }, { -p, p }, 0.f }; break;
+        stack_uni(&st, -1, mono ? 5 : 2, d, -p, p); break;
     case FM1ANX_LAYER_DUAL_UNISON:
-        st = (stack_t_){ 2, { 0, 1 }, { 0, 0 }, { -p, p }, d }; break;
-    case FM1ANX_LAYER_SPLIT:
-        st = (stack_t_){ 1, { (int8_t)(note < e->split_note ? 0 : 1) }, { 0 }, { 0 }, 0.f }; break;
+        stack_uni(&st, 0, 5, d, -p, -p * 0.2f); stack_uni(&st, 1, 5, d, p * 0.2f, p); break;
+    case FM1ANX_LAYER_DUAL:
+        stack_uni(&st, 0, 1, 0.f, -p, -p); st.det[0] = -d;
+        stack_uni(&st, 1, 1, 0.f, p, p);  st.det[1] = d; break;
     case FM1ANX_LAYER_SPLIT_UNISON:
-        st = (stack_t_){ 1, { (int8_t)(note < e->split_note ? 0 : 1) }, { 0 }, { 0 }, d }; break;
+        stack_uni(&st, side, 5, d, -p, p); break;
+    case FM1ANX_LAYER_SPLIT:
+        stack_uni(&st, side, 1, 0.f, 0.f, 0.f); break;
     default:
-        st = (stack_t_){ 1, { -1 }, { 0 }, { 0 }, 0.f }; break;
+        stack_uni(&st, -1, 1, 0.f, 0.f, 0.f); break;
     }
     return st;
 }
@@ -678,7 +693,7 @@ static void pan_mode_apply(fm1anx_engine_t *e, stack_t_ *st)
 void fm1anx_note_on(fm1anx_engine_t *e, int note, int vel)
 {
     if (vel == 0) { fm1anx_note_off(e, note); return; }
-    stack_t_ st = note_stack(e, note);
+    stack_t_ st = note_stack(e, note, mode_of(e) != 0);
     if (e->layer_only >= 0) {                           /* one receive channel: its layer only */
         int j = 0;
         for (int k = 0; k < st.n; k++)
@@ -692,7 +707,7 @@ void fm1anx_note_on(fm1anx_engine_t *e, int note, int vel)
         int legato = (mode == 2) && e->nheld > 0;
         if (e->nheld < 16) e->held[e->nheld++] = (int8_t)note;
         int k = st.n < e->nvoices ? st.n : e->nvoices;
-        for (int i = 0; i < k; i++) voice_start(e, &e->voice[i], note, vel, !legato, st.layer[i], st.det[i], st.pan[i], st.uni);
+        for (int i = 0; i < k; i++) voice_start(e, &e->voice[i], note, vel, !legato, st.layer[i], st.det[i], st.pan[i]);
         e->last_hz = note_hz((float)note);
         return;
     }
@@ -710,7 +725,7 @@ void fm1anx_note_on(fm1anx_engine_t *e, int note, int vel)
             if (!pick || (!v->gate && pick->gate) || (v->gate == pick->gate && v->age < pick->age)) pick = v;
         }
         if (!pick) break;
-        voice_start(e, pick, note, vel, 1, st.layer[k], st.det[k], st.pan[k], st.uni);
+        voice_start(e, pick, note, vel, 1, st.layer[k], st.det[k], st.pan[k]);
         pick->age = stack_age; e->age = stack_age;          /* whole stack shares one age */
     }
     e->last_hz = note_hz((float)note);
@@ -722,14 +737,14 @@ void fm1anx_note_off(fm1anx_engine_t *e, int note)
         int j = 0;
         for (int i = 0; i < e->nheld; i++) if (e->held[i] != note) e->held[j++] = e->held[i];
         e->nheld = j;
-        stack_t_ st = note_stack(e, note);
+        stack_t_ st = note_stack(e, note, 1);
         int k = st.n < e->nvoices ? st.n : e->nvoices;
         for (int i = 0; i < k; i++) {
             fm1anx_voice_t *v = &e->voice[i];
             if (j > 0) {
                 if (v->note != e->held[j - 1]) {
-                    stack_t_ s2 = note_stack(e, e->held[j - 1]);
-                    voice_start(e, v, e->held[j - 1], v->velocity, 0, s2.layer[i], s2.det[i], s2.pan[i], s2.uni);
+                    stack_t_ s2 = note_stack(e, e->held[j - 1], 1);
+                    voice_start(e, v, e->held[j - 1], v->velocity, 0, s2.layer[i], s2.det[i], s2.pan[i]);
                 }
             } else if (v->gate) release(v);
         }
@@ -796,7 +811,7 @@ static inline float mod_src(int src, float peg, float feg, float l1, float l2, f
 
 /* the per-sample part of a voice (in RAM on the device: FM1ANX_HOT) */
 typedef struct {
-    pair_p_t pp, ppb; int uni, noisy, ringy;
+    pair_p_t pp; int noisy, ringy;
     float lv1, lv2, fbk, ring, noise, hpf_g; vcf_coef_t vc; int vcf_type;
     float amp, gl, gr, a0, da, mk, mc;
 } vloop_t;
@@ -806,11 +821,6 @@ FM1ANX_HOT static void voice_loop(fm1anx_voice_t *v, const vloop_t *L, float *ou
     for (int i = 0; i < n; i++) {
         float s1, s2;
         osc_pair(&L->pp, &v->o1, &v->o2, &v->subph, &s1, &s2);
-        if (L->uni) {                                     /* unison: the second pair, the two halves summed */
-            float t1, t2;
-            osc_pair(&L->ppb, &v->o1b, &v->o2b, &v->subphb, &t1, &t2);
-            s1 = 0.5f * (s1 + t1); s2 = 0.5f * (s2 + t2);
-        }
 
         /* mixer + VCA feedback */
         /* saturating mixer accumulator: headroom ~14x the rms of one full saw (AN1x: saw -29 dB rms, ceiling
@@ -873,7 +883,7 @@ static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *li
 
         /* pitch: portamento (log domain), layer detune, bend/tune */
         v->glide_freq = v->glide_freq > 0.f ? exp2f(log2f(v->glide_freq) + (log2f(v->freq) - log2f(v->glide_freq)) * glide_k) : v->freq;
-        float base = v->glide_freq * semis(v->detune - v->uni_d + e->tune_semis);   /* unison: this pair -uni_d */
+        float base = v->glide_freq * semis(v->detune + e->tune_semis);
         float fegl = v->feg.level;
         v->lfo_t += (float)n * isr;
         float l1v = l1 * (b.lfo1_delay_s > 0.f ? clampf(v->lfo_t / b.lfo1_delay_s, 0.f, 1.f) : 1.f);   /* LFO1 delay */
@@ -911,7 +921,7 @@ static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *li
         }
 
         float amp_vel = 1.f - (b.aeg_vel > 0 ? b.aeg_vel * (1.f - vel) : 0.f);
-        float amp = b.volume * amp_vel * (1.f - b.vca_mod * 0.5f * (1.f - l2)) * (v->uni_d != 0.f ? 2.f : 1.f);   /* unison: as two voices */
+        float amp = b.volume * amp_vel * (1.f - b.vca_mod * 0.5f * (1.f - l2));
         float th = (clampf(v->pan + e->pan_s, -1.f, 1.f) + 1.f) * (PI_F * 0.25f);
         float gl = cosf(th) * 1.41421356f, gr = sinf(th) * 1.41421356f;
 
@@ -927,26 +937,13 @@ static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *li
 
         pair_p_t pp = { w1, w2, ed1, ed2, inc1, inc2, incm, inv1, inv2, fm_k, fm_slow, sub_inc,
                         b.fm_src2, fm_to_slave, fm_to_master, b.alg >= 1 };
-        int uni = v->uni_d != 0.f;
-        pair_p_t ppb;
-        if (uni) {                                         /* the unison pair: the same, 2 x uni_d higher */
-            float r = semis(2.f * v->uni_d);
-            ppb = pp;
-            ppb.inc1 = (int32_t)clampf((float)inc1 * r, -1932735283.f, 1932735283.f);
-            ppb.inc2 = (int32_t)clampf((float)inc2 * r, -1932735283.f, 1932735283.f);
-            ppb.incm = (int32_t)clampf((float)incm * r, -1932735283.f, 1932735283.f);
-            ppb.inv1 = ppb.inc1 ? 1.f / fabsf((float)ppb.inc1) : 0.f; ppb.inv2 = ppb.inc2 ? 1.f / fabsf((float)ppb.inc2) : 0.f;
-            ppb.fm_k = fm_k * r; ppb.sub_inc = sub_inc * r;
-            if (v->o1b.fresh) { v->o1b.prev = wave_value(&w1, v->o1b.phase); v->o1b.fresh = 0; }
-            if (v->o2b.fresh) { v->o2b.prev = wave_value(&w2, v->o2b.phase); v->o2b.fresh = 0; }
-        }
 
         /* envelopes at control rate: AEG ramps linearly across the block, FEG and PEG step once a block (the cutoff
          * and pitch are block-rate anyway) */
         float a0 = v->aeg.level, a1 = eg_block(&v->aeg, &b.aeg, n), da = (a1 - a0) / (float)n, a = a0;
         eg_block(&v->feg, &b.feg, n);
         v->peg *= pow_n(1.f - b.peg_coef, n);
-        vloop_t L = { pp, ppb, uni, b.noise > 0.f, b.ring > 0.f, b.v1.level, b.v2.level, b.feedback, b.ring, b.noise,
+        vloop_t L = { pp, b.noise > 0.f, b.ring > 0.f, b.v1.level, b.v2.level, b.feedback, b.ring, b.noise,
                       hpf_g, vc, b.vcf_type, amp, gl, gr, a, da, fm1anx_mix_k, fm1anx_mix_c };
         FM1ANX_FAR(voice_loop)(v, &L, outl, outr, n);
         if (v->aeg.stage == 0) { v->note = -1; v->gate = 0; }

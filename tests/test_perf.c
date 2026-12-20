@@ -49,7 +49,7 @@ static void base_patch(void)
 
 static void setup(void)
 {
-    fm1anx_init(&E, SR, 8);
+    fm1anx_init(&E, SR, FM1ANX_MAX_VOICES);
     fm1anx_perf_init(&PF, &E, 0, SR);
     fm1anx_perf_set_patch(&PF, &P);
 }
@@ -140,12 +140,22 @@ int main(void)
     printf("pattern select: D1 -> %d, C1 -> %d, E3 -> %d, sel&shift C#1+D4 -> %d\n", sel_note, voice_note, normal_note, shift_note);
     CHECK(sel_note == 50 && voice_note == 70 && normal_note == 64 && shift_note == 63, "pattern select / shift");
 
-    /* 5. unison: inside one voice, a second oscillator pair detuned by 2 x uni_d */
+    /* 5. unison (poly): 2 voices per note, detuned and spread, as the AN1x */
     base_patch(); P.common[0x0C] = 1; setup();
     fm1anx_perf_note_on(&PF, 60, 100); run(0.05);
-    CHECK(active_voices() == 1, "unison voices %d", active_voices());
-    CHECK(E.voice[0].uni_d != 0.f, "unison detune");
-    CHECK(E.voice[0].o1b.phase != 0u, "unison pair runs");
+    CHECK(active_voices() == 2, "unison voices %d", active_voices());
+    CHECK(E.voice[0].detune == -E.voice[1].detune && E.voice[0].detune != 0.f, "unison detune");
+    CHECK(E.voice[0].pan == -E.voice[1].pan && E.voice[0].pan != 0.f, "unison pan");
+    /* unison in mono: 5 voices a note; dual unison: in poly a dual, in mono 5 a scene */
+    base_patch(); P.common[0x0C] = 1; P.scene[0][AN1X_S_VOICE_MODE] = P.scene[1][AN1X_S_VOICE_MODE] = 1; setup();
+    fm1anx_perf_note_on(&PF, 60, 100); run(0.05);
+    CHECK(active_voices() == 5, "mono unison voices %d", active_voices());
+    base_patch(); P.common[0x0C] = 3; setup();
+    fm1anx_perf_note_on(&PF, 60, 100); run(0.05);
+    CHECK(active_voices() == 2, "poly dual unison voices %d", active_voices());
+    base_patch(); P.common[0x0C] = 3; P.scene[0][AN1X_S_VOICE_MODE] = P.scene[1][AN1X_S_VOICE_MODE] = 1; setup();
+    fm1anx_perf_note_on(&PF, 60, 100); run(0.05);
+    CHECK(active_voices() == 10, "mono dual unison voices %d", active_voices());
 
     /* 6. dual: scene 1 + scene 2 layers; split: by note */
     base_patch(); P.common[0x0C] = 2; setup();

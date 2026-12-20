@@ -165,9 +165,10 @@ fine; from a computer, leave ~50 ms between voices.
 - CPU (Dec 2026): oscillators are naive waves with 2-point polyBLEP (they were 16-tap BLIT-SWS with a leaky
   integrator, whose drift put a 25 Hz rumble under detuned pulses); envelopes at control rate (AEG ramps across the
   32-sample block); noise and ring only when used; a release ends at -70 dB; the reverb runs at half rate; flat EQ
-  bands skipped. Unison runs inside the voice: a second oscillator pair, 2 x detune apart, through the same filter
-  (one voice per unison note, not two; the stereo spread of the old stacked voices is gone).
-- Voices: 10, as the AN1x (overload sheds down to 5).
+  bands skipped.
+- Voices: 10, divided as the AN1x does (overload sheds down to 5). Unison: 2 voices a note in poly, 5 in mono /
+  legato, spread by Separate and detuned by Unison Detune; dual / split unison stack (5 a scene) only in mono /
+  legato, in poly they are dual / split.
 - CPU: the second core renders part of the voices and the effects, one 32-sample block behind (`cpu2 = true`,
   `fm1anx_set_worker`, `fm1anx_set_post`; one core after a failure of it, `cpu2_fallback`). The footer shows the render's load (`2C` = two cores) and, in red, dropouts since the start
   (`X n`). Overload still sheds voices; `cpu_clock = 396` and hot code in RAM (`PLAT_RAM_CODE` / `.c1_text`) are the
