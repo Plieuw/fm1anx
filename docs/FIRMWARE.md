@@ -76,6 +76,9 @@ What the demo songs showed (Dec 2026, recordings of Wonder, Splinklr, Slapper, H
 - Cutoff: 9 octaves over 0..127 (pivot 75), close to the single-note fit at value 62. FEG depth stays at the
   recorded 0.127 octave per step.
 - Timing: the recorder ran at 44.1 kHz within ~0.05 %.
+- Headroom (Dec 2026, the edge recording): the AN1x keeps a full-level sine clean (edge 0 is a sine at the wave's
+  own fundamental, ~8 dB over the square at edge 127). The mixer, the ladder input and the outputs are linear up to a
+  knee and bend only above it; the ladder's feedback term saturates (that sets the self-oscillation), not its state.
 - Still open: Slapper's bass (the AN1x plays a wobbling sub-octave, likely its non-linear VCA feedback) and
   Splinklr's bright scene-2 "sprinkles" (pulse with edge 0 is a sine here).
 
@@ -159,7 +162,9 @@ fine; from a computer, leave ~50 ms between voices.
 
 ## Not done yet / to check on the FM-1
 
-- CPU: 8 float voices + FX at 44.1 kHz on the 360 MHz pi32v2 is not measured yet. Overload sheds voices; if it does
-  often, `cpu_clock = 396` and the engine's o2 units in RAM (`PLAT_RAM_CODE`) are the next steps.
+- CPU: the second core renders the odd voices (`cpu2 = true`, `fm1anx_set_worker`; one core after a failure of it,
+  `cpu2_fallback`). The footer shows the render's load (`2C` = two cores) and, in red, dropouts since the start
+  (`X n`). Overload still sheds voices; `cpu_clock = 396` and hot code in RAM (`PLAT_RAM_CODE` / `.c1_text`) are the
+  next steps if the load stays high.
 - The UTL system pages (MIDI channel, SysEx device number) are not there yet: MIDI is omni, out on channel 1.
 - Voice naming in STORE, the step-SEQ editor and Free EG recording from the panel.

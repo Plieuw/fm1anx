@@ -4,6 +4,9 @@ id_prefix = "FM-1_57"              # package identity: dev FM-1_5700, releases F
 usb_manufacturer = "plieuwski"
 usb_product = "FM1ANX"
 ram_layout = "packed"              # one SRAM budget: the FX lines (275 KiB) need it
+cpu2 = true                        # the second core renders the odd voices (engine: fm1anx_set_worker)
+cpu2_fallback = true               # after a failure of it: one core until power-off, no restart
+cpu2_stack = 6144                  # render_voices keeps a scene and two parameter sets on its stack
 o2 = ["../firmware/engine/fm1anx_engine.c", "../firmware/engine/fm1anx_fx.c", "../firmware/engine/fm1anx_perf.c",
       "../firmware/an1x/an1x_sysex.c", "../firmware/an1x/an1x_init.c", "../firmware/an1x/an1x_presets.c",
       "../firmware/ui/fm1anx_ui.c", "../firmware/ui/fm1anx_fmt.c"]

@@ -31,6 +31,9 @@ static volatile uint8_t vcur;            /* vbuf[vcur]: what the menus edit and 
 static float blk_l[APP_BLOCK], blk_r[APP_BLOCK];
 static volatile int32_t peak_q;          /* last block's peak, 0..1000 (host checks, the meter) */
 static volatile uint8_t overload;
+static uint8_t two_cores;                /* the second core renders the odd voices */
+static int run2(void (*fn)(uint32_t), uint32_t arg) { return plat_cpu2_on() && plat_cpu2_run(fn, arg); }
+static int wait2(void) { return plat_cpu2_wait(); }
 
 #define SET_MAGIC 0x414E5831u            /* "ANX1" */
 typedef struct {
@@ -580,6 +583,7 @@ void app_init(void)
 {
     settings_load();
     fm1anx_init(&eng, APP_SR, FM1ANX_MAX_VOICES);
+    if (plat_cpu2_set(1) == 0) { two_cores = 1; fm1anx_set_worker(&eng, run2, wait2); }   /* else one core */
     fm1anx_fx_init(&fx, APP_SR);
     fm1anx_perf_init(&pf, &eng, &fx, APP_SR);
     fm1anx_perf_set_user_patterns(&pf, plat_data(PAT_OFF));
@@ -1104,7 +1108,13 @@ static void draw_footer(void)
     x = cv_text(8, 18, &FONT_XS, t, TXT_DIM);
     if (tempo >= 40 && tempo <= 240) fm1anx_snprintf(t, sizeof t, "%d BPM", tempo); else fm1anx_snprintf(t, sizeof t, "MIDI CLK");
     x = cv_text(x + 12, 18, &FONT_XS, t, TXT_DIM);
-    cv_text(x + 12, 18, &FONT_XS, (c[0x50] & 1u) ? ((c[0x51] & 1u) ? "SEQ" : "ARP") : "ARP", (c[0x50] & 1u) ? MOD_GRN : TXT_DIM);
+    x = cv_text(x + 12, 18, &FONT_XS, (c[0x50] & 1u) ? ((c[0x51] & 1u) ? "SEQ" : "ARP") : "ARP", (c[0x50] & 1u) ? MOD_GRN : TXT_DIM);
+    {                                                /* CPU load of the render (2C: two cores), dropouts since start */
+        uint32_t cpu = plat_cpu_pct(), xr = plat_xruns();
+        if (xr) fm1anx_snprintf(t, sizeof t, "%u%% X%u", (unsigned)cpu, (unsigned)(xr > 999u ? 999u : xr));
+        else fm1anx_snprintf(t, sizeof t, "%s%u%%", two_cores ? "2C " : "", (unsigned)cpu);
+        cv_text(x + 10, 18, &FONT_XS, t, cpu >= 85u || xr ? RGB(255, 90, 70) : TXT_DIM);
+    }
     {
         int32_t lv = peak_q * 56 / 1000;
         cv_rect(176, 23, 56, 5, TRACK);
@@ -1162,7 +1172,14 @@ void app_frame(void)
         set_changed_at = 0;
         plat_store_save(OBJ_SETTINGS, &set, sizeof set);
     }
-    if ((peak_q >> 5) != (last_peak >> 5)) { last_peak = peak_q; ui.redraw = 1; }
+    {                                                /* the footer alone: level, CPU load, dropouts */
+        static uint32_t last_cpu = 999u, last_xr, last_fd;
+        uint32_t cpu = plat_cpu_pct() / 5u, xr = plat_xruns();
+        int fd = 0;
+        if ((peak_q >> 5) != (last_peak >> 5)) { last_peak = peak_q; fd = 1; }
+        if (cpu != last_cpu || xr != last_xr) { last_cpu = cpu; last_xr = xr; fd = 1; }
+        if (fd && !ui.redraw && now - last_fd >= 40u) { last_fd = now; draw_footer(); }
+    }
     if ((uint32_t)plat_ble_connected() != last_ble) { last_ble = (uint32_t)plat_ble_connected(); ui.redraw = 1; }
     if (ui.msg_until && now >= ui.msg_until) { ui.msg_until = 0; ui.redraw = 1; }
     if (ui.redraw) { ui.redraw = 0; draw(); }

@@ -17,8 +17,11 @@
 #define SR 44100
 
 static an1x_voice_t voices[128], cur;
-extern float fm1anx_fc_max, fm1anx_cut_range, fm1anx_cut_pivot, fm1anx_feg_oct, fm1anx_key_scale, fm1anx_lvl_exp, fm1anx_vol_db, fm1anx_lad_c, fm1anx_lad_ic, fm1anx_mix_c, fm1anx_mix_ic, fm1anx_dist_trim;
+extern float fm1anx_lad_k, fm1anx_lad_c, fm1anx_fc_max, fm1anx_cut_range, fm1anx_cut_pivot, fm1anx_feg_oct, fm1anx_key_scale, fm1anx_lvl_exp, fm1anx_vol_db, fm1anx_mix_k, fm1anx_mix_c, fm1anx_dist_trim;
 static uint8_t upat[128 * AN1X_SEQ_SIZE];
+static void (*pend)(uint32_t);                  /* a stand-in second core (TWO=1): the job runs at wait() */
+static int fake_run(void (*fn)(uint32_t), uint32_t a) { (void)a; pend = fn; return 1; }
+static int fake_wait(void) { if (pend) pend(0); pend = 0; return 0; }
 
 static void load(const char *path, int patterns)
 {
@@ -58,11 +61,13 @@ int main(int argc, char **argv)
     if (getenv("KEYS")) fm1anx_key_scale = (float)atof(getenv("KEYS"));
     if (getenv("LVLX")) fm1anx_lvl_exp = (float)atof(getenv("LVLX"));
     if (getenv("VOLDB")) fm1anx_vol_db = (float)atof(getenv("VOLDB"));
-    if (getenv("LADC")) { fm1anx_lad_c = (float)atof(getenv("LADC")); fm1anx_lad_ic = 1.f / fm1anx_lad_c; }
     if (getenv("DISTT")) fm1anx_dist_trim = (float)atof(getenv("DISTT"));
-    if (getenv("MIXC")) { fm1anx_mix_c = (float)atof(getenv("MIXC")); fm1anx_mix_ic = 1.f / fm1anx_mix_c; }
+    if (getenv("LADK")) fm1anx_lad_k = (float)atof(getenv("LADK"));
+    if (getenv("LADC")) fm1anx_lad_c = (float)atof(getenv("LADC"));
+    if (getenv("MIXC")) fm1anx_mix_c = (float)atof(getenv("MIXC"));
+    if (getenv("MIXK")) fm1anx_mix_k = (float)atof(getenv("MIXK"));
     static fm1anx_engine_t eng; static fm1anx_fx_t fx; static fm1anx_perf_t pf;
-    fm1anx_init(&eng, SR, FM1ANX_MAX_VOICES); fm1anx_fx_init(&fx, SR); fm1anx_perf_init(&pf, &eng, getenv("NOFX") ? 0 : &fx, SR);
+    fm1anx_init(&eng, SR, FM1ANX_MAX_VOICES); if (getenv("TWO")) fm1anx_set_worker(&eng, fake_run, fake_wait); fm1anx_fx_init(&fx, SR); fm1anx_perf_init(&pf, &eng, getenv("NOFX") ? 0 : &fx, SR);
     fm1anx_perf_set_user_patterns(&pf, upat);
     for (int k = 0; k < 128; k++) for (int c = 0; c < 2; c++) {
         if (getenv("NOFB")) voices[k].scene[c][AN1X_S_VCA_FEEDBACK] = 0;

@@ -14,6 +14,13 @@
 
 static inline float clampf(float x, float lo, float hi) { return x < lo ? lo : x > hi ? hi : x; }
 static inline float soft(float x) { x = clampf(x, -3.f, 3.f); return x * (27.f + x * x) / (27.f + 9.f * x * x); }
+static inline float knee(float x, float k, float c)  /* linear to k, then bending towards c */
+{
+    float a = fabsf(x);
+    if (a <= k) return x;
+    float t = (a - k) / (c - k), y = k + (c - k) * t / (1.f + t);
+    return x < 0.f ? -y : y;
+}
 
 /* --- 16-bit delay lines ------------------------------------------------------ */
 static void ln_init(fx_line_t *l, int16_t *mem, uint32_t len) { l->buf = mem; l->len = len < 2 ? 2 : len; l->w = 0; }
@@ -682,8 +689,8 @@ void fm1anx_fx_process_stereo(fm1anx_fx_t *fx, const float *inl, const float *in
         if (s->serial) rin += 0.5f * (dl + dr) * s->dly_return;
         if (s->rev_return > 0.f) rev_process(fx, rin * 0.5f, &rl, &rr, u);
         /* output stage: soft saturation like the engine (DAC headroom) */
-        outl[i] = soft(l + dl * s->dly_return + rl * s->rev_return * 1.5f) * 0.92f;
-        outr[i] = soft(r + dr * s->dly_return + rr * s->rev_return * 1.5f) * 0.92f;
+        outl[i] = knee(l + dl * s->dly_return + rl * s->rev_return * 1.5f, 0.75f, 1.09f) * 0.92f;   /* clean below 0.75 */
+        outr[i] = knee(r + dr * s->dly_return + rr * s->rev_return * 1.5f, 0.75f, 1.09f) * 0.92f;
     }
 }
 

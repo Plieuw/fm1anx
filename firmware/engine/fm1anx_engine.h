@@ -53,6 +53,7 @@ typedef struct {
     float    hpf, fb;            /* HPF state, VCA feedback sample */
     float    dc_x, dc_y;         /* DC cut after the mixer (AC coupling) */
     fm1anx_env_t aeg, feg;
+    uint32_t noise;              /* own noise generator: the voices may render on two cores */
 } fm1anx_voice_t;
 
 /* Engine-side scene: AN1x 7-bit values blended by morph, kept as floats */
@@ -99,6 +100,9 @@ typedef struct {
     uint8_t sm_on[3];
     float pan_s;
     uint32_t live_age;
+    /* a second core (optional): run2(fn, arg) hands it fn(arg), 1 = taken; wait2() 0 = done, else do it here */
+    int (*run2)(void (*fn)(uint32_t), uint32_t arg);
+    int (*wait2)(void);
 } fm1anx_engine_t;
 
 void fm1anx_init(fm1anx_engine_t *e, float sample_rate, int voices);
@@ -107,6 +111,8 @@ void fm1anx_set_morph(fm1anx_engine_t *e, float morph);      /* 0..1 (mod wheel)
 void fm1anx_note_on(fm1anx_engine_t *e, int note, int velocity);
 void fm1anx_note_off(fm1anx_engine_t *e, int note);
 void fm1anx_all_off(fm1anx_engine_t *e);
+/* Half of the voices on a second core (odd voices there, even ones here); 0, 0 = one core. */
+void fm1anx_set_worker(fm1anx_engine_t *e, int (*run)(void (*fn)(uint32_t), uint32_t arg), int (*wait)(void));
 /* Render n samples (any n) into mono float out[-1..1]. */
 void fm1anx_render(fm1anx_engine_t *e, float *out, int n);
 /* Render stereo (layer pan / unison spread). */

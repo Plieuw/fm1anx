@@ -14,8 +14,17 @@ float fm1anx_fc_max = 18000.f;               /* top of the cutoff range */
 float fm1anx_feg_oct = 16.1f, fm1anx_key_scale = 1.f;    /* FEG depth range over +-127 (0.127 oct/step, recorded), keytrack scale */
 float fm1anx_lvl_exp = 2.f;                 /* VCO level curve exponent */
 float fm1anx_vol_db = 0.375f;               /* VCA volume dB per step (calibration) */
-float fm1anx_lad_c = 1.5f, fm1anx_lad_ic = 1.f / 1.5f;   /* ladder input saturation (demo-song fit) */
-float fm1anx_mix_c = 8.f, fm1anx_mix_ic = 1.f / 8.f;   /* mixer saturation ceiling (calibration) */
+float fm1anx_lad_k = 4.2f, fm1anx_lad_c = 5.f;   /* ladder input headroom: a full-level sine (edge 0) passes clean, hot stacks bend */
+float fm1anx_mix_k = 6.f, fm1anx_mix_c = 10.f;   /* mixer: clean up to 6 (~10x a saw's rms), ceiling 10 */
+/* linear up to k, then bending smoothly towards c (slope continuous at k): a fixed-point accumulator's headroom
+ * that leaves normal levels clean (a sine stays a sine, as on the AN1x) and only rounds off the hot ones */
+static inline float knee(float x, float k, float c)
+{
+    float a = fabsf(x);
+    if (a <= k) return x;
+    float t = (a - k) / (c - k), y = k + (c - k) * t / (1.f + t);
+    return x < 0.f ? -y : y;
+}
 static inline float soft(float x)            /* cheap tanh, exact at +-3 */
 {
     x = clampf(x, -3.f, 3.f);
@@ -325,6 +334,18 @@ static wave_desc_t wave_desc(int wave, float pw)
     return w;
 }
 
+/* a wave's fundamental relative to a saw's: |sum of jumps J e^(-i 2 pi pos)| / 2 (a saw: one jump of 2 at 0).
+ * The AN1x's edge 0 is a sine at that wave's fundamental: a square's sine is 2 dB over a saw's (recorded). */
+static float wave_fund(const wave_desc_t *w)
+{
+    float re = 0.f, im = 0.f;
+    for (int i = 0; i < w->n; i++) {
+        float ph = 2.f * PI_F * (float)w->pos[i] * (1.f / 4294967296.f);
+        re += w->jump[i] * cosf(ph); im -= w->jump[i] * sinf(ph);
+    }
+    return sqrtf(re * re + im * im) * 0.5f;
+}
+
 /* zero-mean waveform value at a phase (sync jumps, integrator start value).
  * Raw shape: r(x) = slope*x + slope change + jumps already passed (pos > 0); slope + all jumps = 0. */
 static float wave_value(const wave_desc_t *w, uint32_t ph)
@@ -454,8 +475,9 @@ static vcf_coef_t vcf_coefs(float fc, float res, float sr)
 static inline float vcf_tick(fm1anx_vcf_t *f, float x, const vcf_coef_t *c, int type)
 {
     if (type <= 1) {                                       /* ladder */
-        float in = x * (1.f + c->k) - c->k * clampf(f->y[3], -2.f, 2.f);   /* compensated; clip sets self-osc level */
-        in = fm1anx_lad_c * soft(in * fm1anx_lad_ic);      /* saturating accumulator at the ladder input */
+        /* compensated; the feedback term saturates at the level that sets the self-oscillation (k 4.15 x 2), so at
+         * low resonance a full-level wave passes clean (the AN1x keeps a sine a sine) */
+        float in = knee(x * (1.f + c->k) - clampf(c->k * f->y[3], -8.3f, 8.3f), fm1anx_lad_k, fm1anx_lad_c);
         float a = 1.f - 1.3f * c->g;
         for (int i = 0; i < 4; i++) {
             float y = c->g * (in + 0.3f * f->x[i]) + a * f->y[i];
@@ -512,6 +534,7 @@ void fm1anx_init(fm1anx_engine_t *e, float sample_rate, int voices)
     e->sr = sample_rate; e->inv_sr = 1.f / sample_rate;
     e->nvoices = voices < 1 ? 1 : voices > FM1ANX_MAX_VOICES ? FM1ANX_MAX_VOICES : voices;
     e->noise = 0x12345678u; e->rng = 0x9E3779B9u;
+    for (int i = 0; i < FM1ANX_MAX_VOICES; i++) e->voice[i].noise = 0x12345678u + 0x9E3779B9u * (uint32_t)i;
     e->out_gain = 0.077f; e->vol = 1.f;   /* AN1x gain staging: saw peak ~0.12, mixer ceiling ~1.0 (recordings) */
     e->split_note = 60;
     for (int i = 0; i < AN1X_SCENE_SIZE; i++) e->over[i] = -1;
@@ -687,40 +710,17 @@ static inline float mod_src(int src, float peg, float feg, float l1, float l2, f
                    case 5: return l2p; case 6: return l2f; default: return 0.f; }
 }
 
-static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
+typedef struct { float sr, isr, l1, l2, l2p, l2f, glide_k; } rctx_t;
+static block_p_t g_bset[3];
+static float g_scn[3][AN1X_SCENE_SIZE];
+
+/* the voices first, first + step, ... into outl/outr (added); live: this call sets the screen's live values */
+static void render_voices(fm1anx_engine_t *e, const rctx_t *c, int first, int step, float *outl, float *outr, int n, int live)
 {
-    memset(outl, 0, sizeof(float) * (size_t)n);
-    memset(outr, 0, sizeof(float) * (size_t)n);
-    if (!e->patch) return;
-    float sr = e->sr, isr = e->inv_sr;
-
-    /* shared parameter sets: global morph, scene 1, scene 2 (dual / split layers) */
-    static block_p_t bset[3]; int have[3] = { 0, 0, 0 };
-    static float scn[3][AN1X_SCENE_SIZE]; int hsc[3] = { 1, 0, 0 };   /* the layer scenes, slewed, once a block */
-    slew_init();
-    build_scene(e, e->morph, e->s.v);
-    slew(e, 0, e->s.v);
-    derive(&bset[0], e->s.v, sr); have[0] = 1;
-    e->pan_s += (e->pan - e->pan_s) * 0.3f;
-    const block_p_t *bg = &bset[0];
-
-    /* LFOs at block rate: LFO1 21 waves, LFO2 triangle (+ phase-shifted and fast variants for PWM) */
-    e->lfo1_phase += bg->lfo1_hz * isr * (float)n;
-    if (e->lfo1_phase >= 1.f) { e->lfo1_phase -= floorf(e->lfo1_phase); e->lfo1_sh = rnd_bip(&e->rng); }
-    e->lfo1_sh2 += (e->lfo1_sh - e->lfo1_sh2) * clampf(bg->lfo1_hz * 4.f * (float)n * isr, 0.f, 1.f);
-    e->lfo2_phase += bg->lfo2_hz * isr * (float)n; e->lfo2_phase -= floorf(e->lfo2_phase);
-    float l1 = lfo1_shape(bg->lfo1_wave, e->lfo1_phase, e->lfo1_sh, e->lfo1_sh2);
-    float l2 = 1.f - 4.f * fabsf(e->lfo2_phase - 0.5f);
-    float p2 = e->lfo2_phase + 0.25f; p2 -= floorf(p2);
-    float l2p = 1.f - 4.f * fabsf(p2 - 0.5f);
-    float p4 = e->lfo2_phase * 4.f; p4 -= floorf(p4);
-    float l2f = 1.f - 4.f * fabsf(p4 - 0.5f);
-    e->porta_s = bg->port_s;
-    float glide_k = e->porta_on && e->porta_s > 0.f ? 1.f - expf(-(float)n / (e->porta_s * sr)) : 1.f;
-
+    float sr = c->sr, isr = c->isr, l1 = c->l1, l2 = c->l2, l2p = c->l2p, l2f = c->l2f, glide_k = c->glide_k;
     uint32_t newest = 0;
-    e->live_age = 0;
-    for (int vi = 0; vi < e->nvoices; vi++) {
+    if (live) e->live_age = 0;
+    for (int vi = first; vi < e->nvoices; vi += step) {
         fm1anx_voice_t *v = &e->voice[vi];
         if (v->aeg.stage == 0) continue;
         float vel = v->velocity * (1.f / 127.f);
@@ -728,10 +728,9 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
         /* parameters for this voice: layer scene and per-voice matrix sources */
         block_p_t bv; const block_p_t *bp;
         int idx = v->layer < 0 ? 0 : 1 + v->layer;
-        if (idx && !hsc[idx]) { build_scene(e, (float)v->layer, scn[idx]); slew(e, idx, scn[idx]); hsc[idx] = 1; }
         if (e->nvmod > 0) {
             float sc[AN1X_SCENE_SIZE];
-            memcpy(sc, idx ? scn[idx] : e->s.v, sizeof sc);
+            memcpy(sc, idx ? g_scn[idx] : e->s.v, sizeof sc);
             for (int k = 0; k < e->nvmod; k++) {
                 const fm1anx_vmod_t *m = &e->vmod[k];
                 float src = m->src == FM1ANX_VSRC_KEY ? ((float)v->note - 60.f) / 64.f
@@ -740,8 +739,7 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
             }
             derive(&bv, sc, sr); bp = &bv;
         } else {
-            if (!have[idx]) { derive(&bset[idx], scn[idx], sr); have[idx] = 1; }
-            bp = &bset[idx];
+            bp = &g_bset[idx];
         }
         const block_p_t b = *bp;
 
@@ -775,10 +773,10 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
                   + b.keytrk * ((float)v->note - 60.f) / 12.f + b.vcf_mod_oct * l2;
         float fc = clampf(exp2f(oct), 8.f, fminf(fm1anx_fc_max, sr * 0.45f));   /* AN1x top: self-osc at ~18 kHz */
         vcf_coef_t vc = vcf_coefs(fc, b.res, sr);
-        if (v->age >= newest) {                       /* the screen's live values: the newest voice's */
+        if (live && v->age >= newest) {                       /* the screen's live values: the newest voice's */
             newest = v->age;
             e->live_age = v->age;
-            e->live_cutoff = clampf((oct - 2.92599941f) * (127.f / 10.5f), 0.f, 127.f);   /* log2(7.6) */
+            e->live_cutoff = clampf(fm1anx_cut_pivot + (oct - 2.92599941f - fm1anx_cut_pivot * (10.5f / 127.f)) * (127.f / fm1anx_cut_range), 0.f, 127.f);   /* cut_hz inverse */
             e->live_pw[0] = clampf(pw1 * 128.f, 0.f, 127.f);
             e->live_pw[1] = clampf(pw2 * 128.f, 0.f, 127.f);
             e->live_sync = clampf(64.f + (b.alg >= 1 ? log2f(sync_mul) * 12.f : 0.f), 0.f, 127.f);
@@ -793,6 +791,8 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
         int32_t inc1 = hz_inc(f1 * sync_mul, isr), inc2 = hz_inc(f2, isr), incm = hz_inc(fm_master, isr);
         float fm_k = fm_amt * (float)(b.fm_src2 == 0 ? inc2 : inc1);   /* DX-style index: dev = I * f_mod */
         float sub_inc = (float)inc1 * 0.5f;
+        if (ed1.sw > 0.f) ed1.sg *= wave_fund(&w1);      /* the sine end at this wave's own fundamental */
+        if (ed2.sw > 0.f) ed2.sg *= wave_fund(&w2);
         if (v->o1.fresh) { v->o1.acc = wave_value(&w1, v->o1.phase); v->o1.fresh = 0; }
         if (v->o2.fresh) { v->o2.acc = wave_value(&w2, v->o2.phase); v->o2.fresh = 0; }
 
@@ -853,11 +853,11 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
             /* ring mod on unipolar oscillator signals ((s1+1)(s2+1) - 1): the AN1x recording keeps both
              * fundamentals as loud as the difference tone; level -2.9 dB vs one saw */
             float mix = s1 * b.v1.level + s2 * b.v2.level + (s1 * s2 + s1 + s2) * 0.47f * b.ring
-                      + (white(&e->noise) + white(&e->noise) + white(&e->noise) + white(&e->noise)) * b.noise
+                      + (white(&v->noise) + white(&v->noise) + white(&v->noise) + white(&v->noise)) * b.noise
                       + v->fb * b.feedback;
 
             /* DC cut (~10 Hz): ring mod of correlated VCOs and sync/FM produce DC; then the saturation */
-            { float y0 = mix - v->dc_x + 0.9987f * v->dc_y; v->dc_x = mix; v->dc_y = y0; mix = fm1anx_mix_c * soft(y0 * fm1anx_mix_ic); }
+            { float y0 = mix - v->dc_x + 0.9987f * v->dc_y; v->dc_x = mix; v->dc_y = y0; mix = knee(y0, fm1anx_mix_k, fm1anx_mix_c); }
 
             /* HPF (one-pole) */
             if (hpf_g > 0.f) { v->hpf += (mix - v->hpf) * hpf_g; mix -= v->hpf; }
@@ -878,10 +878,76 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
                         &v->vcf.y[0], &v->vcf.y[1], &v->vcf.y[2], &v->vcf.y[3] };
         for (unsigned k = 0; k < sizeof st / sizeof st[0]; k++) if (fabsf(*st[k]) < 1e-15f) *st[k] = 0.f;
     }
+}
+
+/* the second core's share: the odd voices into its own buffer */
+static fm1anx_engine_t *job_e; static rctx_t job_c; static int job_n;
+static float job_l[FM1ANX_BLOCK], job_r[FM1ANX_BLOCK];
+static void voice_job(uint32_t arg)
+{
+    (void)arg;
+    memset(job_l, 0, sizeof job_l); memset(job_r, 0, sizeof job_r);
+    render_voices(job_e, &job_c, 1, 2, job_l, job_r, job_n, 0);
+}
+
+void fm1anx_set_worker(fm1anx_engine_t *e, int (*run)(void (*fn)(uint32_t), uint32_t arg), int (*wait)(void))
+{
+    e->run2 = run; e->wait2 = wait;
+}
+
+static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
+{
+    memset(outl, 0, sizeof(float) * (size_t)n);
+    memset(outr, 0, sizeof(float) * (size_t)n);
+    if (!e->patch) return;
+    float sr = e->sr, isr = e->inv_sr;
+
+    /* shared parameter sets: global morph, scene 1, scene 2 (dual / split layers) */
+    block_p_t *bset = g_bset; float (*scn)[AN1X_SCENE_SIZE] = g_scn;
+    slew_init();
+    build_scene(e, e->morph, e->s.v);
+    slew(e, 0, e->s.v);
+    derive(&bset[0], e->s.v, sr);
+    e->pan_s += (e->pan - e->pan_s) * 0.3f;
+    const block_p_t *bg = &bset[0];
+
+    /* LFOs at block rate: LFO1 21 waves, LFO2 triangle (+ phase-shifted and fast variants for PWM) */
+    e->lfo1_phase += bg->lfo1_hz * isr * (float)n;
+    if (e->lfo1_phase >= 1.f) { e->lfo1_phase -= floorf(e->lfo1_phase); e->lfo1_sh = rnd_bip(&e->rng); }
+    e->lfo1_sh2 += (e->lfo1_sh - e->lfo1_sh2) * clampf(bg->lfo1_hz * 4.f * (float)n * isr, 0.f, 1.f);
+    e->lfo2_phase += bg->lfo2_hz * isr * (float)n; e->lfo2_phase -= floorf(e->lfo2_phase);
+    float l1 = lfo1_shape(bg->lfo1_wave, e->lfo1_phase, e->lfo1_sh, e->lfo1_sh2);
+    float l2 = 1.f - 4.f * fabsf(e->lfo2_phase - 0.5f);
+    float p2 = e->lfo2_phase + 0.25f; p2 -= floorf(p2);
+    float l2p = 1.f - 4.f * fabsf(p2 - 0.5f);
+    float p4 = e->lfo2_phase * 4.f; p4 -= floorf(p4);
+    float l2f = 1.f - 4.f * fabsf(p4 - 0.5f);
+    e->porta_s = bg->port_s;
+    float glide_k = e->porta_on && e->porta_s > 0.f ? 1.f - expf(-(float)n / (e->porta_s * sr)) : 1.f;
+
+
+    /* the layer scenes a sounding voice needs, slewed and derived once a block (before a second core reads them) */
+    int need[3] = { 0, 0, 0 };
+    for (int vi = 0; vi < e->nvoices; vi++)
+        if (e->voice[vi].aeg.stage != 0 && e->voice[vi].layer >= 0) need[1 + e->voice[vi].layer] = 1;
+    for (int idx = 1; idx < 3; idx++)
+        if (need[idx]) { build_scene(e, (float)(idx - 1), scn[idx]); slew(e, idx, scn[idx]); derive(&bset[idx], scn[idx], sr); }
+
+    rctx_t c = { sr, isr, l1, l2, l2p, l2f, glide_k };
+    int two = 0;
+    if (e->run2 && e->nvoices > 1) {
+        job_e = e; job_c = c; job_n = n;
+        two = e->run2(voice_job, 0);
+    }
+    render_voices(e, &c, 0, two ? 2 : 1, outl, outr, n, 1);
+    if (two) {
+        if (e->wait2() != 0) voice_job(0);           /* the second core dropped it: here then */
+        for (int i = 0; i < n; i++) { outl[i] += job_l[i]; outr[i] += job_r[i]; }
+    }
     float g = e->out_gain * 3.f * e->vol;
     for (int i = 0; i < n; i++) {
-        outl[i] = soft(outl[i] * g) * (1.f / 1.1f);
-        outr[i] = soft(outr[i] * g) * (1.f / 1.1f);
+        outl[i] = knee(outl[i] * g, 0.6f, 1.f) * (1.f / 1.1f);
+        outr[i] = knee(outr[i] * g, 0.6f, 1.f) * (1.f / 1.1f);
     }
 }
 
