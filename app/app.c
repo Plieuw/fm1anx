@@ -1116,8 +1116,10 @@ static void draw_footer(void)
     x = cv_text(x + 12, 18, &FONT_XS, (c[0x50] & 1u) ? ((c[0x51] & 1u) ? "SEQ" : "ARP") : "ARP", (c[0x50] & 1u) ? MOD_GRN : TXT_DIM);
     {                                                /* CPU load of the render (2C: two cores), dropouts since start */
         uint32_t cpu = plat_cpu_pct(), xr = plat_xruns();
-        if (xr) fm1anx_snprintf(t, sizeof t, "%u%% X%u", (unsigned)cpu, (unsigned)(xr > 999u ? 999u : xr));
-        else fm1anx_snprintf(t, sizeof t, "%s%u%%", two_cores ? "2C " : "", (unsigned)cpu);
+        int on2 = two_cores && plat_cpu2_on();
+        if (xr) fm1anx_snprintf(t, sizeof t, "%s%u%% X%u", on2 ? "" : "1C ", (unsigned)cpu, (unsigned)(xr > 999u ? 999u : xr));
+        else if (on2) fm1anx_snprintf(t, sizeof t, "2C %u%%", (unsigned)cpu);
+        else fm1anx_snprintf(t, sizeof t, "1C/%d %u%%", plat_cpu2_gave_up(), (unsigned)cpu);   /* why: plat.h plat_cpu2_gave_up */
         cv_text(x + 10, 18, &FONT_XS, t, cpu >= 85u || xr ? RGB(255, 90, 70) : TXT_DIM);
     }
     {
