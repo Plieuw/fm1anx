@@ -219,6 +219,7 @@ static void do_step(fm1anx_perf_t *pf, double len)
         }
         const uint8_t *q = pf->cur_pat ? pf->cur_pat : pf->p->seq;
         int i = seq_index(pf);
+        pf->seq_cur = i; pf->seq_at = pf->t_now;
         int vel = q[22 + i];
         if (pf->seq_cc > 0) {                                     /* CC lane: as if that CC was received */
             if (pf->seq_cc == 96) fm1anx_perf_aftertouch(pf, q[54 + i]);

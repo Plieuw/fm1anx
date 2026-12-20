@@ -729,6 +729,24 @@ static int enc_step(const fm1anx_ui_t *m, int slot, int e)    /* a fast turn mov
 
 static int key_meter(uint32_t now, uint32_t *bright, uint32_t *mid, uint32_t *dim);
 
+/* step SEQ: the first 16 keys are the 16 steps (as the AN1x's Knob Event view): a step with a note lit by its velocity
+ * (loud bright, soft mid), a rest dim, past the pattern's length dark; the step playing flashes */
+static void seq_lights(uint32_t *bright, uint32_t *mid, uint32_t *dim)
+{
+    const uint8_t *q = pf.cur_pat ? pf.cur_pat : vbuf[vcur].seq;
+    int len = pf.seq_len >= 1 && pf.seq_len <= 16 ? pf.seq_len : 16;
+    for (int i = 0; i < len; i++) {
+        uint32_t b = 1u << i;
+        int vel = q[22 + i];
+        if (vel >= 90) *bright |= b; else if (vel > 0) *mid |= b; else *dim |= b;
+    }
+    if (pf.running && pf.t_now - pf.seq_at < 0.09) {   /* the step playing: a flash (dark if lit, bright if not) */
+        uint32_t b = 1u << (pf.seq_cur & 15);
+        if (*bright & b) *bright &= ~b; else *bright |= b;
+    }
+    *mid &= ~*bright; *dim &= ~(*bright | *mid);
+}
+
 /* the notes the arp / sequencer plays (the sounding voices) on the key lights, brighter with velocity; a note off
  * the 27 keys folds in by octaves and dims an octave a step: in range bright to mid, an octave off mid, further dim */
 static void arp_lights(uint32_t *bright, uint32_t *mid, uint32_t *dim)
@@ -876,7 +894,8 @@ static void input(void)
         if (vbuf[vcur].common[0x54]) lit |= 1u << B_REC;
         uint32_t kb = keys, km = 0, kd = 0;
         if (key_meter(now, &kb, &km, &kd)) kb |= keys;    /* a knob just turned: its value on the keys (played keys stay lit) */
-        else if (vbuf[vcur].common[0x50] & 1u) arp_lights(&kb, &km, &kd);   /* arp / SEQ on: the notes it plays */
+        else if ((vbuf[vcur].common[0x50] & 1u) && (vbuf[vcur].common[0x51] & 1u)) seq_lights(&kb, &km, &kd);   /* step SEQ */
+        else if (vbuf[vcur].common[0x50] & 1u) arp_lights(&kb, &km, &kd);   /* arp on: the notes it plays */
         plat_lights(lit, kb, ~lit & ((1u << NB) - 1u), kd, 1);
         plat_lights_mid(0, km & ~kb);
     }
@@ -1016,10 +1035,13 @@ static void big_knob(int32_t cx, int32_t cy, int n, int slot, const char *label,
                    : knob_t(k, (float)(ui.m.target == FM1ANX_EDIT_S2 ? k->s2 : k->s1));
         float from = quick_v < 0 && k->bipolar ? knob_t(k, (float)k->center) : 0.f;
         arc(cx, cy, R, 4, from, base, knob_ring);
-        if (quick_v < 0 && k->scene && !k->list) {      /* scene 1 / scene 2 marks just outside the track */
-            int32_t x, y;
-            arc_point(cx, cy, R + 6, knob_t(k, (float)k->s1), &x, &y); dot(x, y, 1, AN_LBLUE);
-            arc_point(cx, cy, R + 6, knob_t(k, (float)k->s2), &x, &y); dot(x, y, 1, LCD_BG);
+        if (quick_v < 0 && k->scene && !k->list && k->s1 != k->s2) {   /* what the scenes do: S1 blue .. S2 green, */
+            int32_t x, y;                                                /* the morph between them white */
+            float a = knob_t(k, (float)k->s1), b = knob_t(k, (float)k->s2), m = ui.morph_i / 64.f;
+            arc(cx, cy, R + 6, 1, a < b ? a : b, a < b ? b : a, RGB(70, 92, 124));
+            arc_point(cx, cy, R + 6, a, &x, &y); dot(x, y, 2, AN_LBLUE);
+            arc_point(cx, cy, R + 6, b, &x, &y); dot(x, y, 2, MOD_GRN);
+            arc_point(cx, cy, R + 6, a + (b - a) * m, &x, &y); dot(x, y, 1, RGB(255, 255, 255));
         }
         float live;
         if (quick_v < 0 && live_of(k, &live)) {         /* modulation: the ring and where it is now */
@@ -1154,6 +1176,97 @@ static void panel_strip(void)
     text_center(120, 61, &FONT_T, t, TXT_DIM, 228);
 }
 
+/* --- the VCF / MIXER / VCA pages draw what they set: the filter's response (with the live cutoff: FEG, LFO,
+ * matrix) and the envelope's shape with where the last note's envelope is now */
+extern float fm1anx_cut_range, fm1anx_cut_pivot;
+static float cut_hz_ui(float v) { return 7.6f * fm_exp2f(fm1anx_cut_pivot * (10.5f / 127.f) + (v - fm1anx_cut_pivot) * (fm1anx_cut_range / 127.f)); }
+
+static const fm1anx_voice_t *newest_voice(void)
+{
+    const fm1anx_voice_t *n = 0;
+    for (int i = 0; i < eng.nvoices; i++) {
+        const fm1anx_voice_t *v = &eng.voice[i];
+        if (v->aeg.stage != 0 && (!n || v->age > n->age)) n = v;
+    }
+    return n;
+}
+
+static void graph_frame(int32_t x, int32_t y, int32_t w, int32_t h)
+{
+    cv_rect(x, y, w, h, RGB(16, 24, 38));
+    cv_rect(x, y + h - 1, w, 1, TRACK);
+}
+
+static void filter_graph(int32_t x0, int32_t y0, int32_t w, int32_t h, uint16_t col)
+{
+    const uint8_t *sc = vbuf[vcur].scene[ui.m.target == FM1ANX_EDIT_S2 ? 1 : 0];
+    int type = sc[AN1X_S_VCF_TYPE];
+    float cut = eng.live_cutoff >= 0.f ? eng.live_cutoff : (float)sc[AN1X_S_VCF_CUTOFF];
+    float fc = cut_hz_ui(cut), rr = ((float)sc[AN1X_S_RESONANCE] - 25.f) / 102.f;
+    float q = rr > 0.f ? 0.7f + rr * rr * 14.f : 0.7f + rr * 1.5f;   /* resonance as a peak */
+    float hpf = sc[AN1X_S_HPF_CUTOFF] ? cut_hz_ui(sc[AN1X_S_HPF_CUTOFF]) : 0.f;
+    graph_frame(x0, y0, w, h);
+    int32_t py = -1;
+    for (int32_t i = 0; i < w; i++) {
+        float f = 20.f * fm_exp2f((float)i / (float)(w - 1) * 9.97f);   /* 20 Hz .. 20 kHz */
+        float x = f / fc, x2 = x * x, d = (1.f - x2) * (1.f - x2) + x2 / (q * q);
+        float m2;
+        switch (type) {
+        case 0:  m2 = (1.f / d) / ((1.f - x2) * (1.f - x2) + x2 / 0.36f); break;   /* LPF24 */
+        case 1:  m2 = (1.f / d) / (1.f + x2); break;                                /* LPF18 */
+        case 2:  m2 = 1.f / d; break;                                               /* LPF12 */
+        case 3:  m2 = (x2 / (q * q)) / d; break;                                    /* BPF */
+        case 4:  m2 = x2 * x2 / d; break;                                           /* HPF12 */
+        default: m2 = (1.f - x2) * (1.f - x2) / d + 1e-6f; break;                   /* BEF */
+        }
+        if (hpf > 0.f) { float xh = f / hpf; m2 *= xh * xh / (1.f + xh * xh); }
+        float db = 10.f * fm_log2f(m2 + 1e-9f) * 0.30103f;
+        int32_t y = y0 + (int32_t)((18.f - fm_clampf(db, -42.f, 18.f)) / 60.f * (float)(h - 2));
+        if (py >= 0) cv_line(x0 + i - 1, py, x0 + i, y, col); else cv_rect(x0 + i, y, 1, 1, col);
+        py = y;
+    }
+    {                                                  /* the cutoff's place */
+        int32_t xc = x0 + (int32_t)(fm_log2f(fm_clampf(fc, 20.f, 20000.f) / 20.f) / 9.97f * (float)(w - 1));
+        cv_rect(xc, y0 + 1, 1, h - 2, RGB(70, 92, 124));
+    }
+}
+
+static void env_graph(int32_t x0, int32_t y0, int32_t w, int32_t h, int a_off, int feg, uint16_t col)
+{
+    const uint8_t *sc = vbuf[vcur].scene[ui.m.target == FM1ANX_EDIT_S2 ? 1 : 0];
+    float A = sc[a_off], D = sc[a_off + 1], S = sc[a_off + 2] / 127.f, R = sc[a_off + 3];
+    float wa = 4.f + A * 0.25f, wd = 4.f + D * 0.25f, wr = 4.f + R * 0.25f, ws = 18.f, tot = wa + wd + ws + wr;
+    float k = (float)(w - 4) / tot;
+    int32_t xa = x0 + 2, x1 = xa + (int32_t)(wa * k), x2 = x1 + (int32_t)(wd * k), x3 = x2 + (int32_t)(ws * k),
+            x4 = x3 + (int32_t)(wr * k), yb = y0 + h - 3, yt = y0 + 2, ys = yb - (int32_t)(S * (float)(yb - yt));
+    graph_frame(x0, y0, w, h);
+    cv_line(xa, yb, x1, yt, col); cv_line(x1, yt, x2, ys, col); cv_line(x2, ys, x3, ys, col); cv_line(x3, ys, x4, yb, col);
+    const fm1anx_voice_t *v = newest_voice();
+    if (!v) return;
+    const fm1anx_env_t *g = feg ? &v->feg : &v->aeg;
+    float l = fm_clampf(g->level, 0.f, 1.f);
+    int32_t px, py = yb - (int32_t)(l * (float)(yb - yt));
+    switch (g->stage) {
+    case 1:  px = xa + (int32_t)(l * (float)(x1 - xa)); break;
+    case 2:  px = x1 + (int32_t)((S < 1.f ? (1.f - l) / (1.f - S) : 1.f) * (float)(x2 - x1)); break;
+    case 3:  px = (x2 + x3) / 2; break;
+    case 4:  px = x3 + (int32_t)((S > 0.01f ? 1.f - fm_clampf(l / S, 0.f, 1.f) : 1.f) * (float)(x4 - x3)); break;
+    default: return;
+    }
+    dot(px, py, 2, RGB(255, 255, 255));
+}
+
+/* on the VCF / MIXER / VCA pages the graphs take the small knobs' row (the other half is a SELECT away) */
+static int graph_page(void)
+{
+    if (ui.view != V_EDIT || ui.list || fm1anx_ui_is_matrix(&ui.m)) return 0;
+    const char *n = fm1anx_ui_page_name(ui.m.btn, ui.m.page);
+    if (n[0] == 'V' && n[1] == 'C' && n[2] == 'F') return 1;
+    if (n[0] == 'M' && n[1] == 'I') return 2;
+    if (n[0] == 'V' && n[1] == 'C' && n[2] == 'A') return 3;
+    return 0;
+}
+
 static void draw_lower(void)
 {
     char name[24], val[24];
@@ -1161,7 +1274,11 @@ static void draw_lower(void)
     int has, qv, half = (ui.view == V_EDIT ? ui.m.half : ui.qhalf) ^ 1;
     cv_begin(240, 76, PANEL);
     cv_rect(8, 0, 224, 1, TRACK);
-    for (int i = 0; i < 4; i++) {                      /* the other half, small */
+    int gp = graph_page();
+    if (gp == 1) { filter_graph(6, 3, 112, 36, k_grp_col[FM1ANX_GRP_VCF].ring); env_graph(122, 3, 112, 36, AN1X_S_FEG_A, 1, k_grp_col[FM1ANX_GRP_VCF].ring); }
+    else if (gp == 2) filter_graph(6, 3, 228, 36, k_grp_col[FM1ANX_GRP_VCF].ring);
+    else if (gp == 3) env_graph(6, 3, 228, 36, AN1X_S_AEG_A, 0, k_grp_col[FM1ANX_GRP_VCA].ring);
+    else for (int i = 0; i < 4; i++) {                 /* the other half, small */
         knob_label(half * 4 + i, name, val, &has, &k, &qv);
         small_knob(30 + 60 * i, 13, name, has, &k, qv);
     }
@@ -1310,6 +1427,12 @@ void app_frame(void)
                     sig = sig * 31 + (int32_t)(live * 2.f) * 7 + (int32_t)((kmod[i].hi - kmod[i].lo) * 2.f);
             }
             if (sig != last_sig) { last_sig = sig; draw_knobs(); }
+            if (graph_page()) {                       /* the graphs move with the sound */
+                static int32_t last_g;
+                const fm1anx_voice_t *v = newest_voice();
+                int32_t g = (int32_t)(eng.live_cutoff * 4.f) * 131 + (v ? (int32_t)(v->aeg.level * 200.f) * 7 + (int32_t)(v->feg.level * 200.f) + v->aeg.stage * 1000 : -1);
+                if (g != last_g) { last_g = g; draw_lower(); }
+            }
         }
     }
 }
