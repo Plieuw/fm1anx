@@ -51,3 +51,7 @@ build/test_presets: tests/test_presets.c firmware/an1x/an1x_presets.c firmware/a
 build/demo: tests/demo.c $(ENGINE_SRC) $(ENGINE_HDR)
 	@mkdir -p build
 	$(CC) $(CFLAGS) -I firmware/an1x -I firmware/engine tests/demo.c $(ENGINE_SRC) -lm -o $@
+
+build/song: tests/song.c $(ENGINE_SRC) $(ENGINE_HDR)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -I firmware/an1x -I firmware/engine tests/song.c $(ENGINE_SRC) -lm -o $@

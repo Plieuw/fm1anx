@@ -57,6 +57,14 @@ Maths: the FM-1 links no libm, so the engine uses fm1-base's float `fastmath.h` 
 the host renders), through `firmware/engine/fm1anx_math.h`. Menu texts use a small own `snprintf`
 (`firmware/ui/fm1anx_fmt.c`).
 
+## Checking against the AN1x's demo songs
+
+The AN1x's 11 demo songs are in its ROM: `tools/an1x_extract.py FW.BIN demos DIR` writes them as event lists
+(F1 00 starts a song, F2 ends it, F3 n / F4 lo hi wait, FF 00 before SysEx, the rest MIDI with status bytes; the
+ticks are a fixed 1/384 s, the tempo written into them), `extrasyx` writes the 13 demo voices they play.
+`./build/song voices.syx patterns.syx Song.txt out.wav` plays one through the engine, for an A/B with a recording of
+the AN1x playing it (local files only: Yamaha data).
+
 ## Memory
 
 | What | Where | Size |
@@ -116,7 +124,7 @@ stored" (`*` after the name).
 - SysEx, as an editor (AN1xEdit) uses it: parameter changes (`F0 43 1n 5C 10 ..`) edit the voice at once and
   quietly; dump requests (`F0 43 2n 5C ah am al F7`) are answered with bulk dumps: user voice `11 nn 00` (bank A as
   stored or built in), user pattern `01 nn 00`, the edit buffer's blocks `10 00/0E/10/11/12 00` (`10 7F 00`: all
-  five).
+  five). The identity request (`F0 7E 7F 06 01 F7`) gets the AN1x's reply (`F0 7E 7F 06 02 43 00 41 1A 02 00 00 00 7E F7`).
 
 ## SysEx in (USB)
 

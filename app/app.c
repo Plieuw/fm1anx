@@ -462,9 +462,15 @@ static void sx_request(int r)
     if (sx_req_n < sizeof sx_req / sizeof sx_req[0]) sx_req[sx_req_n++] = (int16_t)r;
 }
 
-/* a dump request F0 43 2n 5C AH AM AL F7, as an editor (AN1xEdit) sends it */
+/* a dump request F0 43 2n 5C AH AM AL F7, as an editor (AN1xEdit) sends it; and the identity request
+ * F0 7E xx 06 01 F7, answered as an AN1x (Data List: family 41, device 1A 02, level 7E) */
 static void sx_handle_request(const uint8_t *m, size_t len)
 {
+    if (len == 6u && m[1] == 0x7Eu && m[3] == 0x06u && m[4] == 0x01u) {
+        static const uint8_t ID[15] = {0xF0, 0x7E, 0x7F, 0x06, 0x02, 0x43, 0x00, 0x41, 0x1A, 0x02, 0x00, 0x00, 0x00, 0x7E, 0xF7};
+        if (sx_out_i >= sx_out_n) { memcpy(sx_out, ID, sizeof ID); sx_out_n = sizeof ID; sx_out_i = 0; sx_sent++; }
+        return;
+    }
     if (len != 8u || m[1] != 0x43u || (m[2] & 0xF0u) != 0x20u || m[3] != AN1X_MODEL_ID) return;
     uint8_t ah = m[4], am = m[5];
     if (ah == 0x11u) sx_request(am & 127);

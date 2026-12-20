@@ -23,3 +23,7 @@ sysex F0 43 10 5C 10 10 33 2C F7
 wait 100
 expect cutoff 44
 expect vdirty 1
+# identity request: answered as an AN1x
+sysex F0 7E 7F 06 01 F7
+wait 100
+expect sx_sent 3

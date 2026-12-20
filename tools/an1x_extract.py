@@ -13,6 +13,8 @@ usage:
   an1x_extract.py FW.BIN syx OUT.syx        # factory voices as AN1x user-voice SysEx (local test file)
   an1x_extract.py FW.BIN initsyx OUT.syx    # the 8 Init voices as user voices 1-8 (local test file)
   an1x_extract.py FW.BIN patsyx OUT.syx     # the 128 factory user step-SEQ patterns (local test file)
+  an1x_extract.py FW.BIN extrasyx OUT.syx   # the 13 demo voices as user voices 1-13 (local test file)
+  an1x_extract.py FW.BIN demos OUTDIR       # the 11 demo songs as event lists (tick status data..., local)
 """
 import re
 import sys
@@ -22,6 +24,7 @@ FACTORY_NAME0 = 0x6CDA0     # name of factory voice 001 "Relaxx"
 EXTRA_NAME0 = 0x93BA0       # 13 extra/demo voices, then 8 Init voices
 INIT_NAME0 = 0x9773E        # "InitNormal"
 USER_PAT0 = 0x9185A         # 128 factory user step-SEQ patterns, 0x46 bytes each
+DEMO_SONG0 = 0x9B7D5        # the 11 demo songs (names at 0x9B772)
 UI_LO, UI_HI = 0xC2000, 0xC7000
 
 
@@ -74,12 +77,12 @@ def main(a):
             else FACTORY_NAME0 + (int(n) - 1) * VOICE_SIZE
         print(f'# {name(d, off)}  @0x{off:x}  (name appears to open the block)')
         hexdump(d, off, VOICE_SIZE)
-    elif cmd in ('syx', 'initsyx'):
+    elif cmd in ('syx', 'initsyx', 'extrasyx'):
         # Local test file: factory voices (syx) or the 8 Init voices (initsyx, as user voices 1-8) as
         # AN1x user-voice bulk messages (11 nn 00), same format as a real AN1x backup (0x796 bytes).
         # Keep it local, never commit it.
         out = bytearray()
-        base0, count = (FACTORY_NAME0, 128) if cmd == 'syx' else (INIT_NAME0, 8)
+        base0, count = {'syx': (FACTORY_NAME0, 128), 'initsyx': (INIT_NAME0, 8), 'extrasyx': (EXTRA_NAME0, 13)}[cmd]
         for i in range(count):
             b = base0 + i * VOICE_SIZE
             blk = d[b:b + VOICE_SIZE]
@@ -90,6 +93,35 @@ def main(a):
             out += bulk(0x11, i, 0x00, data)
         open(a[2], 'wb').write(out)
         print(f'wrote {a[2]} ({count} voices, {len(out)} bytes)')
+    elif cmd == 'demos':
+        # The demo songs (after the song-name table): F1 00 starts a song, F2 ends it; F3 n waits n ticks,
+        # F4 lo hi waits lo + 256*hi; FF 00 comes before a SysEx; the rest is MIDI with status bytes. A program
+        # change picks one of the 13 demo voices. Ticks: 240 per quarter note at the voice's tempo.
+        import os
+        names = ["Slapper", "KINGofAN", "Vintages", "Hardcore", "Kangaroo", "MegaDron", "Splinklr", "Rocket",
+                 "Wonder", "WithCS1x", "TempoChk"]
+        size = {0x80: 3, 0x90: 3, 0xA0: 3, 0xB0: 3, 0xC0: 2, 0xD0: 2, 0xE0: 3}
+        i = DEMO_SONG0
+        os.makedirs(a[2], exist_ok=True)
+        for nm in names:
+            while d[i] == 0xFF:
+                i += 1
+            assert d[i] == 0xF1, hex(i)
+            i += 2
+            t, lines = 0, []
+            while d[i] != 0xF2:
+                b = d[i]
+                if b == 0xF3: t += d[i + 1]; i += 2
+                elif b == 0xF4: t += d[i + 1] | d[i + 2] << 8; i += 3
+                elif b == 0xFF and d[i + 1] == 0 and d[i + 2] == 0xF0:
+                    j = d.index(0xF7, i); lines.append(f"{t} " + d[i + 2:j + 1].hex(' ')); i = j + 1
+                elif b & 0x80 and (b & 0xF0) in size:
+                    n = size[b & 0xF0]; lines.append(f"{t} " + d[i:i + n].hex(' ')); i += n
+                else:
+                    i += 1
+            i += 1
+            open(os.path.join(a[2], nm + ".txt"), "w").write("\n".join(lines) + "\n")
+            print(f"{nm}: {len(lines)} events, {t} ticks")
     elif cmd == 'patsyx':
         # Local test file: the 128 factory user step-SEQ patterns as AN1x bulk messages (01 nn 00, 0x46 bytes).
         out = bytearray()
