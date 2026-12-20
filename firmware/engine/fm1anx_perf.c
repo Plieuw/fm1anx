@@ -185,6 +185,7 @@ static void play(fm1anx_perf_t *pf, int note, int vel, double len)
         if (pf->act[i].note == note) { fm1anx_note_off(pf->e, note); pf->act[i] = pf->act[--pf->nact]; break; }
     if (pf->nact >= FM1ANX_MAX_ACTIVE) { fm1anx_note_off(pf->e, pf->act[0].note); pf->act[0] = pf->act[--pf->nact]; }
     fm1anx_note_on(pf->e, note, vel);
+    if (pf->fe_trig == 2) { pf->fe_pos = 0.0; pf->fe_dir = 1; pf->fe_pass = 0; pf->fe_done = 0; }
     pf->act[pf->nact].note = (int8_t)note; pf->act[pf->nact].left = len; pf->nact++;
 }
 
@@ -324,7 +325,8 @@ static void decode_patch(fm1anx_perf_t *pf, const an1x_voice_t *patch, int keep_
         pf->fe_sw[t] = c[0x61 + 2 * t] & 3;                       /* 0 off, 1 scene 1, 2 scene 2, 3 both */
         pf->fe_dest[t] = (pf->fe_sw[t] && d >= 1 && d <= 56) ? k_fe_list[d] : T_OFF;
     }
-    if (!keep_play) { pf->fe_pos = 0.0; pf->fe_dir = 1; pf->fe_pass = 0; pf->fe_done = 0; }
+    if (!keep_play) { pf->fe_pos = 0.0; pf->fe_dir = 1; pf->fe_pass = 0; pf->fe_done = 0; pf->fe_wait = pf->fe_trig == 0; }
+    if (pf->fe_trig != 0) pf->fe_wait = 0;
 
     /* control matrix: 16 slots per scene (source, param, depth 64 = 0) + 2 common slots */
     for (int sc = 0; sc < 2; sc++)
@@ -366,7 +368,10 @@ void fm1anx_perf_note_on(fm1anx_perf_t *pf, int note, int vel)
     if (!pf->p) return;
     int first = pf->nheld == 0;
     add_sorted(pf->held, pf->held_vel, &pf->nheld, note, vel);
-    if (pf->fe_trig == 2 || (pf->fe_trig == 1 && first)) { pf->fe_pos = 0.0; pf->fe_dir = 1; pf->fe_pass = 0; pf->fe_done = 0; }
+    /* Free EG trigger (AN1x): free = the first key after the voice was selected starts it, then it runs on;
+     * kbd = every note on (keyboard / MIDI) restarts it; all = also every arp / step SEQ note (play()) */
+    (void)first;
+    if (pf->fe_trig != 0 || pf->fe_wait) { pf->fe_pos = 0.0; pf->fe_dir = 1; pf->fe_pass = 0; pf->fe_done = 0; pf->fe_wait = 0; }
     if (playmode_active(pf)) {
         int to_pm = routes_to_playmode(pf, note), normal = plays_normally(pf, note);
         if (to_pm && pf->arp_seq && pf->kbd_mode >= 1) {
@@ -553,7 +558,7 @@ static float fe_value(const fm1anx_perf_t *pf, int t)
 
 static void free_eg_advance(fm1anx_perf_t *pf, int n)
 {
-    if (pf->fe_loop == 0 && pf->fe_done) return;
+    if (pf->fe_wait || (pf->fe_loop == 0 && pf->fe_done)) return;
     double len = pf->fe_bars ? pf->fe_len_bars * 4.0 * 60.0 / cur_bpm(pf) : pf->fe_len_s;
     float key = pf->nheld ? (float)pf->held[pf->nheld - 1] : 60.f;
     len *= exp2f(-pf->fe_kt * (key - 60.f) / 12.f);              /* keyboard track: higher keys run faster */
@@ -581,12 +586,13 @@ static void modulate(fm1anx_perf_t *pf, int n)
     float vol = 0.f, pan = 0.f, dly = 0.f, rev = 0.f;
     float w[2] = { 1.f - pf->morph, pf->morph };
 
-    /* Free EG: 4 tracks x 192 steps, 128 = centre */
+    /* Free EG: 4 tracks x 192 steps, 128 = centre: each step the knob's move from its base (the scene's value),
+     * in the parameter's own steps (1..255 = -127..+127), added to the scene value and clipped to its range */
     free_eg_advance(pf, n);
     for (int t = 0; t < 4; t++) {
         if (pf->fe_dest[t] == T_OFF) continue;
         float sw = pf->fe_sw[t] == 3 ? 1.f : pf->fe_sw[t] == 1 ? w[0] : w[1];
-        apply_target(pf, pf->fe_dest[t], (fe_value(pf, t) - 128.f) * 0.5f * sw, &tune, &vol, &pan, &dly, &rev);
+        apply_target(pf, pf->fe_dest[t], (fe_value(pf, t) - 128.f) * sw, &tune, &vol, &pan, &dly, &rev);
     }
 
     /* matrix: scene slots weighted by the morph, plus the two common slots.

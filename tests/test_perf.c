@@ -174,7 +174,15 @@ int main(void)
     run(0.5); float m1 = E.mod[AN1X_S_VCF_CUTOFF];
     run(1.0); float m2 = E.mod[AN1X_S_VCF_CUTOFF];
     printf("free EG cutoff offset: %.1f after 0.5 s, %.1f after 1.5 s (bar = 2 s)\n", m1, m2);
-    CHECK(m1 > 10.f && m1 < 25.f && m2 > 40.f && m2 < 55.f, "free EG ramp");
+    CHECK(m1 > 20.f && m1 < 50.f && m2 > 80.f && m2 < 110.f, "free EG ramp (knob steps 1:1)");
+    /* trigger kbd (1): every note on restarts it; free (0): only the first key after selecting the voice */
+    P.common[0x5C] = 1; setup(); fm1anx_perf_note_on(&PF, 60, 100); run(1.0);
+    fm1anx_perf_note_on(&PF, 64, 100); run(0.1);
+    CHECK(PF.fe_pos < 0.1, "free EG kbd: legato key restarts (%.2f)", PF.fe_pos);
+    P.common[0x5C] = 0; setup(); run(0.5);
+    CHECK(PF.fe_pos == 0.0 && PF.fe_wait, "free EG free: waits for the first key");
+    fm1anx_perf_note_on(&PF, 60, 100); run(1.0); fm1anx_perf_note_off(&PF, 60); fm1anx_perf_note_on(&PF, 62, 100); run(0.1);
+    CHECK(PF.fe_pos > 0.45, "free EG free: runs on (%.2f)", PF.fe_pos);
 
     /* 8. matrix: knob 5 (111) -> VCF cutoff (param 34), depth +20, knob fully open */
     base_patch(); P.scene[0][AN1X_S_MATRIX + 0] = 111; P.scene[0][AN1X_S_MATRIX + 1] = 34; P.scene[0][AN1X_S_MATRIX + 2] = 84;

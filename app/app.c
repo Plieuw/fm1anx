@@ -1669,7 +1669,18 @@ static void freeeg_graph(int32_t x0, int32_t y0, int32_t w, int32_t h)
             if (t == sel) { aa_fill(gy, 0, yb - H * 0.5f, x0, w, tc[t], 0.28f); aa_poly(gy, x0, w, 2.f, tc[t], 1.f); }
             else aa_poly(gy, x0, w, 1.2f, tc[t], on ? 0.55f : 0.2f);
         }
-    if (newest_voice() || pf.fe_trig == 0) {
+    {                                                  /* as AN1x Edit: where the edited scene's value clips (base + offset
+                                                        * past 0 / 127), the track is cut there */
+        int off = fm1anx_perf_fe_offset(c[0x60 + 2 * sel]);
+        if (off >= 0) {
+            float base = (float)edit_scene()[off];
+            uint16_t lc = ui.m.target == FM1ANX_EDIT_S2 ? MOD_GRN : AN_LBLUE;
+            float yh = yb - (128.f + (127.f - base)) / 255.f * H, yl = yb - (128.f - base) / 255.f * H;
+            if (yh > (float)y0 + 2.f) aa_seg((float)x0 + 3.f, yh, (float)(x0 + w) - 3.f, yh, 1.f, lc, 0.75f);
+            if (yl < yb + 1.f) aa_seg((float)x0 + 3.f, yl, (float)(x0 + w) - 3.f, yl, 1.f, lc, 0.75f);
+        }
+    }
+    if ((newest_voice() || pf.fe_trig == 0) && !pf.fe_wait) {
         float pos = fm_clampf((float)pf.fe_pos, 0.f, 1.f), x = (float)x0 + 0.5f + pos * (float)(w - 1);
         aa_seg(x, (float)y0 + 3.f, x, (float)(y0 + h) - 3.f, 1.f, G_WHITE, 0.55f);
         const uint8_t *tr = fe + 192 * sel;

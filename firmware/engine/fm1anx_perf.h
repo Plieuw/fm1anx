@@ -63,7 +63,7 @@ typedef struct {
     uint32_t rng;
 
     /* free EG */
-    double fe_pos; int fe_dir, fe_pass, fe_done;
+    double fe_pos; int fe_dir, fe_pass, fe_done, fe_wait;   /* fe_wait: trigger free, before the first key */
     float fx_base_dly, fx_base_rev;    /* effect returns from the patch (matrix adds to these) */
     /* the effects run one render block behind the voices (on the second core beside its voices, when there is one):
      * the dry signal waits in a ring, the effects take the block FM1ANX_BLOCK samples back */

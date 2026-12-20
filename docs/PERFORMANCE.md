@@ -95,3 +95,16 @@ Per the owner's manual and Data List (common 0x53 in step-SEQ mode):
 - Checked on recordings made from middle C (MIDI 60): Uni-Bass (mode 1) sounds an octave above its stored pattern
   (its loudest VCO is the -12 one), so the base is C2 = 48 as in the manual; Terraform (mode 3) sounds as stored, so
   the base is middle C. The sync master runs at VCO1's own pitch (Init Sync, Init EP, Terraform all confirm it).
+
+## Free EG, checked against the AN1x owner's manual (Dec 2026)
+
+| | AN1x | fm1anx |
+|---|---|---|
+| Data | 4 tracks x 192 steps, the knob's move from its base position (the scene value) | 1..255 = -127..+127 parameter steps, 1:1 (was half depth before b34), added to the scene value, clipped to 0..127 |
+| Trigger free | the first key after the voice is selected starts it, then it runs on | same (`fe_wait`) |
+| Trigger kbd | every note on, keyboard or MIDI, restarts it; arp notes do not | same (was: first key only) |
+| Trigger all | also every arp / step SEQ note | same (`play()`) |
+| Loop | off (once, holds end), fwd, half (middle-end), alt, half alt | same |
+| Length | 1/2..8 bars at the voice tempo, or 1.0..16.0 s | same |
+| Key Track | -64..+63, C3 = base length; positive shortens higher notes | same; scale (an octave per octave at the ends) not documented, estimate |
+| SceneSw | off, scene 1, scene 2, both | same; while morphing a scene-1 track fades with scene 1 |
