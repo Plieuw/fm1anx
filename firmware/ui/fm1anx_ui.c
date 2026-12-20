@@ -193,6 +193,12 @@ int fm1anx_ui_owner(const char *page)                 /* the button a page is un
     return -1;
 }
 
+int fm1anx_ui_page_group(int btn, int page)
+{
+    int i = page_index(btn, page);
+    return i < 0 ? FM1ANX_GRP_SYNC : k_pages[i].grp;
+}
+
 int fm1anx_ui_group(const fm1anx_ui_t *ui)
 {
     int i = page_index(ui->btn, ui->page);

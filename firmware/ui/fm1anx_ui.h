@@ -58,6 +58,7 @@ int  fm1anx_ui_slot_used(const fm1anx_ui_t *ui, int slot);
 /* display */
 int  fm1anx_ui_page_count(int btn);
 const char *fm1anx_ui_page_name(int btn, int page);
+int  fm1anx_ui_page_group(int btn, int page);      /* FM1ANX_GRP_* of a page under a button */
 int  fm1anx_ui_group(const fm1anx_ui_t *ui);        /* FM1ANX_GRP_* of the page shown */
 int  fm1anx_ui_row(const fm1anx_ui_t *ui);          /* FM1ANX_ROW_* (Edit matrix), -1 for a knob group */
 int  fm1anx_ui_is_matrix(const fm1anx_ui_t *ui);

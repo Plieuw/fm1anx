@@ -1065,40 +1065,28 @@ static void draw_knobs(void)
     cv_blit(0, 46);
 }
 
-/* where you are, as on the AN1x panel: the knob parameter group buttons (2 rows of 4, their colours, the lit one
- * with its red LED), or the Edit matrix rows (VOICE rows green, SEQ / UTILITY orange) */
+/* where you are: the pages under the button pressed, in their panel colours (knob groups: the AN1x's group colours;
+ * Edit matrix: VOICE rows green, SEQ orange), the one shown lit with its red LED; pressing the button again goes to
+ * the next. Below: what the controls do here. */
 static void panel_strip(void)
 {
-    static const char *const kg[8] = { "SYNC/FM", "PEG/LFO", "VCO1", "VCO2", "VCF", "MIXER", "VCA", "ASSIGN" };
-    static const uint8_t kc[8] = { FM1ANX_GRP_SYNC, FM1ANX_GRP_PEG, FM1ANX_GRP_VCO, FM1ANX_GRP_VCO,
-                                   FM1ANX_GRP_VCF, FM1ANX_GRP_VCF, FM1ANX_GRP_VCA, FM1ANX_GRP_ASSIGN };
-    static const char *const mr[6] = { "SCENE SETUP", "COMMON", "FREE EG", "ARP/SEQ", "SEQ EDIT", "UTILITY" };
-    if (!fm1anx_ui_is_matrix(&ui.m)) {
-        const char *cur = fm1anx_ui_page_name(ui.m.btn, ui.m.page);
-        for (int i = 0; i < 8; i++) {
-            int32_t x = 6 + (i & 3) * 58, y = 42 + (i >> 2) * 17;
-            int on = 0, mine = fm1anx_ui_owner(kg[i]) == ui.m.btn;    /* under the button pressed: full colour */
-            for (const char *a = kg[i], *b = cur; ; a++, b++) { if (*a != *b) break; if (!*a) { on = 1; break; } }
-            uint16_t bg = k_grp_col[kc[i]].bg, fg = k_grp_col[kc[i]].fg;
-            if (!mine && !on) { bg = (uint16_t)((bg >> 2) & 0x39E7u); fg = (uint16_t)((fg >> 1) & 0x7BEFu); }   /* the rest dimmed */
-            cv_rect(x, y, 54, 14, on ? RGB(255, 255, 255) : PANEL);
-            cv_rect(x + 1, y + 1, 52, 12, bg);
-            text_center(x + 30, y + 1, &FONT_T, kg[i], fg, 40);
-            dot(x + 6, y + 7, 2, on ? LED_RED : RGB(60, 40, 40));
-        }
-    } else {
-        int row = fm1anx_ui_row(&ui.m);
-        for (int i = 0; i < 6; i++) {
-            int32_t x = 6 + (i % 3) * 77, y = 42 + (i / 3) * 17;
-            uint16_t fg = k_grp_col[i >= FM1ANX_ROW_SEQ ? FM1ANX_GRP_MXS : FM1ANX_GRP_MXV].fg;
-            int on = i == row;
-            if (!on && !fm1anx_ui_row_owned(ui.m.btn, i)) fg = (uint16_t)((fg >> 1) & 0x7BEFu);   /* not under this button */
-            cv_rect(x, y, 73, 14, on ? fg : TRACK);
-            cv_rect(x + 1, y + 1, 71, 12, RGB(20, 26, 34));
-            text_center(x + 40, y + 1, &FONT_T, mr[i], fg, 60);
-            dot(x + 6, y + 7, 2, on ? LED_RED : RGB(60, 40, 40));
-        }
+    int n = fm1anx_ui_page_count(ui.m.btn);
+    if (n < 1) return;
+    int32_t w = (228 - (n - 1) * 4) / n;
+    for (int i = 0; i < n; i++) {
+        int32_t x = 6 + i * (w + 4), y = 42;
+        int g = fm1anx_ui_page_group(ui.m.btn, i), on = i == ui.m.page;
+        uint16_t bg = k_grp_col[g].bg, fg = k_grp_col[g].fg;
+        cv_rect(x, y, w, 15, on ? RGB(255, 255, 255) : PANEL);
+        cv_rect(x + 1, y + 1, w - 2, 13, bg);
+        int led = w >= 54;                               /* narrow tabs (FX's five): the border alone marks it */
+        text_center(x + w / 2 + (led ? 4 : 0), y + 2, &FONT_T, fm1anx_ui_page_name(ui.m.btn, i), fg, w - (led ? 14 : 4));
+        if (led) dot(x + 6, y + 7, 2, on ? LED_RED : RGB(60, 40, 40));
     }
+    static const char *const bn[FM1ANX_BTN_COUNT] = { "FX", "SEL", "ENV", "LFO", "EDIT", "GLO", "ARP" };
+    char t[48];
+    fm1anx_snprintf(t, sizeof t, "%s=PAGE  SELECT=%s", ui.m.btn >= 0 ? bn[ui.m.btn] : "", ui.m.half ? "1-4" : "5-8");   /* (text_center: 23 chars) */
+    text_center(120, 61, &FONT_T, t, TXT_DIM, 228);
 }
 
 static void draw_lower(void)
