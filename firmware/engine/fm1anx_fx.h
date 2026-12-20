@@ -13,7 +13,7 @@
 #include "an1x_voice.h"
 
 #ifndef FM1ANX_FX_DLY_LEN
-#define FM1ANX_FX_DLY_LEN 36000      /* per channel, 0.75 s at 48 kHz */
+#define FM1ANX_FX_DLY_LEN 33100      /* per channel, 0.75 s at 44.1 kHz (the FM-1 rate; room for the second core) */
 #endif
 #ifndef FM1ANX_FX_VAR_LEN
 #define FM1ANX_FX_VAR_LEN 4096       /* chorus/flanger/pitch, ~85 ms */
