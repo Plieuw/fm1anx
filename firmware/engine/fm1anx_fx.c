@@ -186,9 +186,9 @@ static void rev_process(fm1anx_fx_t *fx, float in, float *ol, float *or_, float 
     if (fx->rev_er_gain > 0.f) {
         static const float ms[8] = { 7.f, 11.f, 17.f, 23.f, 31.f, 41.f, 53.f, 67.f };
         static const float g[8]  = { 0.9f, -0.8f, 0.7f, -0.6f, 0.5f, -0.45f, 0.4f, -0.35f };
-        for (int i = 0; i < 8; i++) {
-            float d = pre + ms[i] * fx->rev_size * 0.001f * sr;
-            float v = ln_readf(&fx->rl[R_PRE], clampf(d, 1.f, (float)fx->rl[R_PRE].len - 2.f)) * g[i];
+        float k = fx->rev_size * 0.001f * sr, mx = (float)fx->rl[R_PRE].len - 2.f;
+        for (int i = 0; i < 8; i++) {                   /* whole-sample taps (a 1997 DSP's ERs were too) */
+            float v = ln_tap(&fx->rl[R_PRE], (uint32_t)clampf(pre + ms[i] * k, 1.f, mx)) * g[i];
             if (i & 1) er += v; else el += v;
         }
         el *= fx->rev_er_gain; er *= fx->rev_er_gain;

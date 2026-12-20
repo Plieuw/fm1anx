@@ -71,6 +71,7 @@ typedef struct {
     float wet_l[FM1ANX_BLOCK], wet_r[FM1ANX_BLOCK];
     uint32_t dry_w;
     int fx_m;
+    uint32_t fx_quiet;                          /* samples of silence in and out of the effects (they rest after 1 s) */
 } fm1anx_perf_t;
 
 void fm1anx_perf_init(fm1anx_perf_t *pf, fm1anx_engine_t *e, fm1anx_fx_t *fx, float sample_rate);

@@ -647,8 +647,22 @@ static void fx_post(void *ctx)
     int m = pf->fx_m;
     uint32_t r = pf->dry_w - (uint32_t)FM1ANX_BLOCK;
     float il[FM1ANX_BLOCK], ir[FM1ANX_BLOCK];
-    for (int i = 0; i < m; i++) { il[i] = pf->dry_l[(r + (uint32_t)i) & DRY_MASK]; ir[i] = pf->dry_r[(r + (uint32_t)i) & DRY_MASK]; }
+    float pk = 0.f;
+    for (int i = 0; i < m; i++) {
+        il[i] = pf->dry_l[(r + (uint32_t)i) & DRY_MASK]; ir[i] = pf->dry_r[(r + (uint32_t)i) & DRY_MASK];
+        float a = fabsf(il[i]) + fabsf(ir[i]);
+        if (a > pk) pk = a;
+    }
+    /* nothing in, nothing left in the effects for a second (longer than the longest delay): they rest. The first
+     * sound wakes them; their lines keep the faded tail */
+    if (pk < 1e-6f && pf->fx_quiet >= (uint32_t)pf->sr) {
+        memset(pf->wet_l, 0, sizeof(float) * (size_t)m); memset(pf->wet_r, 0, sizeof(float) * (size_t)m);
+        return;
+    }
     fm1anx_fx_process_stereo(pf->fx, il, ir, pf->wet_l, pf->wet_r, m);
+    float po = 0.f;
+    for (int i = 0; i < m; i++) { float a = fabsf(pf->wet_l[i]) + fabsf(pf->wet_r[i]); if (a > po) po = a; }
+    if (pk < 1e-6f && po < 3e-5f) pf->fx_quiet += (uint32_t)m; else pf->fx_quiet = 0;
 }
 
 void fm1anx_perf_process(fm1anx_perf_t *pf, float *outl, float *outr, int n)
