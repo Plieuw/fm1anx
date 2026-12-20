@@ -95,7 +95,7 @@ def main(a):
         print(f'wrote {a[2]} ({count} voices, {len(out)} bytes)')
     elif cmd == 'demos':
         # The demo songs (after the song-name table): F1 00 starts a song, F2 ends it; F3 n waits n ticks,
-        # F4 lo hi waits lo + 256*hi; FF 00 comes before a SysEx; the rest is MIDI with status bytes. A program
+        # F4 lo hi waits lo + 128*hi (7-bit); FF 00 comes before a SysEx; the rest is MIDI with status bytes. A program
         # change picks one of the 13 demo voices. Ticks: 240 per quarter note at the voice's tempo.
         import os
         names = ["Slapper", "KINGofAN", "Vintages", "Hardcore", "Kangaroo", "MegaDron", "Splinklr", "Rocket",
@@ -112,7 +112,7 @@ def main(a):
             while d[i] != 0xF2:
                 b = d[i]
                 if b == 0xF3: t += d[i + 1]; i += 2
-                elif b == 0xF4: t += d[i + 1] | d[i + 2] << 8; i += 3
+                elif b == 0xF4: t += d[i + 1] | d[i + 2] << 7; i += 3   # 7-bit: lo never reaches 128
                 elif b == 0xFF and d[i + 1] == 0 and d[i + 2] == 0xF0:
                     j = d.index(0xF7, i); lines.append(f"{t} " + d[i + 2:j + 1].hex(' ')); i = j + 1
                 elif b & 0x80 and (b & 0xF0) in size:

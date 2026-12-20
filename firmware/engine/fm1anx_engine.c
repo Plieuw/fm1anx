@@ -10,6 +10,9 @@
 
 /* --- helpers ------------------------------------------------------------ */
 static inline float clampf(float x, float lo, float hi) { return x < lo ? lo : x > hi ? hi : x; }
+float fm1anx_fc_max = 18000.f;               /* top of the cutoff range */
+float fm1anx_feg_oct = 16.1f, fm1anx_key_scale = 1.f;    /* FEG depth range over +-127 (0.127 oct/step, recorded), keytrack scale */
+float fm1anx_lvl_exp = 2.f;                 /* VCO level curve exponent */
 float fm1anx_vol_db = 0.375f;               /* VCA volume dB per step (calibration) */
 float fm1anx_lad_c = 1.5f, fm1anx_lad_ic = 1.f / 1.5f;   /* ladder input saturation (demo-song fit) */
 float fm1anx_mix_c = 8.f, fm1anx_mix_ic = 1.f / 8.f;   /* mixer saturation ceiling (calibration) */
@@ -29,7 +32,10 @@ static inline float eg_time(float v) { return 0.001f * exp2f(v * (13.3f / 127.f)
 static inline float tc_coef(float seconds, float sr) { return 1.f - expf(-1.f / (seconds * sr)); }
 /* cutoff 0..127 -> Hz */
 /* fitted to AN1x recordings: Init Bass (cutoff 62, res 0) -12 dB point ~400 Hz; 10.5 octaves over the range */
-static inline float cut_hz(float v) { return 7.6f * exp2f(v * (10.5f / 127.f)); }
+/* cutoff range fitted to the AN1x demo songs (Dec 2026): 9 octaves over 0..127 around value 75; low settings
+ * sit a little higher than the single-note fit (10.5 oct; value 62 moves +0.15 oct), the top a little lower */
+float fm1anx_cut_range = 9.f, fm1anx_cut_pivot = 75.f;
+static inline float cut_hz(float v) { return 7.6f * exp2f(fm1anx_cut_pivot * (10.5f / 127.f) + (v - fm1anx_cut_pivot) * (fm1anx_cut_range / 127.f)); }
 /* LFO speed 1..256 -> Hz. Manual gives no Hz; Init (88) runs at ~1.7-1.9 Hz on the recording.
  * Power curve: 32 ~ 0.13 Hz, 88 ~ 1.9 Hz, 128 ~ 5 Hz, 192 ~ 14 Hz, 256 ~ 30 Hz (estimate) */
 static inline float lfo_hz(float v) { v = clampf(v, 1.f, 256.f) / 256.f; return 0.05f + 30.f * powf(v, 2.6f); }
@@ -178,7 +184,7 @@ static void vco_params(vco_p_t *p, const float *s, int base, float lvl)
     p->pwm_src   = (int)s[base + AN1X_VCO_PWM_SRC];
     float pm     = clampf(w2(s, base + AN1X_VCO_PMOD_MSB) - 128.f, -127.f, 127.f) / 127.f;   /* -127..+127 */
     p->pmod      = (pm < 0.f ? -pm * pm : pm * pm) * 96.f;      /* +-127 -> +-8 oct (recorded: 64 swings octaves) */
-    p->level     = lvl * lvl;
+    p->level     = lvl > 0.f ? powf(lvl, fm1anx_lvl_exp) : 0.f;
 }
 
 static void derive(block_p_t *b, const float *s, float sr)
@@ -216,9 +222,9 @@ static void derive(block_p_t *b, const float *s, float sr)
     b->vcf_type   = (int)s[AN1X_S_VCF_TYPE];
     b->cutoff_oct = log2f(cut_hz(s[AN1X_S_VCF_CUTOFF]));
     b->res        = clampf((s[AN1X_S_RESONANCE] - 25.f) / 102.f, -0.12f, 1.f);   /* 0x0D..0x7F = -12..+102 */
-    b->feg_oct    = clampf(w2(s, AN1X_S_FEG_DEPTH) - 128.f, -128.f, 127.f) * (16.1f / 127.f);  /* linear: +24, +32, +127 recorded (0.127 oct per step) */
+    b->feg_oct    = clampf(w2(s, AN1X_S_FEG_DEPTH) - 128.f, -128.f, 127.f) * (fm1anx_feg_oct / 127.f);  /* linear: +24, +32, +127 recorded (0.127 oct per step) */
     b->feg_vel    = bip(s[AN1X_S_FEG_VEL]);
-    b->keytrk     = bip(s[AN1X_S_VCF_KEYTRK]);
+    b->keytrk     = bip(s[AN1X_S_VCF_KEYTRK]) * fm1anx_key_scale;
     b->vcf_mod_oct= bip(s[AN1X_S_VCF_MOD]) * 4.f;
     b->aeg        = eg_coefs(s, AN1X_S_AEG_A, sr);
     b->aeg.sus    = b->aeg.sus > 0.f ? powf(b->aeg.sus, 1.8f) : 0.f;   /* AEG sustain 64 (from Init) recorded ~10.7 dB below the peak: level^1.8 */
@@ -583,8 +589,9 @@ void fm1anx_note_on(fm1anx_engine_t *e, int note, int vel)
         e->last_hz = note_hz((float)note);
         return;
     }
-    for (int i = 0; i < e->nvoices; i++)                 /* same note again: release the old stack */
-        if (e->voice[i].note == note && e->voice[i].gate) release(&e->voice[i]);
+    for (int i = 0; i < e->nvoices; i++)                 /* same note again: release the old stack (on this */
+        if (e->voice[i].note == note && e->voice[i].gate      /* layer only, when a receive channel picks one) */
+            && (e->layer_only < 0 || e->voice[i].layer < 0 || e->voice[i].layer == e->layer_only)) release(&e->voice[i]);
     uint32_t stack_age = ++e->age;
     for (int k = 0; k < st.n; k++) {
         fm1anx_voice_t *pick = 0;
@@ -766,7 +773,7 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
         float velf = 1.f + b.feg_vel * (vel - 1.f) * (b.feg_vel > 0 ? 1.f : -1.f);
         float oct = b.cutoff_oct + b.feg_oct * fegl * velf
                   + b.keytrk * ((float)v->note - 60.f) / 12.f + b.vcf_mod_oct * l2;
-        float fc = clampf(exp2f(oct), 8.f, fminf(18000.f, sr * 0.45f));   /* AN1x top: self-osc at ~18 kHz */
+        float fc = clampf(exp2f(oct), 8.f, fminf(fm1anx_fc_max, sr * 0.45f));   /* AN1x top: self-osc at ~18 kHz */
         vcf_coef_t vc = vcf_coefs(fc, b.res, sr);
         if (v->age >= newest) {                       /* the screen's live values: the newest voice's */
             newest = v->age;

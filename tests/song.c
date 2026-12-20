@@ -17,7 +17,7 @@
 #define SR 44100
 
 static an1x_voice_t voices[128], cur;
-extern float fm1anx_vol_db, fm1anx_lad_c, fm1anx_lad_ic, fm1anx_mix_c, fm1anx_mix_ic, fm1anx_dist_trim;
+extern float fm1anx_fc_max, fm1anx_cut_range, fm1anx_cut_pivot, fm1anx_feg_oct, fm1anx_key_scale, fm1anx_lvl_exp, fm1anx_vol_db, fm1anx_lad_c, fm1anx_lad_ic, fm1anx_mix_c, fm1anx_mix_ic, fm1anx_dist_trim;
 static uint8_t upat[128 * AN1X_SEQ_SIZE];
 
 static void load(const char *path, int patterns)
@@ -51,12 +51,18 @@ int main(int argc, char **argv)
     }
     fclose(f);
     double tps = argc > 5 && atof(argv[5]) > 0 ? atof(argv[5]) : 384.0;
+    if (getenv("FCMAX")) fm1anx_fc_max = (float)atof(getenv("FCMAX"));
+    if (getenv("CUTR")) fm1anx_cut_range = (float)atof(getenv("CUTR"));
+    if (getenv("CUTP")) fm1anx_cut_pivot = (float)atof(getenv("CUTP"));
+    if (getenv("FEGO")) fm1anx_feg_oct = (float)atof(getenv("FEGO"));
+    if (getenv("KEYS")) fm1anx_key_scale = (float)atof(getenv("KEYS"));
+    if (getenv("LVLX")) fm1anx_lvl_exp = (float)atof(getenv("LVLX"));
     if (getenv("VOLDB")) fm1anx_vol_db = (float)atof(getenv("VOLDB"));
     if (getenv("LADC")) { fm1anx_lad_c = (float)atof(getenv("LADC")); fm1anx_lad_ic = 1.f / fm1anx_lad_c; }
     if (getenv("DISTT")) fm1anx_dist_trim = (float)atof(getenv("DISTT"));
     if (getenv("MIXC")) { fm1anx_mix_c = (float)atof(getenv("MIXC")); fm1anx_mix_ic = 1.f / fm1anx_mix_c; }
     static fm1anx_engine_t eng; static fm1anx_fx_t fx; static fm1anx_perf_t pf;
-    fm1anx_init(&eng, SR, 8); fm1anx_fx_init(&fx, SR); fm1anx_perf_init(&pf, &eng, getenv("NOFX") ? 0 : &fx, SR);
+    fm1anx_init(&eng, SR, FM1ANX_MAX_VOICES); fm1anx_fx_init(&fx, SR); fm1anx_perf_init(&pf, &eng, getenv("NOFX") ? 0 : &fx, SR);
     fm1anx_perf_set_user_patterns(&pf, upat);
     for (int k = 0; k < 128; k++) for (int c = 0; c < 2; c++) {
         if (getenv("NOFB")) voices[k].scene[c][AN1X_S_VCA_FEEDBACK] = 0;
@@ -107,6 +113,9 @@ int main(int argc, char **argv)
             ei++;
         }
         fm1anx_perf_process(&pf, l, r, FM1ANX_BLOCK);
+        if (getenv("VDBG")) { static double nxt = 0; if (t_now >= nxt) { nxt += 0.5; fprintf(stderr, "%5.1f", t_now);
+            for (int k = 0; k < eng.nvoices; k++) { fm1anx_voice_t *v = &eng.voice[k]; if (v->note >= 0) fprintf(stderr, " n%d/L%d g%d a%.2f f%.2f", v->note, v->layer, v->gate, (double)v->aeg.level, (double)v->feg.level); }
+            fprintf(stderr, "\n"); } }
         for (int i = 0; i < FM1ANX_BLOCK; i++) {
             float m = 0.5f * (l[i] + r[i]);
             m = m > 1.f ? 1.f : m < -1.f ? -1.f : m;

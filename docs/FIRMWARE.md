@@ -60,10 +60,24 @@ the host renders), through `firmware/engine/fm1anx_math.h`. Menu texts use a sma
 ## Checking against the AN1x's demo songs
 
 The AN1x's 11 demo songs are in its ROM: `tools/an1x_extract.py FW.BIN demos DIR` writes them as event lists
-(F1 00 starts a song, F2 ends it, F3 n / F4 lo hi wait, FF 00 before SysEx, the rest MIDI with status bytes; the
-ticks are a fixed 1/384 s, the tempo written into them), `extrasyx` writes the 13 demo voices they play.
-`./build/song voices.syx patterns.syx Song.txt out.wav` plays one through the engine, for an A/B with a recording of
-the AN1x playing it (local files only: Yamaha data).
+(F1 00 starts a song, F2 ends it, F3 n waits n ticks, F4 lo hi waits lo + 128·hi (7-bit bytes), FF 00 before SysEx,
+the rest MIDI with status bytes; the ticks are a fixed 1/384 s, the tempo written into them), `extrasyx` writes the
+13 demo voices they play. `./build/song voices.syx patterns.syx Song.txt out.wav` plays one through the engine, for
+an A/B with a recording of the AN1x playing it (local files only: Yamaha data).
+
+What the demo songs showed (Dec 2026, recordings of Wonder, Splinklr, Slapper, Hardcore at one recording gain):
+
+- The songs set receive channels 1 and 2 (system 00 00 08/09) and send the same notes on both channels; a dual
+  voice then plays its scene-1 layer from one channel and scene 2 from the other. A note on one layer must not
+  retrigger the same note on the other layer.
+- Assign knobs (CC 41-48) are absolute, from 0: a knob at 0 adds nothing, at 127 the full matrix depth.
+- VCA volume is a Yamaha-style attenuator (0.375 dB per step); the XG distortion's output sits far below the dry
+  level; the mixer and the ladder input saturate softly (fixed-point accumulators, no hard clip).
+- Cutoff: 9 octaves over 0..127 (pivot 75), close to the single-note fit at value 62. FEG depth stays at the
+  recorded 0.127 octave per step.
+- Timing: the recorder ran at 44.1 kHz within ~0.05 %.
+- Still open: Slapper's bass (the AN1x plays a wobbling sub-octave, likely its non-linear VCA feedback) and
+  Splinklr's bright scene-2 "sprinkles" (pulse with edge 0 is a sine here).
 
 ## Memory
 
