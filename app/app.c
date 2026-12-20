@@ -227,6 +227,9 @@ static struct {
     an1x_voice_t undo; int has_undo;     /* the voice before INIT / the first RANDOMIZE: HOME on RANDOMIZE takes it back */
     uint32_t rseed;
     uint8_t qfollow;                     /* a voice was handed to the render: the QUICK knobs follow it once it took it */
+    int8_t meter_slot, meter_n;          /* the knob last turned (slot 0-7, pot 0-3): its value on the key lights */
+    uint8_t meter_quick;
+    uint32_t meter_t;
     int store_to;
     uint8_t vdirty;                      /* edit buffer differs from its slot */
     float morph; int morph_i;            /* ALGO = SCENE: 0..64 */
@@ -724,6 +727,8 @@ static int enc_step(const fm1anx_ui_t *m, int slot, int e)    /* a fast turn mov
     return a >= 3 ? e * 4 : e;
 }
 
+static int key_meter(uint32_t now, uint32_t *bright, uint32_t *mid, uint32_t *dim);
+
 static void input(void)
 {
     uint32_t keys, btn = plat_buttons(), k, now = plat_ms();
@@ -807,6 +812,7 @@ static void input(void)
         if (ui.view == V_EDIT) {
             int slot = ui.m.half * 4 + (int)k;
             if (!fm1anx_ui_slot_used(&ui.m, slot)) continue;
+            ui.meter_slot = (int8_t)slot; ui.meter_n = (int8_t)k; ui.meter_quick = 0; ui.meter_t = now | 1u;
             edited(fm1anx_ui_set(&ui.m, slot, fm1anx_ui_get(&ui.m, slot) + enc_step(&ui.m, slot, e)));
             {                            /* as the AN1x: a knob move goes out as its CC (USB and Bluetooth, channel 1) */
                 fm1anx_slot_info_t k;
@@ -818,6 +824,7 @@ static void input(void)
             }
         } else {                         /* HOME: QUICK = the AN1x's 8 assign knobs */
             int q = ui.qhalf * 4 + (int)k;
+            ui.meter_slot = (int8_t)q; ui.meter_n = (int8_t)k; ui.meter_quick = 1; ui.meter_t = now | 1u;
             set.quick[q] = (uint8_t)clamp(set.quick[q] + enc_step(&ui.m, 0, e), 0, 127);
             post(AEV_SRC, 0, FM1ANX_SRC_KNOB1 + q, set.quick[q] / 127.f);
             settings_touch();
@@ -847,8 +854,10 @@ static void input(void)
         if (vbuf[vcur].common[0x50] & 1u) lit |= 1u << B_PLAY;
         if (vbuf[vcur].common[0x51] & 1u) lit |= 1u << B_SEQ;
         if (vbuf[vcur].common[0x54]) lit |= 1u << B_REC;
-        plat_glow(1);
-        plat_leds(lit, keys);
+        uint32_t kb = keys, km = 0, kd = 0;
+        if (key_meter(now, &kb, &km, &kd)) kb |= keys;    /* a knob just turned: its value on the keys (played keys stay lit) */
+        plat_lights(lit, kb, ~lit & ((1u << NB) - 1u), kd, 1);
+        plat_lights_mid(0, km & ~kb);
     }
 }
 
@@ -925,6 +934,7 @@ static void text_center(int32_t cx, int32_t y, const felucca_font_t *f, const ch
 /* the modulation seen on each big knob: the range it moved over lately (a slow decay), for the outer ring */
 static struct { float lo, hi; int slot; } kmod[4];
 
+
 static float knob_t(const fm1anx_slot_info_t *k, float v) { return k->hi > k->lo ? (v - (float)k->lo) / (float)(k->hi - k->lo) : 0.f; }
 
 /* the live (sounding) value of a scene byte: the engine's scene after morph, matrix, Free EG and direct control */
@@ -938,6 +948,40 @@ static int live_of(const fm1anx_slot_info_t *k, float *v)
         else if (k->off == AN1X_S_VCO2 + AN1X_VCO_PW) *v = eng.live_pw[1];
         else if (k->off == AN1X_S_SYNC_PITCH) *v = eng.live_sync;
     }
+    return 1;
+}
+
+/* the knob last turned, on the 27 key lights for 1.5 s, the way the knob's ring shows it: mid = the set value (from
+ * the left, or from the centre for a bipolar setting), bright = the value's key and where modulation has it now,
+ * dim = the span modulation sweeps */
+static int key_meter(uint32_t now, uint32_t *bright, uint32_t *mid, uint32_t *dim)
+{
+    if (!ui.meter_t || now - ui.meter_t > 1500u || ui.list) return 0;
+    float t, t0 = 0.f, tl = -1.f, tlo = 0.f, thi = 0.f;
+    if (ui.meter_quick || ui.view != V_EDIT) {
+        if (ui.view == V_EDIT) return 0;
+        t = set.quick[ui.meter_slot & 7] / 127.f;
+    } else {
+        fm1anx_slot_info_t k;
+        if (!fm1anx_ui_slot_info(&ui.m, ui.meter_slot, &k)) return 0;
+        float v = (float)(ui.m.target == FM1ANX_EDIT_S2 ? k.s2 : k.s1), live;
+        t = knob_t(&k, v);
+        if (k.bipolar) t0 = knob_t(&k, (float)k.center);
+        if (live_of(&k, &live)) {
+            tl = knob_t(&k, live);
+            int n = ui.meter_n & 3;
+            if (kmod[n].slot == ui.meter_slot && kmod[n].hi - kmod[n].lo > 0.6f) { tlo = knob_t(&k, kmod[n].lo); thi = knob_t(&k, kmod[n].hi); }
+        }
+    }
+    int kv = (int)(fm_clampf(t, 0.f, 1.f) * (NKEYS - 1) + 0.5f), kc = (int)(fm_clampf(t0, 0.f, 1.f) * (NKEYS - 1) + 0.5f);
+    uint32_t m = 0, d = 0, b = 1u << kv;
+    for (int i = kc < kv ? kc : kv; i <= (kc < kv ? kv : kc); i++) m |= 1u << i;
+    if (thi > tlo) {
+        int a = (int)(fm_clampf(tlo, 0.f, 1.f) * (NKEYS - 1) + 0.5f), z = (int)(fm_clampf(thi, 0.f, 1.f) * (NKEYS - 1) + 0.5f);
+        for (int i = a; i <= z; i++) d |= 1u << i;
+        if (tl >= 0.f) b |= 1u << (int)(fm_clampf(tl, 0.f, 1.f) * (NKEYS - 1) + 0.5f);
+    }
+    *bright = b; *mid = m & ~b; *dim = d & ~m & ~b;
     return 1;
 }
 
