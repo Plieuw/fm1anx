@@ -270,7 +270,7 @@ void fm1anx_perf_init(fm1anx_perf_t *pf, fm1anx_engine_t *e, fm1anx_fx_t *fx, fl
     memset(pf, 0, sizeof *pf);
     pf->e = e; pf->fx = fx; pf->sr = sample_rate;
     pf->bpm = 120.f; pf->rng = 0x2545F491u; pf->scene_cc = 1; pf->last_key = 60;
-    for (int k = 0; k < 8; k++) pf->src[FM1ANX_SRC_KNOB1 + k - FM1ANX_SRC_AT] = 0.5f;   /* knobs centred */
+    for (int k = 0; k < 8; k++) pf->src[FM1ANX_SRC_KNOB1 + k - FM1ANX_SRC_AT] = 0.f;    /* knobs: unipolar like CC sources (demo songs) */
     pf->src[FM1ANX_SRC_RBNX - FM1ANX_SRC_AT] = 0.5f;
 }
 
@@ -422,6 +422,11 @@ static void cc_input(fm1anx_perf_t *pf, int cc, int value)
     if (cc == 13) pf->moved[FM1ANX_SRC_RBNX] = 1;
     if (cc == 64) pf->moved[FM1ANX_SRC_FS] = 1;
     float v = value / 127.f;
+    if (cc >= 41 && cc <= 48) {          /* the 8 assignable knobs (system defaults: CC 41-48, Data List) */
+        int s = FM1ANX_SRC_KNOB1 + (cc - 41);
+        pf->src[s - FM1ANX_SRC_AT] = v; pf->moved[s] = 1;
+        return;
+    }
     if (cc == pf->scene_cc) fm1anx_perf_set_morph(pf, v);       /* scene control (default CC1) */
     switch (cc) {
     case 1:  pf->src[FM1ANX_SRC_MW - FM1ANX_SRC_AT] = v; return;
@@ -510,7 +515,7 @@ static float src_value(const fm1anx_perf_t *pf, int s)
     if (s >= 1 && s <= 95) return pf->cc_val[s] / 127.f;         /* MIDI CC sources */
     if (s < FM1ANX_SRC_AT || s >= FM1ANX_SRC_END) return 0.f;
     float v = pf->src[s - FM1ANX_SRC_AT];
-    if (s == FM1ANX_SRC_RBNX || (s >= FM1ANX_SRC_KNOB1 && s <= FM1ANX_SRC_KNOB8)) return (v - 0.5f) * 2.f;  /* centred */
+    if (s == FM1ANX_SRC_RBNX) return (v - 0.5f) * 2.f;  /* centred */
     if (s == FM1ANX_SRC_SCENE) return pf->morph;
     return v;
 }

@@ -1,8 +1,8 @@
 /* fm1anx: plays one of the AN1x's demo songs (an event list from tools/an1x_extract.py demos) through the engine
  * with the demo voices, for comparing with a recording of the AN1x playing it:
  *   ./build/song demovoices.syx patterns.syx Song.txt out.wav [ticks a second]
- * Events: "tick status data..." (SysEx as one event). All MIDI channels go to the one voice (the demo sets the
- * AN1x's receive channels 1 and 2). A program change picks a demo voice; AN1x parameter changes edit it; other
+ * Events: "tick status data..." (SysEx as one event). The demo sets the AN1x's receive channels 1 and 2 (system
+ * 00 00 08 / 09): when they differ, a dual / split voice plays its scene-1 layer from channel 1, scene 2 from 2. A program change picks a demo voice; AN1x parameter changes edit it; other
  * makers' SysEx (the CS1x / XG lines) is skipped. The songs' ticks are a fixed 1/384 s (the tempo is written into
  * them: a 16th is 48 ticks at 120 BPM, 40 at 145), checked against recordings of the AN1x; [rate] overrides it.
  * plieuwski */
@@ -17,6 +17,7 @@
 #define SR 44100
 
 static an1x_voice_t voices[128], cur;
+extern float fm1anx_vol_db, fm1anx_lad_c, fm1anx_lad_ic, fm1anx_mix_c, fm1anx_mix_ic, fm1anx_dist_trim;
 static uint8_t upat[128 * AN1X_SEQ_SIZE];
 
 static void load(const char *path, int patterns)
@@ -49,10 +50,21 @@ int main(int argc, char **argv)
         if (ev[ne].n) ne++;
     }
     fclose(f);
-    double tps = argc > 5 ? atof(argv[5]) : 384.0;
+    double tps = argc > 5 && atof(argv[5]) > 0 ? atof(argv[5]) : 384.0;
+    if (getenv("VOLDB")) fm1anx_vol_db = (float)atof(getenv("VOLDB"));
+    if (getenv("LADC")) { fm1anx_lad_c = (float)atof(getenv("LADC")); fm1anx_lad_ic = 1.f / fm1anx_lad_c; }
+    if (getenv("DISTT")) fm1anx_dist_trim = (float)atof(getenv("DISTT"));
+    if (getenv("MIXC")) { fm1anx_mix_c = (float)atof(getenv("MIXC")); fm1anx_mix_ic = 1.f / fm1anx_mix_c; }
     static fm1anx_engine_t eng; static fm1anx_fx_t fx; static fm1anx_perf_t pf;
-    fm1anx_init(&eng, SR, 8); fm1anx_fx_init(&fx, SR); fm1anx_perf_init(&pf, &eng, &fx, SR);
+    fm1anx_init(&eng, SR, 8); fm1anx_fx_init(&fx, SR); fm1anx_perf_init(&pf, &eng, getenv("NOFX") ? 0 : &fx, SR);
     fm1anx_perf_set_user_patterns(&pf, upat);
+    for (int k = 0; k < 128; k++) for (int c = 0; c < 2; c++) {
+        if (getenv("NOFB")) voices[k].scene[c][AN1X_S_VCA_FEEDBACK] = 0;
+        if (getenv("NORING")) voices[k].scene[c][AN1X_S_RING] = 0;
+    }
+    if (getenv("DUMP")) { int k = atoi(getenv("DUMP"));
+        for (int c = 0; c < 2; c++) { printf("S%d:", c + 1); for (int j = 0; j < AN1X_SCENE_SIZE; j++) printf(" %02x:%d", j, voices[k].scene[c][j]); printf("\n"); }
+        printf("have %d\n", voices[k].have); printf("FE:"); for (int j = 0; j < 24; j++) printf(" %d", voices[k].free_eg[j]); printf("\n"); printf("C:"); for (int j = 0; j < AN1X_COMMON_SIZE; j++) printf(" %02x:%d", j, voices[k].common[j]); printf("\n"); return 0; }
     cur = voices[0];
     fm1anx_perf_set_patch(&pf, &cur);
     float bpm = 120.f;
@@ -62,6 +74,7 @@ int main(int argc, char **argv)
     size_t cap = (size_t)SR * 400, ns = 0;
     int16_t *pcm = malloc(cap * sizeof(int16_t));
     static float l[FM1ANX_BLOCK], r[FM1ANX_BLOCK];
+    int rcv[2] = {0, 0};                                 /* receive channels 1 / 2 (dual / split: one layer each) */
     double t_now = 0.0; int ei = 0; long tick_at = 0; double t_tick = 0.0;
     while (ns + FM1ANX_BLOCK < cap) {
         double t_end = t_now + (double)FM1ANX_BLOCK / SR;
@@ -69,8 +82,13 @@ int main(int argc, char **argv)
             const ev_t *e = &ev[ei];
             t_tick += (double)(e->tick - tick_at) * spt; tick_at = e->tick;
             uint8_t st = e->b[0] & 0xF0;
+            int ch = e->b[0] & 15;
+            pf.e->layer_only = (int8_t)(rcv[0] == rcv[1] ? -1 : ch == rcv[0] ? 0 : ch == rcv[1] ? 1 : -1);
+            if (getenv("LAYER")) pf.e->layer_only = (int8_t)atoi(getenv("LAYER"));
             if (e->b[0] == 0xF0) {
-                if (e->n > 3 && e->b[1] == 0x43 && e->b[3] == AN1X_MODEL_ID) {
+                if (e->n == 9 && e->b[1] == 0x43 && (e->b[2] & 0xF0) == 0x10 && e->b[3] == AN1X_MODEL_ID && e->b[4] == 0 && e->b[5] == 0
+                    && (e->b[6] == 8 || e->b[6] == 9)) rcv[e->b[6] - 8] = e->b[7];   /* system: receive channel 1 / 2 */
+                else if (e->n > 3 && e->b[1] == 0x43 && e->b[3] == AN1X_MODEL_ID) {
                     an1x_sysex_info_t in = an1x_sysex_parse(e->b, (size_t)e->n, &cur);
                     if (in.result == AN1X_OK && in.updated) fm1anx_perf_refresh(&pf);
                 }
@@ -78,9 +96,12 @@ int main(int argc, char **argv)
                 cur = voices[e->b[1] & 127];
                 fm1anx_perf_set_patch(&pf, &cur);
                 bpm = (float)((cur.common[0x10] << 7) | cur.common[0x11]);
+                if (getenv("KNOBS")) for (int k = 1; k <= 8; k++) { int pa, de; const char *nm;
+                    if (fm1anx_perf_knob_info(&pf, k, &pa, &de, &nm)) fprintf(stderr, "knob%d -> %s depth %d\n", k, nm, de); }
+                if (getenv("KNOBS")) for (int k = 0; k < 16; k++) if (pf.mx[0][k].dest) fprintf(stderr, "mx S1 src %d dest %d depth %.0f\n", pf.mx[0][k].src, pf.mx[0][k].dest, (double)pf.mx[0][k].depth);
             } else if (st == 0x90 && e->b[2]) fm1anx_perf_note_on(&pf, e->b[1], e->b[2]);
             else if (st == 0x80 || st == 0x90) fm1anx_perf_note_off(&pf, e->b[1]);
-            else if (st == 0xB0) fm1anx_perf_cc(&pf, e->b[1], e->b[2]);
+            else if (st == 0xB0) { if (!(getenv("NOKNOB") && e->b[1] >= 41 && e->b[1] <= 48) && !(getenv("NOPAN") && e->b[1] == 10)) fm1anx_perf_cc(&pf, e->b[1], e->b[2]); }
             else if (st == 0xD0) fm1anx_perf_aftertouch(&pf, e->b[1]);
             else if (st == 0xE0) fm1anx_perf_pitchbend(&pf, e->b[1] | e->b[2] << 7);
             ei++;

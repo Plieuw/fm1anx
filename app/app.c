@@ -92,12 +92,20 @@ static volatile uint32_t midi_count;
 /* program change: bank select 0 (MSB and LSB 0) = bank A 1-128, anything else = bank B 1-64 */
 static volatile uint8_t bank_msb, bank_lsb;
 static volatile int pc_req;              /* 1 + voice index, for the main loop */
+/* receive channels (system 00 00 08 / 09, as the AN1x): when they differ, a dual / split voice plays its
+ * scene-1 layer from channel 1 and scene 2 from channel 2; 0xFF = omni (both layers from any channel) */
+static volatile uint8_t rcv_ch[2] = { 0xFFu, 0xFFu };
+
 static void midi_in(void)                /* render: every packet that came in (SysEx comes by app_sysex_byte) */
 {
     uint32_t pkt;
     int port;
     while (plat_midi_in(&pkt, &port)) {
         uint32_t st = (pkt >> 8) & 0xFFu, d1 = (pkt >> 16) & 0x7Fu, d2 = (pkt >> 24) & 0x7Fu;
+        if (st < 0xF0u) {
+            uint8_t ch = (uint8_t)(st & 15u), r0 = rcv_ch[0], r1 = rcv_ch[1];
+            eng.layer_only = (int8_t)(r0 == r1 || r0 > 15u || r1 > 15u ? -1 : ch == r0 ? 0 : ch == r1 ? 1 : -1);
+        }
         switch (st & 0xF0u) {            /* omni */
         case 0x90: if (d2) { fm1anx_perf_note_on(&pf, (int)d1, (int)d2); break; } /* fall through */
         case 0x80: fm1anx_perf_note_off(&pf, (int)d1); break;
@@ -501,6 +509,8 @@ static void sysex_poll(void)
             continue;
         }
         if ((anx_sx_buf[2] & 0xF0u) == 0x10u) {          /* a parameter change (an editor's knob): quietly */
+            if (anx_sx_buf[4] == 0u && anx_sx_buf[5] == 0u && (anx_sx_buf[6] == 8u || anx_sx_buf[6] == 9u))
+                rcv_ch[anx_sx_buf[6] - 8u] = anx_sx_buf[7];      /* system: receive channel 1 / 2 (demo songs) */
             if (info.result == AN1X_OK && info.updated) {
                 memcpy(&vbuf[vcur], &anx_sx_voice, sizeof anx_sx_voice);
                 post(AEV_REFRESH, 0, 0, 0.f);

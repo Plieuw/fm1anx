@@ -91,6 +91,13 @@ typedef struct {
     /* for the screen: what the newest sounding voice really uses, in the parameter's own 0..127 units, after its
      * envelopes, LFOs and key tracking (Serum-like live knobs); live_age 0 = nothing sounding */
     float live_cutoff, live_pw[2], live_sync;
+    /* dual / split with the AN1x's two receive channels: notes of one channel play one layer only (-1 = both) */
+    int8_t layer_only;
+    /* control smoothing: continuous scene settings slew over a few ms (the global set and the 2 layer sets),
+     * pan too: stepped CCs and knob moves do not zipper */
+    float sm[3][AN1X_SCENE_SIZE];
+    uint8_t sm_on[3];
+    float pan_s;
     uint32_t live_age;
 } fm1anx_engine_t;
 

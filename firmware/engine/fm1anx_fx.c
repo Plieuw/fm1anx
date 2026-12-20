@@ -276,6 +276,7 @@ static inline float xg_clip(float x, float edge)
     return s + (h - s) * edge;
 }
 
+float fm1anx_dist_trim = 0.18f;              /* distortion output vs the dry level (calibration) */
 static float dist_block(fm1anx_fx_t *fx, float x)
 {
     fx->pre_hp += (x - fx->pre_hp) * fx->v_hpf_k; x -= fx->pre_hp;      /* DC / rumble cut */
@@ -497,7 +498,7 @@ static void var_apply(fm1anx_fx_t *fx)
         bq_set(&fx->v_deq[0], 1, clampf(mf, 100.f, 10000.f), mg, 1.0f, sr);
         bq_set(&fx->v_deq[1], 2, clampf(hf, 500.f, 16000.f), hg, 0.707f, sr);
         fx->v_lpf_k = 1.f - expf(-2.f * PI_F * (t == FX_VAR_AMPSIM ? 4000.f : 9000.f) / sr);
-        fx->v_out = clampf((p[5] ? p[5] : 64) / 100.f, 0.f, 1.27f) * 0.9f;
+        fx->v_out = clampf((p[5] ? p[5] : 64) / 100.f, 0.f, 1.27f) * 0.9f * fm1anx_dist_trim;
         if (t == FX_VAR_AMPSIM) fx->v_amp = 1;
         if (t == FX_VAR_DIST_ROT) { fx->v_rate = k_xg_lfo[40]; fx->v_depth = 0.8f; }
         break; }
