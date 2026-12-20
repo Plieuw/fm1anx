@@ -16,7 +16,7 @@ expect sound 1
 shot home.png
 key 7 up
 wait 1200
-# menus: SEL = OSC, page VCO1 half A; SELECT to half B; pressed again: VCO2
+# menus: SEL = knob groups from SYNC/FM, half A; SELECT to half B; pressed again: PEG/LFO (panel order)
 tap SEL
 wait 30
 expect view 1
@@ -28,10 +28,10 @@ shot osc_b.png
 tap SEL
 wait 30
 expect page 110
-# ENV = VCF menu: K1..K4 are FEG; SELECT to B: K1 = cutoff
+# ENV = the knob groups at VCF (5th): K1..K4 are FEG; SELECT to B: K1 = cutoff
 tap ENV
 wait 30
-expect page 200
+expect page 240
 spin SELECT 1
 spin K1 -2
 wait 30
