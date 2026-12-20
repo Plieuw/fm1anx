@@ -729,6 +729,26 @@ static int enc_step(const fm1anx_ui_t *m, int slot, int e)    /* a fast turn mov
 
 static int key_meter(uint32_t now, uint32_t *bright, uint32_t *mid, uint32_t *dim);
 
+/* the notes the arp / sequencer plays (the sounding voices) on the key lights, brighter with velocity; a note off
+ * the 27 keys folds in by octaves and dims an octave a step: in range bright to mid, an octave off mid, further dim */
+static void arp_lights(uint32_t *bright, uint32_t *mid, uint32_t *dim)
+{
+    int base = 53 + 12 * set.octave + pf.transpose;
+    for (int i = 0; i < eng.nvoices; i++) {
+        const fm1anx_voice_t *v = &eng.voice[i];
+        if (!v->gate || v->note < 0) continue;
+        int pos = v->note - base, d = 0;
+        while (pos < 0) { pos += 12; d++; }
+        while (pos >= NKEYS) { pos -= 12; d++; }
+        float sc = v->velocity / 127.f - 0.4f * (float)d;
+        uint32_t b = 1u << pos;
+        if (sc > 0.62f) *bright |= b;
+        else if (sc > 0.3f) *mid |= b;
+        else *dim |= b;
+    }
+    *mid &= ~*bright; *dim &= ~(*bright | *mid);
+}
+
 static void input(void)
 {
     uint32_t keys, btn = plat_buttons(), k, now = plat_ms();
@@ -856,6 +876,7 @@ static void input(void)
         if (vbuf[vcur].common[0x54]) lit |= 1u << B_REC;
         uint32_t kb = keys, km = 0, kd = 0;
         if (key_meter(now, &kb, &km, &kd)) kb |= keys;    /* a knob just turned: its value on the keys (played keys stay lit) */
+        else if (vbuf[vcur].common[0x50] & 1u) arp_lights(&kb, &km, &kd);   /* arp / SEQ on: the notes it plays */
         plat_lights(lit, kb, ~lit & ((1u << NB) - 1u), kd, 1);
         plat_lights_mid(0, km & ~kb);
     }
