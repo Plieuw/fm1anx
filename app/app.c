@@ -143,9 +143,9 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     float pk = 0.f;
     midi_in();
     events();
-    if (overload) {                      /* shed a voice (8 -> 4 at most): a dropped voice beats a dropout */
+    if (overload) {                      /* shed a voice (10 -> 5 at most): a dropped voice beats a dropout */
         overload = 0;
-        if (eng.nvoices > 4) { eng.nvoices--; eng.voice[eng.nvoices].note = -1; eng.voice[eng.nvoices].gate = 0; }
+        if (eng.nvoices > 5) { eng.nvoices--; eng.voice[eng.nvoices].note = -1; eng.voice[eng.nvoices].gate = 0; }
     }
     if (n > APP_BLOCK) n = APP_BLOCK;
     fm1anx_perf_process(&pf, blk_l, blk_r, (int)n);

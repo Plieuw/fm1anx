@@ -11,7 +11,7 @@
 #include "an1x_voice.h"
 
 #ifndef FM1ANX_MAX_VOICES
-#define FM1ANX_MAX_VOICES 8
+#define FM1ANX_MAX_VOICES 10           /* as the AN1x: 10 voices */
 #endif
 #define FM1ANX_BLOCK 32          /* control-rate block (samples) */
 

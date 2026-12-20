@@ -167,6 +167,7 @@ fine; from a computer, leave ~50 ms between voices.
   32-sample block); noise and ring only when used; a release ends at -70 dB; the reverb runs at half rate; flat EQ
   bands skipped. Unison runs inside the voice: a second oscillator pair, 2 x detune apart, through the same filter
   (one voice per unison note, not two; the stereo spread of the old stacked voices is gone).
+- Voices: 10, as the AN1x (overload sheds down to 5).
 - CPU: the second core renders part of the voices and the effects, one 32-sample block behind (`cpu2 = true`,
   `fm1anx_set_worker`, `fm1anx_set_post`; one core after a failure of it, `cpu2_fallback`). The footer shows the render's load (`2C` = two cores) and, in red, dropouts since the start
   (`X n`). Overload still sheds voices; `cpu_clock = 396` and hot code in RAM (`PLAT_RAM_CODE` / `.c1_text`) are the
