@@ -29,7 +29,7 @@ int main(void)
     /* button: its place in the panel's list, again = next page; SELECT: A -> B -> next page */
     fm1anx_ui_button(&ui, FM1ANX_BTN_OSC);
     CHECK(ui.page == 0 && ui.half == 0 && !strcmp(fm1anx_ui_page_name(ui.btn, 0), "SYNC/FM"), "OSC opens SYNC/FM 1A");
-    fm1anx_ui_button(&ui, FM1ANX_BTN_OSC); CHECK(!strcmp(fm1anx_ui_page_name(ui.btn, ui.page), "PEG/LFO"), "panel order");
+    fm1anx_ui_button(&ui, FM1ANX_BTN_OSC); CHECK(!strcmp(fm1anx_ui_page_name(ui.btn, ui.page), "VCO1"), "SEL: SYNC/FM, VCO1");
     fm1anx_ui_button(&ui, FM1ANX_BTN_VCF);
     CHECK(!strcmp(fm1anx_ui_page_name(ui.btn, ui.page), "VCF") && fm1anx_ui_group(&ui) == FM1ANX_GRP_VCF, "VCF opens VCF");
     int p0 = ui.page;
@@ -40,7 +40,7 @@ int main(void)
     fm1anx_ui_button(&ui, FM1ANX_BTN_VCF); CHECK(ui.page == p0 + 1 && ui.half == 0, "button again -> next page");
     fm1anx_ui_button(&ui, FM1ANX_BTN_MTX); CHECK(fm1anx_ui_is_matrix(&ui) && fm1anx_ui_row(&ui) == FM1ANX_ROW_SCENE, "EDIT: matrix row 1");
     fm1anx_ui_title(&ui, t, sizeof t); printf("title: %s\n", t);
-    fm1anx_ui_button(&ui, FM1ANX_BTN_OSC); fm1anx_ui_button(&ui, FM1ANX_BTN_VCF); fm1anx_ui_button(&ui, FM1ANX_BTN_OSC);
+    fm1anx_ui_button(&ui, FM1ANX_BTN_VCF); fm1anx_ui_button(&ui, FM1ANX_BTN_OSC);
     fm1anx_ui_select(&ui, -1); fm1anx_ui_title(&ui, t, sizeof t); printf("wrap back: %s\n", t);
     CHECK(ui.page == fm1anx_ui_page_count(FM1ANX_BTN_OSC) - 1 && ui.half == 1, "select wraps");
 
@@ -104,7 +104,8 @@ int main(void)
     CHECK(!strcmp(val, "120 BPM"), "tempo label");
 
     /* Free EG: Track No cursor; track param names come from the menu entries */
-    fm1anx_ui_button(&ui, FM1ANX_BTN_ARP); while (strcmp(fm1anx_ui_page_name(ui.btn, ui.page), "FREE EG")) fm1anx_ui_button(&ui, FM1ANX_BTN_ARP);
+    fm1anx_ui_button(&ui, FM1ANX_BTN_OSC); fm1anx_ui_button(&ui, FM1ANX_BTN_MOD); fm1anx_ui_button(&ui, FM1ANX_BTN_MOD);
+    CHECK(!strcmp(fm1anx_ui_page_name(ui.btn, ui.page), "FREE EG"), "LFO: PEG/LFO, FREE EG");
     fm1anx_ui_set(&ui, 4, 2);                      /* Track No 3 */
     fm1anx_ui_set(&ui, 6, 3);
     CHECK((v.common[0x61 + 4] & 3) == 3, "track 3 scene sw written");

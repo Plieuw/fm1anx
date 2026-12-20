@@ -381,7 +381,7 @@ void fm1anx_perf_note_on(fm1anx_perf_t *pf, int note, int vel)
             if (first && pf->hold) pf->nchord = 0;               /* a new chord replaces the latched one */
             add_sorted(pf->chord, pf->chord_vel, &pf->nchord, note, vel);
             pf->last_key = note;
-            if (!pf->running || none) { pf->running = 1; pf->step = 0; pf->seq_pos = 0; pf->step_left = 0.0; }
+            if (!pf->running || none) { pf->running = 1; pf->step = 0; pf->seq_pos = 0; pf->step_left = 0.0; pf->beat_ph = 0.f; }
         }
         if (normal) fm1anx_note_on(pf->e, note, vel);
         return;
@@ -667,6 +667,8 @@ static void fx_post(void *ctx)
 
 void fm1anx_perf_process(fm1anx_perf_t *pf, float *outl, float *outr, int n)
 {
+    pf->beat_ph += (float)n * cur_bpm(pf) / (60.f * pf->sr);   /* the beat (quarter notes), from the arp's start */
+    while (pf->beat_ph >= 1.f) pf->beat_ph -= 1.f;
     while (n > 0) {
         int m = n < FM1ANX_BLOCK ? n : FM1ANX_BLOCK;
         if (pf->p) {

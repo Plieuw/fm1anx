@@ -841,6 +841,7 @@ static void input(void)
         static const uint8_t SECBTN[FM1ANX_BTN_COUNT] = { B_FX, B_SEL, B_ENV, B_LFO, B_EDIT, B_GLO, B_ARP };
         uint32_t lit = btn;
         if (ui.view == V_EDIT && ui.m.btn >= 0 && ui.m.btn < FM1ANX_BTN_COUNT) lit |= 1u << SECBTN[ui.m.btn];
+        if (pf.beat_ph < 0.16f) lit ^= 1u << B_SEL;      /* SEL blinks on the beat (lit: it goes dark on the beat) */
         if (ui.view == V_HOME) lit |= 1u << B_HOME;
         if (ui.vdirty || ui.view == V_STORE) lit |= 1u << B_SAVE;
         if (vbuf[vcur].common[0x50] & 1u) lit |= 1u << B_PLAY;
@@ -1076,9 +1077,10 @@ static void panel_strip(void)
         const char *cur = fm1anx_ui_page_name(ui.m.btn, ui.m.page);
         for (int i = 0; i < 8; i++) {
             int32_t x = 6 + (i & 3) * 58, y = 42 + (i >> 2) * 17;
-            int on = 0;
+            int on = 0, mine = fm1anx_ui_owner(kg[i]) == ui.m.btn;    /* under the button pressed: full colour */
             for (const char *a = kg[i], *b = cur; ; a++, b++) { if (*a != *b) break; if (!*a) { on = 1; break; } }
             uint16_t bg = k_grp_col[kc[i]].bg, fg = k_grp_col[kc[i]].fg;
+            if (!mine && !on) { bg = (uint16_t)((bg >> 2) & 0x39E7u); fg = (uint16_t)((fg >> 1) & 0x7BEFu); }   /* the rest dimmed */
             cv_rect(x, y, 54, 14, on ? RGB(255, 255, 255) : PANEL);
             cv_rect(x + 1, y + 1, 52, 12, bg);
             text_center(x + 30, y + 1, &FONT_T, kg[i], fg, 40);
@@ -1090,9 +1092,10 @@ static void panel_strip(void)
             int32_t x = 6 + (i % 3) * 77, y = 42 + (i / 3) * 17;
             uint16_t fg = k_grp_col[i >= FM1ANX_ROW_SEQ ? FM1ANX_GRP_MXS : FM1ANX_GRP_MXV].fg;
             int on = i == row;
+            if (!on && !fm1anx_ui_row_owned(ui.m.btn, i)) fg = (uint16_t)((fg >> 1) & 0x7BEFu);   /* not under this button */
             cv_rect(x, y, 73, 14, on ? fg : TRACK);
             cv_rect(x + 1, y + 1, 71, 12, RGB(20, 26, 34));
-            text_center(x + 40, y + 1, &FONT_T, mr[i], on ? fg : TXT_DIM, 60);
+            text_center(x + 40, y + 1, &FONT_T, mr[i], fg, 60);
             dot(x + 6, y + 7, 2, on ? LED_RED : RGB(60, 40, 40));
         }
     }

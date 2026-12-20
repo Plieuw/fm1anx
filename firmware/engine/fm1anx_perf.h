@@ -71,6 +71,7 @@ typedef struct {
     float wet_l[FM1ANX_BLOCK], wet_r[FM1ANX_BLOCK];
     uint32_t dry_w;
     int fx_m;
+    float beat_ph;                              /* 0..1 within the beat (the tempo light)*/
     uint32_t fx_quiet;                          /* samples of silence in and out of the effects (they rest after 1 s) */
 } fm1anx_perf_t;
 

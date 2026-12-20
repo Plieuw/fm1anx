@@ -3,10 +3,9 @@
  * Every menu page holds 8 knob settings, in two lists in the AN1x panel's order and colours: the knob parameter
  * groups (SYNC/FM, PEG/LFO, VCO1, VCO2, VCF, MIXER, VCA; ASSIGN = the QUICK knobs on HOME) and the Edit matrix rows
  * (VOICE SCENE SETUP, VOICE COMMON, VOICE FREE EG, VOICE ARPEGGIO/SEQ, SEQ EDIT/SETUP) as 8-setting pages.
- * A menu button opens its list at its own place (OSC: SYNC/FM, VCF: VCF, MOD: PEG/LFO, EDIT: SCENE SETUP,
- * FX: VARI EF, UTL: COMMON, ARP: ARP/SEQ); pressed again it steps on through the whole list.
+ * The FM-1's menu buttons share them out, a few pages each in the panel's order (fm1anx_ui.c, page_index).
  * The FM-1 has 4 pots (K1-K4), so a page has two halves: A = settings 1-4, B = settings 5-8.
- *   - menu button:          its place in its list; pressed again: next page of the list
+ *   - menu button:          its first page; pressed again: its next page
  *   - SELECT (+1 / -1):     A -> B -> next page A ... (and back)
  *   - K1-K4:                the 4 settings of the shown half, with pickup (no value jumps)
  * Platform independent: the platform layer feeds buttons/pots and draws the labels.
@@ -62,6 +61,8 @@ const char *fm1anx_ui_page_name(int btn, int page);
 int  fm1anx_ui_group(const fm1anx_ui_t *ui);        /* FM1ANX_GRP_* of the page shown */
 int  fm1anx_ui_row(const fm1anx_ui_t *ui);          /* FM1ANX_ROW_* (Edit matrix), -1 for a knob group */
 int  fm1anx_ui_is_matrix(const fm1anx_ui_t *ui);
+int  fm1anx_ui_owner(const char *page);
+int  fm1anx_ui_row_owned(int btn, int row);            /* the FM1ANX_BTN_* a page is under, -1: none */
 void fm1anx_ui_title(const fm1anx_ui_t *ui, char *out, int n);           /* "OSC VCO1  A 1/4  S1" */
 void fm1anx_ui_label(const fm1anx_ui_t *ui, int slot, char *name, char *val, int n);
 float fm1anx_ui_pickup_pos(const fm1anx_ui_t *ui, int k);                /* where pot k must go to pick up */
