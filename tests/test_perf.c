@@ -72,8 +72,54 @@ static void run(double sec)
 
 static int active_voices(void) { int n = 0; for (int i = 0; i < E.nvoices; i++) if (E.voice[i].gate) n++; return n; }
 
+static float silence_peak(double sec)
+{
+    float peak = 0.f;
+    int blocks = (int)(sec * SR / FM1ANX_BLOCK);
+    for (int b = 0; b < blocks; b++) {
+        fm1anx_perf_process(&PF, L, R, FM1ANX_BLOCK);
+        for (int i = 0; i < FM1ANX_BLOCK; i++) peak = fmaxf(peak, fmaxf(fabsf(L[i]), fabsf(R[i])));
+    }
+    return peak;
+}
+
+/* A released filter stops ticking. Reusing the voice must not replay its
+ * stale state when a muted sequencer note starts. Test single and mono
+ * unison stacks; the only allowed residual is the existing DAC hiss. */
+static void silent_seq_retrigger(void)
+{
+    for (int uni = 0; uni <= 1; uni++) {
+        an1x_voice_init(&P);
+        P.common[0x0C] = (uint8_t)uni;
+        for (int sc = 0; sc < 2; sc++) {
+            uint8_t *s = P.scene[sc];
+            s[AN1X_S_VOICE_MODE] = uni ? 1 : 0;
+            s[AN1X_S_RESONANCE] = 127; s[AN1X_S_VCF_CUTOFF] = 85; s[AN1X_S_AEG_R] = 0;
+        }
+        setup(); fm1anx_perf_note_on(&PF, 48, 100);
+        CHECK(silence_peak(0.7) > 0.02f, "prime the old resonant voice");
+        fm1anx_perf_note_off(&PF, 48); silence_peak(0.7);
+        for (int i = 0; i < E.nvoices; i++) CHECK(E.voice[i].aeg.stage == 0, "voice must be idle before reuse");
+        for (int sc = 0; sc < 2; sc++) {
+            uint8_t *s = P.scene[sc];
+            s[AN1X_S_VCO1_LEVEL] = s[AN1X_S_VCO2_LEVEL] = s[AN1X_S_RING] = s[AN1X_S_NOISE] = s[AN1X_S_VCA_FEEDBACK] = 0;
+            s[AN1X_S_RESONANCE] = 25;
+        }
+        P.common[0x50] = P.common[0x51] = 1; P.common[0x53] = 1;
+        for (int i = 0; i < 16; i++) { P.seq[6+i] = 48+i; P.seq[22+i] = 110; P.seq[38+i] = 32; }
+        fm1anx_perf_refresh(&PF); silence_peak(0.7);
+        uint32_t age = E.age;
+        fm1anx_perf_note_on(&PF, 48, 100);
+        float peak = silence_peak(1.0);
+        printf("silent SEQ after resonant %s reuse: peak %.8f\n", uni ? "unison" : "single voice", peak);
+        CHECK(E.age > age + 2, "sequencer actually retriggered");
+        CHECK(peak < 3e-5f, "silent sequencer replayed old filter/DC state (peak %.8f)", peak);
+    }
+}
+
 int main(void)
 {
+    silent_seq_retrigger();
     {   /* overload: the quietest voice fades in one block, the cap drops, held notes above it are released */
         an1x_voice_init(&P); setup();
         for (int k = 0; k < 10; k++) fm1anx_perf_note_on(&PF, 48 + k, 100);

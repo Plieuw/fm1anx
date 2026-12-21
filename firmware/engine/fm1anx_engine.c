@@ -623,7 +623,12 @@ static void voice_start(fm1anx_engine_t *e, fm1anx_voice_t *v, int note, int vel
         if (v->aeg.level < 1e-4f) {
             memset(&v->o1, 0, sizeof v->o1); memset(&v->o2, 0, sizeof v->o2);
             v->o1.fresh = v->o2.fresh = 1; v->cz1 = v->cz2 = 0.f; v->vb_age = 0;   /* the held sample from the wave at the phase */
-            v->fb = 0.f;
+            /* Idle voices are not ticked. A stale resonant filter or coupling
+             * capacitor would otherwise be frozen and re-excited by the next
+             * attack, even with every mixer source off. Reset only on a cold
+             * retrigger; keep the state of audible/legato voices. */
+            memset(&v->vcf, 0, sizeof v->vcf);
+            v->hpf = v->dc_x = v->dc_y = v->fb = 0.f;
             v->glide_freq = glide ? e->last_hz : target;
         }
     }

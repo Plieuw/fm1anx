@@ -47,3 +47,7 @@ attack 0 / decay 127 / sustain 0 / release 0 for the decay sweeps; the attack sw
 
 Tools used (local, not in the repo): spectral peak tracking per 0.5 s, harmonic-amplitude response with the
 saw's 1/k removed, and renders of the same settings through the engine for side-by-side numbers.
+
+## Silent sequencer / unison retrigger
+
+A user reported a modem-like tone following MASTER level, especially on Uni-Bass with oscillator levels and resonance off. A synthetic host test reproduced stale state from a released resonant voice: the VCF, HPF and DC-coupling states stopped ticking when the AEG went idle, but remained in memory. A new sequencer note could replay this state with no sources active. At 48 kHz, the regression in tests/test_perf.c measures a peak of 0.07556 (single voice) and 0.37778 (mono unison), reduced to 0.000022 (the existing modeled DAC hiss) by clearing those states at the existing cold retrigger boundary. Audible and legato voices retain their state. The original factory Uni-Bass patch and FM-1 analog output have not been independently retested.
