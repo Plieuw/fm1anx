@@ -305,6 +305,7 @@ static void qd_put(uint8_t *sc, int q, int r)
     if (k_qdef[q].w2) { r = clamp(r, 0, 255); b[0] = (uint8_t)(r >> 7); b[1] = (uint8_t)(r & 127); }
     else b[0] = (uint8_t)clamp(r, 0, k_qdef[q].list ? k_qdef[q].list - 1 : 127);
 }
+static int16_t qcc_pend[8] = { -1, -1, -1, -1, -1, -1, -1, -1 };
 static void quick_direct_set(int q, int v)
 {
     an1x_voice_t *vo = &vbuf[vcur];
@@ -313,10 +314,17 @@ static void quick_direct_set(int q, int v)
     int d = nr - qd_raw(vo->scene[sc], q);
     if (!d) return;
     for (int s = 0; s < 2; s++) qd_put(vo->scene[s], q, k_qdef[q].list ? nr : qd_raw(vo->scene[s], q) + d);
-    ui.vdirty = 1;
-    post(AEV_REFRESH, 0, 0, 0.f);
-    int cc = fm1anx_perf_cc_of(k_qdef[q].off);
-    if (cc > 0) plat_midi_send(0x0Bu | 0xB0u << 8 | (uint32_t)cc << 16 | (uint32_t)(v & 127) << 24, TO_USB | TO_BLE);
+    ui.vdirty = 1;                       /* the engine reads the scene every block: no refresh needed */
+    qcc_pend[q] = (int16_t)v;            /* the CC goes out with the next frame: the latest value, not every click */
+}
+static void quick_cc_flush(void)
+{
+    for (int q = 0; q < 8; q++) {
+        if (qcc_pend[q] < 0) continue;
+        int cc = fm1anx_perf_cc_of(k_qdef[q].off), v = qcc_pend[q];
+        qcc_pend[q] = -1;
+        if (cc > 0) plat_midi_send(0x0Bu | 0xB0u << 8 | (uint32_t)cc << 16 | (uint32_t)(v & 127) << 24, TO_USB | TO_BLE);
+    }
 }
 
 static void quick_follow(void)
@@ -407,10 +415,11 @@ static void randomize(void)
 
 static void list_close(void) { ui.list = 0; ui.ask_init = 0; ui.redraw = 1; }
 
+static uint8_t refresh_pend;
 static void edited(int flags)
 {
     if (flags & FM1ANX_UI_CHANGED) ui.vdirty = 1;
-    if (flags & FM1ANX_UI_REFRESH) post(AEV_REFRESH, 0, 0, 0.f);
+    if (flags & FM1ANX_UI_REFRESH) refresh_pend = 1;   /* gathered: one re-decode per 20 ms, not per click */
     if (flags) ui.redraw = 1;
 }
 
@@ -559,7 +568,7 @@ static void sysex_poll(void)
                 rcv_ch[anx_sx_buf[6] - 8u] = anx_sx_buf[7];      /* system: receive channel 1 / 2 (demo songs) */
             if (info.result == AN1X_OK && info.updated) {
                 memcpy(&vbuf[vcur], &anx_sx_voice, sizeof anx_sx_voice);
-                post(AEV_REFRESH, 0, 0, 0.f);
+                refresh_pend = 1;                        /* an editor's knob sweep: one re-decode per 20 ms */
                 ui.vdirty = 1;
                 ui.redraw = 1;
             }
@@ -2001,6 +2010,11 @@ void app_frame(void)
     if (ui.qfollow && render_has_taken()) { ui.qfollow = 0; quick_follow(); ui.redraw = 1; }
     if (!(ui.view == V_EDIT && fm1anx_ui_is_fedraw(&ui.m))) ui.m.fd.track = -1;   /* FE DRAW reads the track afresh */
     fd_sysex_poll(now);
+    quick_cc_flush();
+    {
+        static uint32_t refresh_at;
+        if (refresh_pend && now - refresh_at >= 20u) { refresh_pend = 0; refresh_at = now; post(AEV_REFRESH, 0, 0, 0.f); }
+    }
     sx_reply_next();
     sx_out_drain();
     if (pc_req && render_has_taken()) {                  /* program change */
