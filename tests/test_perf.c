@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "fm1anx_perf.h"
+#include "an1x_init.h"
 
 #define SR 48000
 static int fails;

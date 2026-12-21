@@ -895,6 +895,33 @@ typedef struct { float sr, isr, l1, l2, l2p, l2f, glide_k; } rctx_t;
 static block_p_t g_bset[3];
 static block_p_t g_vb[FM1ANX_MAX_VOICES];        /* per voice (matrix key / velocity / random) */
 static float g_scn[3][AN1X_SCENE_SIZE];
+static unsigned g_bvalid;
+static float g_bconfig[7];
+
+/* The scenes above contain the actual smoothed, modulated values, not the raw patch bytes.
+ * Reuse the derived coefficients only when those values and the calibration are unchanged.
+ * No extra per-voice storage; the same scene buffers already serve the layer/matrix paths. */
+static void shared_config(float sr)
+{
+    const float cfg[] = { sr, fm1anx_lvl_exp, fm1anx_vol_db, fm1anx_feg_oct,
+                          fm1anx_key_scale, fm1anx_cut_range, fm1anx_cut_pivot };
+    for (unsigned i = 0; i < sizeof cfg / sizeof cfg[0]; i++) {
+        if (g_bconfig[i] != cfg[i]) g_bvalid = 0;
+        g_bconfig[i] = cfg[i];
+    }
+}
+
+static void derive_shared(int idx, const float *scene, float sr)
+{
+    if (g_bvalid & (1u << idx)) {
+        int i = 0;
+        for (; i < SCN_USED; i++) if (scene[i] != g_scn[idx][i]) break;
+        if (i == SCN_USED) return;
+    }
+    derive(&g_bset[idx], scene, sr);
+    memcpy(g_scn[idx], scene, sizeof(float) * SCN_USED);
+    g_bvalid |= 1u << idx;
+}
 
 /* the voices first, first + step, ... into outl/outr (added); live: this call sets the screen's live values */
 static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *list, int cnt, float *outl, float *outr, int n, int live)
@@ -1035,9 +1062,10 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
     /* shared parameter sets: global morph, scene 1, scene 2 (dual / split layers) */
     block_p_t *bset = g_bset; float (*scn)[AN1X_SCENE_SIZE] = g_scn;
     slew_init();
+    shared_config(sr);
     build_scene(e, e->morph, e->s.v);
     slew(e, 0, e->s.v);
-    derive(&bset[0], e->s.v, sr);
+    derive_shared(0, e->s.v, sr);
     e->pan_s += (e->pan - e->pan_s) * 0.3f;
     const block_p_t *bg = &bset[0];
 
@@ -1064,7 +1092,13 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
         if (need[idx]) {
             if (e->morph == (float)(idx - 1)) {            /* the morph sits on this scene: the global set is it */
                 memcpy(scn[idx], e->s.v, sizeof(float) * SCN_USED); bset[idx] = bset[0]; e->sm_on[idx] = 0;
-            } else { build_scene(e, (float)(idx - 1), scn[idx]); slew(e, idx, scn[idx]); derive(&bset[idx], scn[idx], sr); }
+                g_bvalid |= 1u << idx;
+            } else {
+                float scene[SCN_USED];
+                build_scene(e, (float)(idx - 1), scene);
+                slew(e, idx, scene);
+                derive_shared(idx, scene, sr);
+            }
         }
 
     rctx_t c = { sr, isr, l1, l2, l2p, l2f, glide_k };
