@@ -68,6 +68,8 @@ tap HOME
 wait 30
 expect target 2
 spin K1 20
+# (the INIT voice routes no knob: QUICK K1 is its default, VCF Cutoff, moved +80)
+expect cutoff 127
 wait 30
 shot quick.png
 # arp on/off
@@ -93,7 +95,7 @@ expect cutoff 52
 spin PRESET -1
 wait 400
 expect voice 0
-expect cutoff 100
+expect cutoff 127
 # octave (the PRESET list closed first: in it OCT+ is the bank)
 wait 2200
 tap OCT+
@@ -104,4 +106,4 @@ reboot
 wait 800
 expect voice 0
 expect octave 1
-expect cutoff 100
+expect cutoff 127

@@ -280,6 +280,48 @@ static void settings_touch(void) { set_changed_at = plat_ms() | 1u; }
 static const int8_t MX_OFF[46] = { -1, -1, -1, -1, 0x03, 0x04, 0x07, -1, 0x0C, -1, 0x10, 0x11, 0x14, 0x18, 0x19,
     0x1A, 0x1B, 0x1C, -1, 0x21, 0x22, 0x23, 0x24, 0x25, -1, 0x29, 0x2A, 0x2B, 0x2C, 0x2D, 0x2E, 0x2F, 0x30, 0x31,
     0x33, 0x34, -1, 0x39, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x41, 0x42 };
+/* an assign knob the voice routes nowhere (it would sit at "Knob 64") gets the FM-1's own default: it moves these
+ * directly, in both scenes by the same step (scene 1 / 2 keep their difference), and sends their CC as the AN1x does */
+static const struct { uint8_t off, w2, list; const char *name; } k_qdef[8] = {
+    { AN1X_S_VCF_CUTOFF, 0, 0, "VCF Cutoff" }, { AN1X_S_RESONANCE, 0, 0, "Resonance" },
+    { AN1X_S_FEG_DEPTH, 1, 0, "FEG Depth" },   { AN1X_S_FEG_D, 0, 0, "FEG Decay" },
+    { AN1X_S_ALGORITHM, 0, 4, "Algorithm" },   { AN1X_S_SYNC_PITCH, 0, 0, "Sync Pitch" },
+    { AN1X_S_SYNC_DEPTH, 0, 0, "SyncPitDep" }, { AN1X_S_FM_DEPTH, 0, 0, "FM Depth" } };
+static int quick_direct(int q)
+{
+    int prm, depth; const char *n;
+    return !fm1anx_perf_knob_info(&pf, q + 1, &prm, &depth, &n);
+}
+static int qd_raw(const uint8_t *sc, int q)
+{
+    const uint8_t *b = sc + k_qdef[q].off;
+    return k_qdef[q].w2 ? (b[0] << 7) | b[1] : b[0];
+}
+static int qd_knob(const uint8_t *sc, int q)          /* the scene value as a 0..127 knob */
+{
+    int r = qd_raw(sc, q);
+    return k_qdef[q].w2 ? r >> 1 : k_qdef[q].list ? r * 127 / (k_qdef[q].list - 1) : r;
+}
+static void qd_put(uint8_t *sc, int q, int r)
+{
+    uint8_t *b = sc + k_qdef[q].off;
+    if (k_qdef[q].w2) { r = clamp(r, 0, 255); b[0] = (uint8_t)(r >> 7); b[1] = (uint8_t)(r & 127); }
+    else b[0] = (uint8_t)clamp(r, 0, k_qdef[q].list ? k_qdef[q].list - 1 : 127);
+}
+static void quick_direct_set(int q, int v)
+{
+    an1x_voice_t *vo = &vbuf[vcur];
+    int sc = ui.m.target == FM1ANX_EDIT_S2 ? 1 : 0;
+    int nr = k_qdef[q].w2 ? v * 2 : k_qdef[q].list ? (v * k_qdef[q].list) / 128 : v;
+    int d = nr - qd_raw(vo->scene[sc], q);
+    if (!d) return;
+    for (int s = 0; s < 2; s++) qd_put(vo->scene[s], q, k_qdef[q].list ? nr : qd_raw(vo->scene[s], q) + d);
+    ui.vdirty = 1;
+    post(AEV_REFRESH, 0, 0, 0.f);
+    int cc = fm1anx_perf_cc_of(k_qdef[q].off);
+    if (cc > 0) plat_midi_send(0x0Bu | 0xB0u << 8 | (uint32_t)cc << 16 | (uint32_t)(v & 127) << 24, TO_USB | TO_BLE);
+}
+
 static void quick_follow(void)
 {
     const an1x_voice_t *v = &vbuf[vcur];
@@ -288,6 +330,7 @@ static void quick_follow(void)
         int prm = 0, depth = 1;
         const char *n = 0;
         set.quick[q] = 64;
+        if (quick_direct(q)) { set.quick[q] = (uint8_t)qd_knob(v->scene[sc], q); continue; }
         if (fm1anx_perf_knob_info(&pf, q + 1, &prm, &depth, &n) && depth == 0 && prm > 0 && prm < 46 && MX_OFF[prm] >= 0)
             set.quick[q] = v->scene[sc][MX_OFF[prm]];
     }
@@ -888,7 +931,8 @@ static void input(void)
             int q = ui.qhalf * 4 + (int)k;
             ui.meter_slot = (int8_t)q; ui.meter_n = (int8_t)k; ui.meter_quick = 1; ui.meter_t = now | 1u;
             set.quick[q] = (uint8_t)clamp(set.quick[q] + enc_step(&ui.m, 0, e), 0, 127);
-            post(AEV_SRC, 0, FM1ANX_SRC_KNOB1 + q, set.quick[q] / 127.f);
+            if (quick_direct(q)) quick_direct_set(q, set.quick[q]);
+            else post(AEV_SRC, 0, FM1ANX_SRC_KNOB1 + q, set.quick[q] / 127.f);
             settings_touch();
             ui.redraw = 1;
         }
@@ -1228,7 +1272,7 @@ static void knob_label(int slot, char *name, char *val, int *has, fm1anx_slot_in
         int prm, depth; const char *n = 0;
         int q = slot;
         fm1anx_perf_knob_info(&pf, q + 1, &prm, &depth, &n);   /* (knobs 1..8) */
-        fm1anx_snprintf(name, 24, "%s", n ? n : "Knob");
+        fm1anx_snprintf(name, 24, "%s", quick_direct(q) ? k_qdef[q].name : n ? n : "Knob");
         int_text(set.quick[q], val);
         *qv = set.quick[q];
     }
