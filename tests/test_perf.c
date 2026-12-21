@@ -73,6 +73,17 @@ static int active_voices(void) { int n = 0; for (int i = 0; i < E.nvoices; i++) 
 
 int main(void)
 {
+    {   /* overload: the quietest voice fades in one block, the cap drops, held notes above it are released */
+        an1x_voice_init(&P); setup();
+        for (int k = 0; k < 10; k++) fm1anx_perf_note_on(&PF, 48 + k, 100);
+        run(0.2);
+        int on0 = 0; for (int i = 0; i < E.nvoices; i++) on0 += E.voice[i].aeg.stage != 0;
+        fm1anx_shed(&E, 5); run(0.01);
+        int on1 = 0; for (int i = 0; i < E.nvoices; i++) on1 += E.voice[i].aeg.stage != 0;
+        CHECK(E.cap == 9 && on1 < on0, "shed: cap %d, voices %d -> %d", E.cap, on0, on1);
+        float mx = 0.f; for (int i = 1; i < FM1ANX_BLOCK; i++) { float d = fabsf(L[i] - L[i - 1]); if (d > mx) mx = d; }
+        CHECK(mx < 0.2f, "shed: no click (%.3f)", mx);
+    }
     /* 1. arp Up Oct1, 1/16 at 120 BPM: C E G repeating, 8 notes per second */
     base_patch(); P.common[0x50] = 1; P.common[0x51] = 0; P.common[0x52] = 0; setup();
     nlog = 0;

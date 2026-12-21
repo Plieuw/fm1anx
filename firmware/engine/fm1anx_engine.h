@@ -50,7 +50,8 @@ typedef struct {
     float    hpf, fb;            /* HPF state, VCA feedback sample */
     float    dc_x, dc_y;         /* DC cut after the mixer (AC coupling) */
     float    cz1, cz2;           /* oscillator top lift (polyBLEP-4 droop), two samples back */
-    uint8_t  vb_age;             /* blocks until its own parameter set is derived again */
+    uint8_t  vb_age;
+    uint8_t  kill;               /* fade out over this block, then free (overload, no click) */             /* blocks until its own parameter set is derived again */
     fm1anx_env_t aeg, feg;
     uint32_t noise;              /* own noise generator: the voices may render on two cores */
 } fm1anx_voice_t;
@@ -75,6 +76,7 @@ typedef struct {
     uint32_t noise;
     uint32_t age;
     int nvoices;
+    int cap;                     /* voices new notes may take (an overload lowers it; the rest fade out) */
     fm1anx_voice_t voice[FM1ANX_MAX_VOICES];
     int8_t held[16]; int nheld;  /* key stack for mono/legato */
     float out_gain;
@@ -119,5 +121,8 @@ void fm1anx_set_post(fm1anx_engine_t *e, void (*post)(void *ctx), void *ctx);
 void fm1anx_render(fm1anx_engine_t *e, float *out, int n);
 /* Render stereo (layer pan / unison spread). */
 void fm1anx_render_stereo(fm1anx_engine_t *e, float *outl, float *outr, int n);
+
+/* an overload: the quietest voice fades out in one block, new notes get one voice less (down to `floor`) */
+void fm1anx_shed(fm1anx_engine_t *e, int floor);
 
 #endif

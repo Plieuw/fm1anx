@@ -143,9 +143,10 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     float pk = 0.f;
     midi_in();
     events();
-    if (overload) {                      /* shed a voice (10 -> 5 at most): a dropped voice beats a dropout */
+    if (overload) {                      /* an overload: the quietest voice fades out (one block, no click), new notes
+                                          * get one voice less (10 -> 5 at most, back with the next voice) */
         overload = 0;
-        if (eng.nvoices > 5) { eng.nvoices--; eng.voice[eng.nvoices].note = -1; eng.voice[eng.nvoices].gate = 0; }
+        fm1anx_shed(&eng, 5);
     }
     if (n > APP_BLOCK) n = APP_BLOCK;
     fm1anx_perf_process(&pf, blk_l, blk_r, (int)n);
@@ -1081,10 +1082,15 @@ static void arc(int32_t cx, int32_t cy, int32_t r, int32_t th, float t0, float t
     t0 = fm_clampf(t0, 0.f, 1.f); t1 = fm_clampf(t1, 0.f, 1.f);
     float fcx = (float)cx + 0.5f, fcy = (float)cy + 0.5f, ri = (float)r - 0.5f, ro = (float)(r + th) - 0.5f;
     int32_t R = r + th + 1;
-    for (int32_t y = cy - R; y <= cy + R; y++)
-        for (int32_t x = cx - R; x <= cx + R; x++) {
-            float dx = (float)x + 0.5f - fcx, dy = (float)y + 0.5f - fcy, d2 = dx * dx + dy * dy;
-            if (d2 < (ri - 1.f) * (ri - 1.f) || d2 > (ro + 1.f) * (ro + 1.f)) continue;
+    float ro1 = (ro + 1.f) * (ro + 1.f), ri1 = ri > 1.f ? (ri - 1.f) * (ri - 1.f) : 0.f;
+    for (int32_t y = cy - R; y <= cy + R; y++) {
+        float dyc = (float)y + 0.5f - fcy, dy2 = dyc * dyc;
+        if (dy2 > ro1) continue;
+        int32_t xo = (int32_t)fm_sqrtf(ro1 - dy2) + 1, xi = dy2 < ri1 ? (int32_t)fm_sqrtf(ri1 - dy2) - 1 : -1;
+        for (int32_t x = cx - xo; x <= cx + xo; x++) {
+            if (xi > 0 && x > cx - xi && x < cx + xi) { x = cx + xi - 1; continue; }   /* the hole: skip it */
+            float dx = (float)x + 0.5f - fcx, dy = dyc, d2 = dx * dx + dy * dy;
+            if (d2 < ri1 || d2 > ro1) continue;
             float d = fm_sqrtf(d2), a = cov((d - ri) + 0.5f) * cov((ro - d) + 0.5f);
             if (a <= 0.f) continue;
             float an = fast_atan2(dy, dx) - 2.35619449f;
@@ -1095,6 +1101,7 @@ static void arc(int32_t cx, int32_t cy, int32_t r, int32_t th, float t0, float t
             a *= cov((t - t0) * len + 0.5f) * cov((t1 - t) * len + 0.5f);
             px_mix(x, y, c, a);
         }
+    }
 }
 
 static void arc_pointf(int32_t cx, int32_t cy, float r, float t, float *x, float *y)

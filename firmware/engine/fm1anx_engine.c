@@ -638,7 +638,22 @@ void fm1anx_init(fm1anx_engine_t *e, float sample_rate, int voices)
     e->layer_only = -1;
 }
 
-void fm1anx_set_patch(fm1anx_engine_t *e, const an1x_voice_t *patch) { e->patch = patch; }
+void fm1anx_set_patch(fm1anx_engine_t *e, const an1x_voice_t *patch) { e->patch = patch; e->cap = e->nvoices; }
+
+void fm1anx_shed(fm1anx_engine_t *e, int floor)
+{
+    int cap = e->cap > 0 && e->cap < e->nvoices ? e->cap : e->nvoices;
+    if (cap > floor) e->cap = cap - 1;
+    fm1anx_voice_t *q = 0;                             /* the quietest sounding voice (released first) */
+    for (int i = 0; i < e->nvoices; i++) {
+        fm1anx_voice_t *v = &e->voice[i];
+        if (v->aeg.stage == 0 || v->kill) continue;
+        if (!q || (!v->gate && q->gate) || (v->gate == q->gate && v->aeg.level < q->aeg.level)) q = v;
+    }
+    if (q) q->kill = 1;
+    for (int i = e->cap; i < e->nvoices; i++)          /* voices above the cap: released, they fade with their R */
+        if (e->voice[i].gate) { e->voice[i].gate = 0; if (e->voice[i].aeg.stage) e->voice[i].aeg.stage = 4; }
+}
 void fm1anx_set_morph(fm1anx_engine_t *e, float m) { e->morph = clampf(m, 0.f, 1.f); }
 
 static int mode_of(const fm1anx_engine_t *e)
@@ -731,9 +746,10 @@ void fm1anx_note_on(fm1anx_engine_t *e, int note, int vel)
     uint32_t stack_age = ++e->age;
     for (int k = 0; k < st.n; k++) {
         fm1anx_voice_t *pick = 0;
-        for (int i = 0; i < e->nvoices; i++)             /* free voice */
+        int cap = e->cap > 0 && e->cap < e->nvoices ? e->cap : e->nvoices;
+        for (int i = 0; i < cap; i++)                    /* free voice */
             if (e->voice[i].aeg.stage == 0) { pick = &e->voice[i]; break; }
-        if (!pick) for (int i = 0; i < e->nvoices; i++) {/* steal: released first, then oldest */
+        if (!pick) for (int i = 0; i < cap; i++) {      /* steal: released first, then oldest */
             fm1anx_voice_t *v = &e->voice[i];
             if (v->age == stack_age && v->gate) continue;   /* never steal from this same stack */
             if (!pick || (!v->gate && pick->gate) || (v->gate == pick->gate && v->age < pick->age)) pick = v;
@@ -967,7 +983,9 @@ static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *li
 
         /* envelopes at control rate: AEG ramps linearly across the block, FEG and PEG step once a block (the cutoff
          * and pitch are block-rate anyway) */
-        float a0 = v->aeg.level, a1 = eg_block(&v->aeg, &b.aeg, n), da = (a1 - a0) / (float)n, a = a0;
+        float a0 = v->aeg.level, a1 = eg_block(&v->aeg, &b.aeg, n), da, a = a0;
+        if (v->kill) { a1 = 0.f; v->aeg.level = 0.f; v->aeg.stage = 0; v->kill = 0; v->gate = 0; v->note = -1; }
+        da = (a1 - a0) / (float)n;
         eg_block(&v->feg, &b.feg, n);
         v->peg *= pow_n(1.f - b.peg_coef, n);
         vloop_t L = { pp, b.noise > 0.f, b.ring > 0.f, b.v1.level, b.v2.level, b.feedback, b.ring, b.noise,
