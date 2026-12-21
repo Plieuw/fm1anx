@@ -40,7 +40,8 @@ typedef struct {
     uint32_t age;
     float    freq, glide_freq;   /* target pitch, current (portamento) pitch */
     int8_t   layer;              /* -1 follows the morph, 0 = scene 1, 1 = scene 2 (dual / split) */
-    float    vco1_ratio, pan;    /* note-on unison multiplier for VCO1, stereo pan -1..1 */
+    float    vco1_ratio, pan;    /* cached VCO1 multiplier, normalized stereo position */
+    float    detune_pos;         /* fraction of total VCO1 spread (-0.5..0.5) */
     float    rnd;                /* per-note random value -1..1 (matrix "key random") */
     float    lfo_t;              /* seconds since note-on (LFO1 delay) */
     uint32_t subph;              /* VCO1 sub-octave phase (FM source "VCO1-sub") */
@@ -110,6 +111,7 @@ typedef struct {
 
 void fm1anx_init(fm1anx_engine_t *e, float sample_rate, int voices);
 void fm1anx_set_patch(fm1anx_engine_t *e, const an1x_voice_t *patch);
+void fm1anx_set_spread(fm1anx_engine_t *e, float semitones, float width);
 void fm1anx_set_morph(fm1anx_engine_t *e, float morph);      /* 0..1 (mod wheel) */
 void fm1anx_note_on(fm1anx_engine_t *e, int note, int velocity);
 void fm1anx_note_off(fm1anx_engine_t *e, int note);

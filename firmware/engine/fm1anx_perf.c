@@ -296,11 +296,21 @@ static void decode_patch(fm1anx_perf_t *pf, const an1x_voice_t *patch, int keep_
     if (pf->fx) { fm1anx_fx_from_patch(pf->fx, patch); pf->fx_base_dly = pf->fx->s.dly_return; pf->fx_base_rev = pf->fx->s.rev_return; }
 
     /* layer (0x0B-0x0F), tempo (0x10-0x11), split (0x12), portamento switch (0x13) */
-    if (!keep_play) { pf->morph = c[0x0B] == 2 ? 1.f : 0.f; fm1anx_set_morph(e, pf->morph); } /* 1 sc1, 2 sc2, 3 control */
+    if (!keep_play) {
+        /* Fixed scenes recall an endpoint. Scene Control retains the live position.
+         * Recall must not trigger Dirct assignments. */
+        if (c[0x0B] == 1 || c[0x0B] == 2) pf->morph = c[0x0B] == 2 ? 1.f : 0.f;
+        if (pf->scene_cc == 1) {
+            pf->cc_val[1] = (uint8_t)(pf->morph * 127.f + 0.5f);
+            pf->src[FM1ANX_SRC_MW - FM1ANX_SRC_AT] = pf->morph;
+        }
+        fm1anx_set_morph(e, pf->morph);
+    }
     e->layer_mode = c[0x0C] <= 5 ? c[0x0C] : 0;
     e->pan_mode = c[0x0D] <= 2 ? c[0x0D] : 0;
-    e->layer_pan = clampf(c[0x0E] / 32.f, 0.f, 1.f);            /* separation */
-    e->separation = c[0x0F] * 0.015f;                           /* unison detune 0..32 (estimate: 1.5 cent/step) */
+    if (!keep_play) e->pan_flip = 0;
+    fm1anx_set_spread(e, clampf(c[0x0F], 0.f, 32.f) * 0.015f,
+                      clampf(c[0x0E] / 32.f, 0.f, 1.f)); /* 1.5 cents/step estimated */
     int tempo = (c[0x10] << 7) | c[0x11];
     pf->bpm = tempo >= 40 && tempo <= 240 ? (float)tempo : 120.f; /* 39 = MIDI clock */
     pf->split_note = e->split_note = c[0x12];
@@ -439,17 +449,21 @@ static void cc_input(fm1anx_perf_t *pf, int cc, int value)
     if (cc == 13) pf->moved[FM1ANX_SRC_RBNX] = 1;
     if (cc == 64) pf->moved[FM1ANX_SRC_FS] = 1;
     float v = value / 127.f;
+    if (cc == pf->scene_cc) {
+        pf->morph = v;
+        pf->moved[FM1ANX_SRC_SCENE] = 1;
+        fm1anx_set_morph(pf->e, v);
+    }
     if (cc >= 41 && cc <= 48) {          /* the 8 assignable knobs (system defaults: CC 41-48, Data List) */
         int s = FM1ANX_SRC_KNOB1 + (cc - 41);
         pf->src[s - FM1ANX_SRC_AT] = v; pf->moved[s] = 1;
         return;
     }
-    if (cc == pf->scene_cc) fm1anx_perf_set_morph(pf, v);       /* scene control (default CC1) */
     switch (cc) {
     case 1:  pf->src[FM1ANX_SRC_MW - FM1ANX_SRC_AT] = v; return;
     case 4:  pf->src[FM1ANX_SRC_FC - FM1ANX_SRC_AT] = v; return;
     case 7:  pf->src[FM1ANX_SRC_FV - FM1ANX_SRC_AT] = v; return;
-    case 10: pf->e->pan = (value - 64) / 64.f; return;
+    case 10: return; /* combine CC10 with the matrix in each block */
     case 11: pf->e->vol = v; return;
     case 12: pf->src[FM1ANX_SRC_RBNZ - FM1ANX_SRC_AT] = v; return;
     case 13: pf->src[FM1ANX_SRC_RBNX - FM1ANX_SRC_AT] = v; return;
@@ -475,9 +489,17 @@ void fm1anx_perf_pitchbend(fm1anx_perf_t *pf, int value14)
     pf->moved[FM1ANX_SRC_PB] = 1;
 }
 void fm1anx_perf_aftertouch(fm1anx_perf_t *pf, int value) { pf->src[0] = value / 127.f; pf->moved[FM1ANX_SRC_AT] = 1; }
-void fm1anx_perf_set_morph(fm1anx_perf_t *pf, float m) { pf->morph = clampf(m, 0.f, 1.f); fm1anx_set_morph(pf->e, pf->morph); }
+void fm1anx_perf_set_morph(fm1anx_perf_t *pf, float m)
+{
+    m = clampf(m, 0.f, 1.f);
+    if (pf->scene_cc == 1) { cc_input(pf, 1, (int)(m * 127.f + 0.5f)); return; }
+    pf->morph = m;
+    pf->moved[FM1ANX_SRC_SCENE] = 1;
+    fm1anx_set_morph(pf->e, m);
+}
 void fm1anx_perf_set_source(fm1anx_perf_t *pf, int src, float v)
 {
+    if (src == FM1ANX_SRC_MW) { cc_input(pf, 1, (int)(clampf(v, 0.f, 1.f) * 127.f + 0.5f)); return; }
     if (src >= FM1ANX_SRC_AT && src < FM1ANX_SRC_END) { pf->src[src - FM1ANX_SRC_AT] = v; pf->moved[src] = 1; }
 }
 
@@ -649,6 +671,10 @@ static void modulate(fm1anx_perf_t *pf, int n)
     }
     e->tune_semis = tune;
     e->vol = clampf(1.f + vol, 0.f, 1.5f);
+    if (pf->moved[10]) {
+        int offset = (int)pf->cc_val[10] - 64;
+        pan += offset / (offset > 0 ? 63.f : 64.f);
+    }
     e->pan = clampf(pan, -1.f, 1.f);
     if (pf->fx) {
         pf->fx->s.dly_return = clampf(pf->fx_base_dly + dly, 0.f, 1.f);

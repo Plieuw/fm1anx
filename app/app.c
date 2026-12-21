@@ -52,10 +52,11 @@ static settings_t set;
 static uint32_t set_changed_at;          /* settings saved a while after the last change (flash wear) */
 
 /* --------------------------------------------------------- render events --- */
-enum { AEV_ON, AEV_OFF, AEV_PATCH, AEV_REFRESH, AEV_MORPH, AEV_SRC, AEV_AT, AEV_PANIC, AEV_CC };
+enum { AEV_ON, AEV_OFF, AEV_PATCH, AEV_REFRESH, AEV_SRC, AEV_AT, AEV_PANIC, AEV_CC };
 typedef struct { uint8_t t; uint8_t a; int16_t b; float f; } ev_t;
 #define EVQ 64u
 static ev_t evq[EVQ];
+static volatile uint32_t wheel_live;
 static volatile uint32_t ev_w, ev_r, ev_done;   /* ev_done: events the render has taken (patch handover) */
 
 static void post(uint8_t t, int a, int b, float f)      /* main loop only */
@@ -84,7 +85,6 @@ static void events(void)                 /* render */
         case AEV_OFF:     fm1anx_perf_note_off(&pf, e->a); break;
         case AEV_PATCH:   all_notes_off(); fm1anx_perf_set_patch(&pf, &vbuf[e->a & 1]); break;
         case AEV_REFRESH: fm1anx_perf_refresh(&pf); break;
-        case AEV_MORPH:   fm1anx_perf_set_morph(&pf, e->f); break;
         case AEV_SRC:     fm1anx_perf_set_source(&pf, e->b, e->f); break;
         case AEV_AT:      fm1anx_perf_aftertouch(&pf, e->a); break;
         case AEV_CC:      fm1anx_perf_cc(&pf, e->a, e->b); break;
@@ -92,6 +92,7 @@ static void events(void)                 /* render */
         }
     }
     ev_r = r;
+    wheel_live = pf.cc_val[1];
     ev_done = r;
 }
 
@@ -247,7 +248,7 @@ static struct {
     uint32_t meter_t;
     int store_to;
     uint8_t vdirty;                      /* edit buffer differs from its slot */
-    float morph; int morph_i;            /* ALGO = SCENE: 0..64 */
+    int wheel;                           /* ALGO and MIDI CC1, 0..127 */
     char msg[2][24]; uint32_t msg_until;
     uint32_t keys, btn, oct_both_t, rec_t;
     uint8_t prs[NKEYS], at_last;
@@ -369,12 +370,7 @@ static void voice_load(uint32_t idx)
     ui.has_undo = 0;
     ui.qfollow = 1;
     settings_touch();
-    {                                    /* the voice decides scene 1 / 2 / control: the knob follows */
-        uint8_t ss = vbuf[nb].common[0x0B];
-        ui.morph_i = ss == 2 ? 64 : ss == 1 ? 0 : ui.morph_i;
-        ui.morph = (float)ui.morph_i / 64.f;
-        if (ss == 3 || ss == 0) post(AEV_MORPH, 0, 0, ui.morph);
-    }
+    /* The render thread recalls the scene and publishes its wheel position. */
     ui.redraw = 1;
 }
 
@@ -665,11 +661,8 @@ void app_init(void)
     fm1anx_perf_set_patch(&pf, &vbuf[0]);
     fm1anx_ui_init(&ui.m, &vbuf[0]);
     an1x_sysex_rx_init(&anx_sx_rx, anx_sx_buf, sizeof anx_sx_buf);
-    {
-        uint8_t ss = vbuf[0].common[0x0B];
-        ui.morph_i = ss == 2 ? 64 : 0;
-        ui.morph = (float)ui.morph_i / 64.f;
-    }
+    wheel_live = pf.cc_val[1];
+    ui.wheel = (int)wheel_live;
     quick_follow();
 }
 
@@ -907,11 +900,14 @@ static void input(void)
         else ui.qhalf ^= 1;
         ui.redraw = 1;
     }
-    if ((e = plat_enc(EN_ALGO)) != 0) {  /* SCENE: morph scene 1 <-> 2 */
-        ui.morph_i = clamp(ui.morph_i + e, 0, 64);
-        ui.morph = (float)ui.morph_i / 64.f;
-        post(AEV_MORPH, 0, 0, ui.morph);
-        ui.redraw = 1;
+    if ((e = plat_enc(EN_ALGO)) != 0) {
+        int v = clamp(ui.wheel + 2 * e, 0, 127);
+        if (v != ui.wheel) {
+            ui.wheel = v;
+            post(AEV_CC, 1, v, 0.f);
+            plat_midi_send(0x0Bu | 0xB0u << 8 | 1u << 16 | (uint32_t)v << 24, TO_USB | TO_BLE);
+            ui.redraw = 1;
+        }
     }
     if ((e = plat_enc(EN_PRESET)) != 0) {
         int n = (int)(BANK_A_N + BANK_B_N);
@@ -1210,7 +1206,7 @@ static void big_knob(int32_t cx, int32_t cy, int n, int slot, const char *label,
         arc(cx, cy, R, 4, from, base, knob_ring);
         if (quick_v < 0 && k->scene && !k->list && k->s1 != k->s2) {   /* what the scenes do: S1 blue .. S2 green, */
             float x, y;                                                  /* the morph between them white */
-            float a = knob_t(k, (float)k->s1), b = knob_t(k, (float)k->s2), m = ui.morph_i / 64.f;
+            float a = knob_t(k, (float)k->s1), b = knob_t(k, (float)k->s2), m = ui.wheel / 127.f;
             arc(cx, cy, R + 6, 1, a < b ? a : b, a < b ? b : a, RGB(70, 92, 124));
             arc_pointf(cx, cy, R + 6.5f, a, &x, &y); aa_disc(x, y, 2.f, AN_LBLUE, 1.f);
             arc_pointf(cx, cy, R + 6.5f, b, &x, &y); aa_disc(x, y, 2.f, MOD_GRN, 1.f);
@@ -1818,7 +1814,7 @@ static const uint8_t k_morph_off[16] = {
 static void morph_graph(int32_t x0, int32_t y0, int32_t w, int32_t h)
 {
     const uint8_t *s1 = vbuf[vcur].scene[0], *s2 = vbuf[vcur].scene[1];
-    float m = (float)ui.morph_i / 64.f, yb = (float)(y0 + h) - 3.f, H = (float)h - 7.f, step = (float)(w - 1) / 15.f;
+    float m = (float)ui.wheel / 127.f, yb = (float)(y0 + h) - 3.f, H = (float)h - 7.f, step = (float)(w - 1) / 15.f;
     static const struct { int a, b, g; } band[4] = { { 0, 3, FM1ANX_GRP_VCO }, { 4, 7, FM1ANX_GRP_VCF }, { 8, 11, FM1ANX_GRP_VCF }, { 12, 15, FM1ANX_GRP_VCA } };
     graph_frame((float)x0, (float)y0, (float)w, (float)h);
     for (int b = 0; b < 4; b++) {                                /* the panel sections behind */
@@ -1842,7 +1838,7 @@ static void morph_graph(int32_t x0, int32_t y0, int32_t w, int32_t h)
         float x = (float)x0 + 0.5f + (float)k * step, y = yb - (v1[k] + (v2[k] - v1[k]) * m) * H;
         aa_disc(x, y, 1.8f, G_WHITE, 1.f);
     }
-    { char b[16]; fm1anx_snprintf(b, (int)sizeof b, "MORPH %d%s", ui.morph_i * 100 / 64, "%"); glabel(x0 + 5, y0 + 2, b, G_TXT); }
+    { char b[16]; fm1anx_snprintf(b, (int)sizeof b, "MW/MORPH %d%s", (ui.wheel * 100 + 63) / 127, "%"); glabel(x0 + 5, y0 + 2, b, G_TXT); }
 }
 
 /* the pages that draw a graph in the small knobs' row (the other half is a SELECT away) */
@@ -1891,7 +1887,7 @@ static uint32_t graph_sig(int gp, uint32_t now)
     const uint8_t *c = vbuf[vcur].common, *sc = edit_scene();
     for (int i = 0x1A; i < 0x68; i++) h = (h ^ c[i]) * 16777619u;
     for (int i = 0; i < 0x44; i++) h = (h ^ sc[i]) * 16777619u;
-    h = (h ^ (uint32_t)ui.morph_i) * 16777619u;
+    h = (h ^ (uint32_t)ui.wheel) * 16777619u;
     h = (h ^ (uint32_t)ui.m.fe_track) * 16777619u;
     h = (h ^ (uint32_t)ui.m.target) * 16777619u;
     int moving = 0;
@@ -1924,9 +1920,9 @@ static void draw_lower(void)
     if (ui.view == V_EDIT) panel_strip(); else {
     /* SCENE: the morph as a macro slider, scene 1 blue to scene 2 green */
     {
-        int32_t x0 = 34, w = 172, px = x0 + ui.morph_i * w / 64;
-        cv_text(6, 48, &FONT_XS, "S1", ui.morph_i == 0 ? AN_LBLUE : TXT_DIM);
-        cv_text(214, 48, &FONT_XS, "S2", ui.morph_i == 64 ? MOD_GRN : TXT_DIM);
+        int32_t x0 = 34, w = 172, px = x0 + ui.wheel * w / 127;
+        cv_text(6, 48, &FONT_XS, "S1", ui.wheel == 0 ? AN_LBLUE : TXT_DIM);
+        cv_text(214, 48, &FONT_XS, "S2", ui.wheel == 127 ? MOD_GRN : TXT_DIM);
         cv_rect(x0, 54, w, 4, TRACK);
         for (int32_t x = x0; x < px; x++) {
             int32_t f = (x - x0) * 255 / (w ? w : 1);
@@ -2027,6 +2023,10 @@ void app_frame(void)
     static int32_t last_peak;
     static uint32_t last_ble;
     uint32_t now = plat_ms();
+    if (render_has_taken()) {
+        int v = (int)wheel_live;
+        if (v != ui.wheel) { ui.wheel = v; ui.redraw = 1; }
+    }
     input();
     sysex_poll();
     speak();
@@ -2118,7 +2118,7 @@ int app_expect(const char *what, int *got)
     else if (!strcmp(what, "view")) *got = ui.view;
     else if (!strcmp(what, "page")) *got = ui.m.btn * 100 + ui.m.page * 10 + ui.m.half;
     else if (!strcmp(what, "target")) *got = ui.m.target;
-    else if (!strcmp(what, "morph")) *got = ui.morph_i;
+    else if (!strcmp(what, "morph")) *got = (ui.wheel * 64 + 63) / 127;
     else if (!strcmp(what, "sound")) *got = signal_peak_q > 20;
     else if (!strcmp(what, "output_sound")) *got = peak_q > 20;
     else if (!strcmp(what, "cutoff")) *got = vbuf[vcur].scene[0][AN1X_S_VCF_CUTOFF];

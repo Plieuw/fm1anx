@@ -236,6 +236,19 @@ int main(void)
     CHECK(active_voices() == 2, "unison voices %d", active_voices());
     CHECK(E.voice[0].vco1_ratio < 1.f && E.voice[1].vco1_ratio > 1.f && fabsf(E.voice[0].vco1_ratio * E.voice[1].vco1_ratio - 1.f) < 1e-5f, "unison detune");
     CHECK(E.voice[0].pan == -E.voice[1].pan && E.voice[0].pan != 0.f, "unison pan");
+    P.common[0x0F] = P.common[0x0E] = 0; fm1anx_perf_refresh(&PF);
+    CHECK(E.voice[0].vco1_ratio == 1.f && E.layer_pan == 0.f, "held stack collapses");
+    P.common[0x0F] = 10; P.common[0x0E] = 32; fm1anx_perf_refresh(&PF);
+    CHECK(E.voice[0].vco1_ratio < 1.f && E.layer_pan == 1.f, "held stack widens");
+    base_patch(); P.common[0x0D] = 1; P.common[0x0E] = 32; setup();
+    for (int i = 0; i < 3; i++) {
+        fm1anx_perf_note_on(&PF, 60+i, 100); run(.01);
+        CHECK(E.voice[i].pan == (i == 0 ? -1.f : i == 1 ? 1.f : 0.f), "alternate L R C");
+    }
+    fm1anx_perf_cc(&PF, 10, 127); run(.05);
+    CHECK(E.pan == 1.f, "CC10 persists right");
+    fm1anx_perf_cc(&PF, 10, 0); run(.05);
+    CHECK(E.pan == -1.f, "CC10 persists left");
     /* unison in mono: 5 voices a note; dual unison: in poly a dual, in mono 5 a scene */
     base_patch(); P.common[0x0C] = 1; P.scene[0][AN1X_S_VOICE_MODE] = P.scene[1][AN1X_S_VOICE_MODE] = 1; setup();
     fm1anx_perf_note_on(&PF, 60, 100); run(0.05);
@@ -255,6 +268,7 @@ int main(void)
     fm1anx_perf_note_on(&PF, 48, 100); fm1anx_perf_note_on(&PF, 72, 100); run(0.02);
     int l48 = -9, l72 = -9;
     for (int i = 0; i < E.nvoices; i++) { if (E.voice[i].note == 48) l48 = E.voice[i].layer; if (E.voice[i].note == 72) l72 = E.voice[i].layer; }
+    CHECK(E.voice[0].pan == -1.f && E.voice[1].pan == 1.f, "split separates scenes");
     CHECK(l48 == 0 && l72 == 1, "split layers %d %d", l48, l72);
 
     /* 7. Free EG: track 1 -> VCF cutoff (param 43), ramp 128..255 over 1 bar, loop forward */
@@ -279,6 +293,28 @@ int main(void)
     setup(); fm1anx_perf_set_source(&PF, FM1ANX_SRC_KNOB1 + 4, 1.f); run(0.01);
     printf("matrix MW->cutoff: %.1f\n", E.mod[AN1X_S_VCF_CUTOFF]);
     CHECK(fabsf(E.mod[AN1X_S_VCF_CUTOFF] - 40.f) < 0.5f, "matrix amount");
+
+    /* ALGO, CC1 and the named MW source share a position and matrix response. */
+    base_patch();
+    for (int sc = 0; sc < 2; sc++) {
+        P.scene[sc][AN1X_S_MATRIX] = sc ? FM1ANX_SRC_MW : 1;
+        P.scene[sc][AN1X_S_MATRIX + 1] = 34;
+        P.scene[sc][AN1X_S_MATRIX + 2] = 84;
+    }
+    setup();
+    fm1anx_perf_set_morph(&PF, 73.f / 127.f); run(0.01);
+    float cutoff = E.mod[AN1X_S_VCF_CUTOFF];
+    CHECK(PF.cc_val[1] == 73 && PF.moved[1] && PF.moved[FM1ANX_SRC_MW] && fabsf(cutoff - 40.f * 73.f / 127.f) < .001f, "local wheel matrix");
+    fm1anx_perf_set_source(&PF, FM1ANX_SRC_MW, 1.f);
+    CHECK(E.morph == 1.f && PF.cc_val[1] == 127, "MW drives scene 2");
+    fm1anx_perf_cc(&PF, 1, 73); run(0.01);
+    CHECK(E.morph == 73.f / 127.f && fabsf(E.mod[AN1X_S_VCF_CUTOFF] - cutoff) < .001f, "MIDI matches ALGO");
+    P.common[0x0B] = 3; fm1anx_perf_set_patch(&PF, &P);
+    CHECK(E.morph == 73.f / 127.f && !PF.moved[1] && !PF.moved[FM1ANX_SRC_MW], "recall without Dirct");
+    P.common[0x0B] = 2; fm1anx_perf_set_patch(&PF, &P);
+    CHECK(PF.cc_val[1] == 127 && E.morph == 1.f, "scene endpoint");
+    PF.scene_cc = 4; fm1anx_perf_cc(&PF, 1, 0);
+    CHECK(E.morph == 1.f && PF.cc_val[1] == 0, "independent assigned controller");
 
     /* 8b. direct control: knob 5 -> VCF cutoff at depth 0 ("Dirct"): inactive until moved, then absolute */
     base_patch(); P.scene[0][AN1X_S_MATRIX + 0] = 111; P.scene[0][AN1X_S_MATRIX + 1] = 34; P.scene[0][AN1X_S_MATRIX + 2] = 64;

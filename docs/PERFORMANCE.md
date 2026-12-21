@@ -59,7 +59,7 @@ plus the AN1x scene CCs (9 poly mode, 14–37 LFO/VCO/sync/PEG/FM, 39 noise, 50�
 - **Arp:** steps at the subdivide and tempo. Hold latches the chord until a new chord after release. Keyboard mode chord&normal lets the keys sound as well.
   Types 15–29: the AN1x's own patterns are not in the firmware text. **The patterns in fm1anx are new, written in the spirit of the names.**
 - **Step SEQ:** base unit, length and loop type (fwd/back/alt A/alt B) from the pattern. Note-shift: keys left of the split transpose (relative to C3), keys to the right play normally. Swing and gate time are play effects of the SEQ. Gate above one step overlaps the next note. The CC lane acts as an incoming CC.
-- **Layers:** unison = 2 voices per note, dual = scene 1 + scene 2 layered (each with its own sound), dual unison = 4, split = scene 1 below / scene 2 from the split point. Stereo through layer pan.
+- **Layers:** Unison uses two voices in poly and five in mono/legato. Dual and Split Unison stack five voices per active scene in mono/legato and fall back to Dual and Split in poly. Detune affects VCO1 only. Detune and Separate update held notes.
 - **Portamento** in the log domain, from the last note played (poly and mono).
 - **Free EG:** 4 tracks × 192 steps (128 = centre), length in bars or seconds, loop off/fwd/fwd-half/alt/alt-half, keyboard track, scene switch per track.
 - **MIDI:** CC1 MW, CC4 FC, CC5 portamento time, CC7/11 volume, CC10 pan, CC16–19 + 80–83 knobs 1–8, CC64 sustain, CC65 portamento, CC120/123 all off. Other CCs as parameter edits via the parameter list. Pitch bend ±2 semitones, aftertouch as a source. Tempo from MIDI clock when it is running.
@@ -108,3 +108,13 @@ Per the owner's manual and Data List (common 0x53 in step-SEQ mode):
 | Length | 1/2..8 bars at the voice tempo, or 1.0..16.0 s | same |
 | Key Track | -64..+63, C3 = base length; positive shortens higher notes | same; scale (an octave per octave at the ends) not documented, estimate |
 | SceneSw | off, scene 1, scene 2, both | same; while morphing a scene-1 track fades with scene 1 |
+
+### Mod wheel and Scene Control on FM1
+
+ALGO and MIDI CC1 share one 7-bit position. ALGO moves two MIDI units per click and sends CC1 on channel 1 over USB and BLE. Incoming CC1 updates the display without echo. The same movement drives the scene blend and any CC1, MW or Scene matrix routes, so a voice may change several parameters at once. Scene 1 and 2 recall the corresponding endpoint. Scene Control retains the position. Recall alone does not activate Dirct routes or send MIDI.
+
+Check with CC1 = 73, then one clockwise ALGO click. Expect CC1 = 75 and a continuous change on the S1–S2 slider. Check both endpoints with CC1 = 0 and 127.
+
+### Stereo checks
+
+With Pan off, Separate spreads Unison voices or separates the scenes in Dual and Split. Alternate cycles left, right, center. Random picks a position per note. The order and random distribution are implementation choices (AN1x manual p. 76). CC10 adds a persistent pan offset for the current voice. Test dry with Separate 32 and CC10 centered. At A4 with Detune 10 the estimated 1.5 cents per step gives about 3.81 Hz between the outer VCO1 frequencies. This is a firmware prediction awaiting hardware calibration.
