@@ -280,18 +280,15 @@ static void settings_touch(void) { set_changed_at = plat_ms() | 1u; }
 static const int8_t MX_OFF[46] = { -1, -1, -1, -1, 0x03, 0x04, 0x07, -1, 0x0C, -1, 0x10, 0x11, 0x14, 0x18, 0x19,
     0x1A, 0x1B, 0x1C, -1, 0x21, 0x22, 0x23, 0x24, 0x25, -1, 0x29, 0x2A, 0x2B, 0x2C, 0x2D, 0x2E, 0x2F, 0x30, 0x31,
     0x33, 0x34, -1, 0x39, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x41, 0x42 };
-/* an assign knob the voice routes nowhere (it would sit at "Knob 64") gets the FM-1's own default: it moves these
- * directly, in both scenes by the same step (scene 1 / 2 keep their difference), and sends their CC as the AN1x does */
+/* the 8 assign knobs (QUICK) are the FM-1's own on every voice: they move these directly, in both scenes by the same
+ * step (scene 1 / 2 keep their difference), and send their CC as the AN1x does. The voice's data stays as it was: its
+ * matrix still answers knob CCs 41-48 from outside (an AN1x, AN1x Edit, a DAW) */
 static const struct { uint8_t off, w2, list; const char *name; } k_qdef[8] = {
     { AN1X_S_VCF_CUTOFF, 0, 0, "VCF Cutoff" }, { AN1X_S_RESONANCE, 0, 0, "Resonance" },
     { AN1X_S_FEG_DEPTH, 1, 0, "FEG Depth" },   { AN1X_S_FEG_D, 0, 0, "FEG Decay" },
     { AN1X_S_ALGORITHM, 0, 4, "Algorithm" },   { AN1X_S_SYNC_PITCH, 0, 0, "Sync Pitch" },
     { AN1X_S_SYNC_DEPTH, 0, 0, "SyncPitDep" }, { AN1X_S_FM_DEPTH, 0, 0, "FM Depth" } };
-static int quick_direct(int q)
-{
-    int prm, depth; const char *n;
-    return !fm1anx_perf_knob_info(&pf, q + 1, &prm, &depth, &n);
-}
+static int quick_direct(int q) { (void)q; return 1; }
 static int qd_raw(const uint8_t *sc, int q)
 {
     const uint8_t *b = sc + k_qdef[q].off;
