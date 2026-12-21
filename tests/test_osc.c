@@ -49,6 +49,70 @@ static double alias_db(float hz)           /* worst non-harmonic bin below 16 kH
     return 20 * log10(worst / peak + 1e-30);
 }
 
+/* Coherent 44.1 kHz oscillator measurement: the fundamental is an exact
+ * odd FFT bin, so foldback products do not hide under window leakage.
+ * The existing three-tap oscillator lift is included in the magnitude. */
+static double coherent_alias(int wave, int k, float pw, float ratio)
+{
+    enum { M = 65536 };
+    static double re[M], im[M];
+    const float sr = 44100.f, hz = (float)k * sr / M;
+    fm1anx_osc_t o = {0};
+    wave_desc_t w = wave_desc(wave, pw);
+    int32_t inc = hz_inc(hz * (ratio > 0.f ? ratio : 1.f), 1.f / sr);
+    int32_t master = ratio > 0.f ? hz_inc(hz, 1.f / sr) : 0;
+    float inv = 1.f / fabsf((float)inc);
+    o.prev = o.p2 = wave_value(&w, 0);
+    for (int i = -M; i < M; i++) {
+        float sample = osc_tick(&o, &w, inc, inv, master);
+        if (i >= 0) { re[i] = sample; im[i] = 0.; }
+    }
+    for (unsigned i = 1, j = 0; i < M; i++) {
+        unsigned bit = M >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) { double t = re[i]; re[i] = re[j]; re[j] = t; }
+    }
+    for (int len = 2; len <= M; len *= 2) {
+        double wr = cos(-2. * M_PI / len), wi = sin(-2. * M_PI / len);
+        for (int i = 0; i < M; i += len) {
+            double cr = 1., ci = 0.;
+            for (int j = 0; j < len / 2; j++) {
+                int a = i + j, b = a + len / 2;
+                double r = cr * re[b] - ci * im[b], v = cr * im[b] + ci * re[b];
+                re[b] = re[a] - r; im[b] = im[a] - v;
+                re[a] += r; im[a] += v;
+                double t = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = t;
+            }
+        }
+    }
+    double peak = 0., worst = 0.;
+    for (int i = 1; i < M / 2; i++) {
+        double f = (double)i * sr / M;
+        if (f < 20.) continue;
+        if (f > 16000.) break;
+        double lift = 1.298 - 0.298 * cos(2. * M_PI * i / M);
+        double p = (re[i] * re[i] + im[i] * im[i]) * lift * lift;
+        if (i % k == 0) { if (p > peak) peak = p; }
+        else if (p > worst) worst = p;
+    }
+    return 10. * log10(worst / peak + 1e-30);
+}
+
+static void test_alias_profile(void)
+{
+    double saw = coherent_alias(0, 389, 0.5f, 0.f);
+    double pulse = coherent_alias(1, 655, 0.1f, 0.f);
+    double sync = coherent_alias(0, 655, 0.5f, 2.37f);
+    double high_sync = coherent_alias(0, 2245, 0.5f, 12.7f);
+    printf("44.1 kHz alias profile: saw %.1f, narrow pulse %.1f, sync %.1f, high sync %.1f dB\n",
+           saw, pulse, sync, high_sync);
+    CHECK(saw > -72. && saw < -58., "plain saw alias balance %.1f", saw);
+    CHECK(pulse > -49. && pulse < -37., "narrow pulse alias balance %.1f", pulse);
+    CHECK(sync > -48. && sync < -34., "sync alias balance %.1f", sync);
+    CHECK(high_sync > -22. && high_sync < -8., "high sync alias balance %.1f", high_sync);
+}
+
 static void stats_dc(const char *name, float lo, float hi, double dc_max)
 {
     double mean = 0; float mn = 1e9f, mx = -1e9f; int finite = 1;
@@ -128,6 +192,7 @@ static void test_scene_cache(void)
 int main(void)
 {
     bl_init();
+    test_alias_profile();
     test_scene_cache();
     /* 1997-DSP aliasing on purpose (AN1x: ~-60 dB on a C4 saw): bounded, not absent.
      * 1510 Hz is not a divisor of 48 kHz, so the aliases do not fall on harmonics. */

@@ -298,18 +298,13 @@ static float lfo1_shape(int w, float ph, float sh, float sh2)
 
 static float rnd_bip(uint32_t *r) { *r = *r * 1664525u + 1013904223u; return (float)(int32_t)*r * (1.f / 2147483648.f); }
 
-/* --- oscillator: BLIT-SWS, 1996/97 DSP style ---------------------------------
- * After Stilson & Smith, "Alias-Free Digital Synthesis of Classic Analog Waveforms"
- * (ICMC 1996): every waveform is piecewise linear = a constant slope plus jumps.
- * Each jump is written as a band-limited impulse (Blackman-windowed sinc from a
- * table, 16 taps x 32 fractional phases, nearest phase: a short table like the
- * DSPs of the time could afford), and the impulse train is run through a leaky
- * integrator. The phase is a 32-bit integer accumulator, so linear FM through
- * zero and hard sync behave like on an integer DSP.
+/* --- oscillator: bounded 1997-style aliasing --------------------------------
+ * Original implementation: 32-bit phase, piecewise-linear waveforms and a
+ * short polynomial correction at ordinary edges. Saw keeps its four-sample
+ * correction. Narrow pulse edges blend in a shorter, two-sample correction;
+ * hard sync deliberately retains part of its discontinuity. No oversampling,
+ * injected noise, or attempt to remove every foldback product.
  */
-/* oscillators: naive waveforms with 2-point polyBLEP at every jump (Valimaki & Huovilainen 2007), one sample
- * of delay. Cheaper than the BLIT-SWS it replaces (no 16-tap impulses, no integrator); the AN1x aliases audibly,
- * and so does this, a little more than before at the top. */
 static void bl_init(void) { }
 
 /* waveform as slope (per full cycle) + up to two jumps at phase positions, plus an optional slope change at
@@ -321,7 +316,7 @@ static void bl_init(void) { }
  *   saw2   saw plus a second jump 0.4x the size, at (PW - 50 %): plain saw at PW 50 %, an octave-up
  *          double saw at the extremes (-3.8 dB); fits within 0.7 dB over a full PW sweep
  *   mix    saw + 0.65 x pulse(PW), +1.9 dB over the saw at PW 50 %; fits a full PWM sweep within 0.6 dB */
-typedef struct { float slope; int n; uint32_t pos[2]; float jump[2]; uint32_t tw; float a1, a2, twf; float mean; int tri; } wave_desc_t;
+typedef struct { float slope; int n; uint32_t pos[2]; float jump[2]; uint32_t tw; float a1, a2, twf; float mean; int tri; float pulse_blep; } wave_desc_t;
 
 /* the waveform's mean (constant for a block: wave_desc sets it once) */
 static float wave_mean(const wave_desc_t *w)
@@ -344,7 +339,9 @@ static wave_desc_t wave_desc(int wave, float pw)
     memset(&w, 0, sizeof w);
     switch (wave) {
     case 0:  w.slope = -2.f; w.n = 1; w.jump[0] = 2.f; break;                        /* saw (falling) */
-    case 1:  w.slope = 0.f; w.n = 2; w.pos[1] = pwp; w.jump[0] = 2.f; w.jump[1] = -2.f; break;   /* pulse */
+    case 1:  /* narrower pulse -> smoothly shorten the edge kernel, not a PWM threshold */
+             w.pulse_blep = 0.35f * clampf((0.5f - fminf(pw, 1.f - pw)) * 2.5f, 0.f, 1.f);
+             w.slope = 0.f; w.n = 2; w.pos[1] = pwp; w.jump[0] = 2.f; w.jump[1] = -2.f; break;   /* pulse */
     case 2:  w.slope = -2.f; w.n = 2; w.jump[0] = 2.f / 1.4f; w.jump[1] = 0.8f / 1.4f;  /* saw2 */
              w.pos[1] = pwp - 0x80000000u; break;
     case 3: { const float G = 0.606f, c = 0.65f;                                      /* mix */
@@ -385,33 +382,47 @@ static inline __attribute__((always_inline)) float wave_value(const wave_desc_t 
     return r;
 }
 
-/* hard-sync reset: written as a plain step (not band-limited), as on the AN1x, whose sync aliases heavily */
-/* a jump J crossed d of a sample ago (0..1): the residual before it goes to the held sample, after it to cur */
-static inline __attribute__((always_inline)) void pb_jump(fm1anx_osc_t *o, float J, float d, float *cur)
+/* A step J crossed d of a sample ago. The four-point integrated cubic
+ * B-spline residual keeps a two-sample delay. For narrow pulses blend
+ * the triangular (two-point) residual at the same alignment. */
+static inline __attribute__((always_inline)) void pb_jump(fm1anx_osc_t *o, float J, float d, float *cur, float short_mix)
 {
-    /* a step of J, d of a sample before the current sample: the integrated cubic B-spline (4 samples) minus the step,
-     * on the samples at d-2, d-1, d, d+1 (~-60 dB aliasing where the 2-point one gave ~-40) */
     float e = 1.f - d, d2 = d * d, e2 = e * e, x = d - 1.f, x2 = x * x;
+    float j2 = 0.f;
+    if (short_mix > 0.f) { j2 = J * short_mix; J *= 1.f - short_mix; }
     o->p2   += J * (d2 * d2 * (1.f / 24.f));
     o->prev += J * (0.5f + x * (2.f / 3.f) - x2 * x * (1.f / 3.f) - x2 * x2 * 0.125f);
     *cur    += J * (-0.5f + d * (2.f / 3.f) - d2 * d * (1.f / 3.f) + d2 * d2 * 0.125f);
     o->nxt  -= J * (e2 * e2 * (1.f / 24.f));
+    if (short_mix > 0.f) {
+        o->prev += j2 * (0.5f * d2);
+        *cur    -= j2 * (0.5f * e2);
+    }
 }
 
-/* the jumps crossed going from `old` by signed increment `inc` (inv = 1 / |inc|) */
-static inline __attribute__((always_inline)) void pb_events(fm1anx_osc_t *o, const wave_desc_t *w, uint32_t old, int32_t inc, float inv, float *cur)
+/* Natural jumps in a full sample or either subspan of a sync reset. Offset
+ * is how long ago that span ended; signed increments also support reverse FM. */
+static inline __attribute__((always_inline)) void pb_events(fm1anx_osc_t *o, const wave_desc_t *w, uint32_t old, int32_t inc, float inv, float offset, float *cur)
 {
     if (inc > 0) {
         uint32_t ainc = (uint32_t)inc;
         for (int i = 0; i < w->n; i++) {
-            uint32_t d = w->pos[i] - old - 1u;            /* steps until crossing (mod 2^32) */
-            if (d < ainc) pb_jump(o, w->jump[i], (float)(ainc - 1u - d) * inv, cur);
+            uint32_t d = w->pos[i] - old - 1u;
+            if (d < ainc) {
+                float frac = (float)(ainc - 1u - d) * inv;
+                if (offset > 0.f) frac = fminf(offset + frac, 1.f);
+                pb_jump(o, w->jump[i], frac, cur, w->pulse_blep);
+            }
         }
     } else if (inc < 0) {
         uint32_t ainc = 0u - (uint32_t)inc;
         for (int i = 0; i < w->n; i++) {
-            uint32_t d = old - w->pos[i];                 /* going backwards: jump reversed */
-            if (d < ainc) pb_jump(o, -w->jump[i], (float)(ainc - d) * inv, cur);
+            uint32_t d = old - w->pos[i];
+            if (d < ainc) {
+                float frac = (float)(ainc - d) * inv;
+                if (offset > 0.f) frac = fminf(offset + frac, 1.f);
+                pb_jump(o, -w->jump[i], frac, cur, w->pulse_blep);
+            }
         }
     }
 }
@@ -436,29 +447,26 @@ static inline __attribute__((always_inline)) float osc_tick(fm1anx_osc_t *o, con
         o->phase_m += (uint32_t)sync_inc;
         if (o->phase_m < om) {                         /* the master wrapped: reset */
             float fa = (float)o->phase_m / (float)(uint32_t)sync_inc;   /* fraction of a sample ago */
-            uint32_t pre = old + (uint32_t)((float)inc * (1.f - fa));
-            int32_t after = (int32_t)((float)inc * fa);
+            int32_t after = (int32_t)((float)inc * fa), before = inc - after;
+            uint32_t pre = old + (uint32_t)before;
             o->phase = (uint32_t)after;
             c = wave_value(w, o->phase) + o->nxt; o->nxt = 0.f;
-            if (inc > 0) {                             /* jumps before the reset */
-                uint32_t span = (uint32_t)(inc - after);
-                for (int k = 0; k < w->n; k++) {
-                    uint32_t d = w->pos[k] - old - 1u;
-                    if (d < span) pb_jump(o, w->jump[k], fminf(fa + (float)(span - 1u - d) * inv, 1.f), &c);
-                }
-            }
-            pb_jump(o, wave_value(w, 0) - wave_value(w, pre), fa, &c);   /* the reset itself */
-            if (after > 0)                             /* jumps after it */
-                for (int k = 0; k < w->n; k++) {
-                    uint32_t d = w->pos[k] - 1u;
-                    if (w->pos[k] && d < (uint32_t)after) pb_jump(o, w->jump[k], (float)((uint32_t)after - 1u - d) * inv, &c);
-                }
+            pb_events(o, w, old, before, inv, fa, &c);
+
+            /* A hard-sync reset is not an ordinary band-limited edge.
+             * Keep most of the raw jump at musical slave rates; increase
+             * correction near Nyquist to avoid an abrupt alias-dominated top.
+             * Provisional calibration, not Yamaha microcode. */
+            float rate = fabsf((float)inc) * (1.f / 4294967296.f);
+            float correction = 0.25f + 0.5f * clampf((rate - 0.10f) * 4.f, 0.f, 1.f);
+            pb_jump(o, (wave_value(w, 0) - wave_value(w, pre)) * correction, fa, &c, w->pulse_blep);
+            pb_events(o, w, 0u, after, inv, 0.f, &c);
             return pb_out(o, c);
         }
     }
     o->phase += (uint32_t)inc;
     c = wave_value(w, o->phase) + o->nxt; o->nxt = 0.f;
-    pb_events(o, w, old, inc, inv, &c);
+    pb_events(o, w, old, inc, inv, 0.f, &c);
     return pb_out(o, c);
 }
 
