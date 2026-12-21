@@ -473,9 +473,16 @@ static inline __attribute__((always_inline)) float osc_tick(fm1anx_osc_t *o, con
 /* the per-sample oscillator section of a voice for one pair (VCO2 the FM source, VCO1 with sync/FM, edge) */
 typedef struct {
     wave_desc_t w1, w2; edge_t ed1, ed2;
-    int32_t inc1, inc2, incm; float inv1, inv2, fm_k, fm_slow, sub_inc;
+    int32_t inc1, inc2, incm; float inv1, inv2, fm_k, fm_slow, sub_inc, fm_norm;
     int fm_src2, fm_to_slave, fm_to_master, sync;
 } pair_p_t;
+/* Edge is a loudness/shape control, not a second FM depth control. Keep the
+ * audio tap untouched; use the bounded oscillator control tap for FM. */
+static inline float fm_tap_norm(float nominal_peak) { return 1.f / fmaxf(1.f, nominal_peak); }
+static inline __attribute__((always_inline)) float fm_control(float sample, float norm)
+{
+    return 0.5f * (clampf(sample * norm, -1.f, 1.f) + 1.f);
+}
 static inline __attribute__((always_inline)) void osc_pair(const pair_p_t *p, fm1anx_osc_t *o1, fm1anx_osc_t *o2, uint32_t *subph, float *s1o, float *s2o)
 {
     float s2 = osc_tick(o2, &p->w2, p->inc2, p->inv2, 0);
@@ -486,8 +493,8 @@ static inline __attribute__((always_inline)) void osc_pair(const pair_p_t *p, fm
      * unipolar (0..1) on the AN1x: FM depth also raises the carrier pitch (recorded: 264 -> 538 Hz over a sweep) */
     float fmod;
     switch (p->fm_src2) {
-    case 0:  fmod = 0.5f * (o2->last + 1.f); break;
-    case 1:  fmod = 0.5f * (o1->last + 1.f); break;
+    case 0:  fmod = fm_control(o2->last, p->fm_norm); break;
+    case 1:  fmod = fm_control(o1->last, p->fm_norm); break;
     case 2:  *subph += (uint32_t)(int32_t)p->sub_inc; fmod = (*subph & 0x80000000u) ? 0.f : 1.f; break;
     default: fmod = p->fm_slow; break;
     }
@@ -842,9 +849,23 @@ static inline float mod_src(int src, float peg, float feg, float l1, float l2, f
 }
 
 /* the per-sample part of a voice (in RAM on the device: FM1ANX_HOT) */
+/* Saturation in the external VCA loop reduces the incremental gain of
+ * the resonant ladder. Preserve the existing linear/low-resonance response.
+ * Provisional curve: calibration found resonance suppression at res +102,
+ * feedback 105; exact drive dependence has not been measured. */
+static inline __attribute__((always_inline)) float vcf_feedback_tick(fm1anx_vcf_t *f, float mix, const vcf_coef_t *c, int type, float fb_drive)
+{
+    vcf_coef_t driven = *c;
+    if (type <= 1 && fb_drive > 0.f && driven.k > 2.8f) {
+        float damp = fb_drive * clampf((fabsf(mix) - 2.f) * (1.f / 3.f), 0.f, 1.f);
+        driven.k -= (driven.k - 2.8f) * damp;
+    }
+    return vcf_tick(f, mix * 0.8f, &driven, type);
+}
+
 typedef struct {
     pair_p_t pp; int noisy, ringy;
-    float lv1, lv2, fbk, ring, noise, hpf_g; vcf_coef_t vc; int vcf_type;
+    float lv1, lv2, fbk, ring, noise, hpf_g, fb_drive; vcf_coef_t vc; int vcf_type;
     float amp, gl, gr, a0, da, mk, mc;
     int att; float ca, a1;                       /* a fast attack this block: per sample, then to a1 */
 } vloop_t;
@@ -876,7 +897,7 @@ FM1ANX_HOT static void voice_loop(fm1anx_voice_t *v, const vloop_t *L, float *ou
         /* HPF (one-pole) */
         if (L->hpf_g > 0.f) { v->hpf += (mix - v->hpf) * L->hpf_g; mix -= v->hpf; }
 
-        float y = vcf_tick(&v->vcf, mix * 0.8f, &L->vc, L->vcf_type);
+        float y = vcf_feedback_tick(&v->vcf, mix, &L->vc, L->vcf_type, L->fb_drive);
 
         if (att) {                                     /* the attack's own curve, sample by sample */
             a += (1.25f - a) * L->ca;
@@ -1008,9 +1029,16 @@ static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *li
         if (ed2.sw > 0.f) ed2.sg *= wave_fund(&w2);
         if (v->o1.fresh) { v->o1.prev = v->o1.p2 = wave_value(&w1, v->o1.phase); v->o1.nxt = 0.f; v->o1.fresh = 0; }
         if (v->o2.fresh) { v->o2.prev = v->o2.p2 = wave_value(&w2, v->o2.phase); v->o2.nxt = 0.f; v->o2.fresh = 0; }
+        /* The sine at Edge 0 is boosted on the audio path. Normalize the FM
+         * tap by its nominal boosted fundamental, without changing its DC offset. */
+        float fm_norm = 1.f;
+        if (b.fm_src2 <= 1 && fm_k != 0.f) {
+            float peak = b.fm_src2 == 0 ? ed2.sg : ed1.sg;
+            fm_norm = fm_tap_norm(peak);
+        }
         float inv1 = inc1 ? 1.f / fabsf((float)inc1) : 0.f, inv2 = inc2 ? 1.f / fabsf((float)inc2) : 0.f;
 
-        pair_p_t pp = { w1, w2, ed1, ed2, inc1, inc2, incm, inv1, inv2, fm_k, fm_slow, sub_inc,
+        pair_p_t pp = { w1, w2, ed1, ed2, inc1, inc2, incm, inv1, inv2, fm_k, fm_slow, sub_inc, fm_norm,
                         b.fm_src2, fm_to_slave, fm_to_master, b.alg >= 1 };
 
         /* envelopes at control rate: AEG ramps linearly across the block, FEG and PEG step once a block (the cutoff
@@ -1022,7 +1050,7 @@ static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *li
         eg_block(&v->feg, &b.feg, n);
         v->peg *= pow_n(1.f - b.peg_coef, n);
         vloop_t L = { pp, b.noise > 0.f, b.ring > 0.f, b.v1.level, b.v2.level, b.feedback, b.ring, b.noise,
-                      hpf_g, vc, b.vcf_type, amp, gl, gr, a, da, fm1anx_mix_k, fm1anx_mix_c, att, b.aeg.ca, a1 };
+                      hpf_g, clampf((b.feedback - 0.6f) * 2.5f, 0.f, 1.f), vc, b.vcf_type, amp, gl, gr, a, da, fm1anx_mix_k, fm1anx_mix_c, att, b.aeg.ca, a1 };
         FM1ANX_FAR(voice_loop)(v, &L, outl, outr, n);
         if (v->aeg.stage == 0) { v->note = -1; v->gate = 0; }
         /* denormal guard (see fm1anx_fx.c) */

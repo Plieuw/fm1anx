@@ -34,8 +34,8 @@ attack 0 / decay 127 / sustain 0 / release 0 for the decay sweeps; the attack sw
 
 ## Still different / open
 
-- Res +102 together with strong VCA feedback: ours keeps self-oscillating inside the feedback loop; on the AN1x the
-  saturation suppresses the resonance. At res 0 the feedback behaviour matches.
+- Res +102 together with strong VCA feedback: the previous build kept self-oscillating in the external feedback loop, whereas the AN1x recordings show suppression with saturation. The new provisional ladder correction reduces resonant feedback progressively under simultaneous high external feedback and internal drive; zero-feedback and zero-resonance test cases are sample-equivalent. A 44.1 kHz synthetic loop at cutoff 1 kHz, resonance +102 and VCA feedback 105 produces internal RMS 4.693 → 1.850. Exact interaction and Slapper's patch settings still require controlled A/B recordings.
+- FM: the audible Edge boost formerly entered the unipolar oscillator FM tap unchecked. In particular Edge 0 on a saw yields a sinusoid with peak 1.753, which made the old control extend outside 0–1. Normalize the tap by its nominal boosted fundamental and bound it to 0–1; keep the oscillator's audio level, signed linear frequency-increment FM, and average pitch shift. The depth law, source waveform details and pitch scaling remain provisional, not DX7 phase modulation.
 - Factory presets come out 5–13 dB quieter and somewhat darker than the recordings (WarmPoly, PolyTen, Sweep&S/H); Init voices match. Suspects: filter types other than LPF24 (LPF12/LPF18 not measured), FEG sustain curve, unison stacking.
 - AEG sustain: aeg_ (from Init, sustain 64) gives level^1.8, now used; the preset level gap is therefore elsewhere.
 - Sustain level curve: linear assumed.

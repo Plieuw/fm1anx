@@ -99,6 +99,39 @@ static double coherent_alias(int wave, int k, float pw, float ratio)
     return 10. * log10(worst / peak + 1e-30);
 }
 
+/* Edge 0 on a saw is a boosted sine. The audible oscillator keeps its
+ * boost, but the control signal must remain a smooth unipolar sine. */
+static void test_fm_edge_tap(void)
+{
+    edge_init();
+    vco_p_t v = {0};
+    const float sr = 44100.f;
+    pair_p_t p = {0};
+    p.w1 = p.w2 = wave_desc(0, 0.5f);
+    p.ed1 = edge_setup(&v, 261.63f, sr);
+    p.ed2 = edge_setup(&v, 523.26f, sr);
+    p.ed2.sg *= wave_fund(&p.w2);
+    p.fm_norm = fm_tap_norm(p.ed2.sg);
+    p.inc1 = hz_inc(261.63f, 1.f / sr); p.inc2 = hz_inc(523.26f, 1.f / sr);
+    p.inv1 = 1.f / p.inc1; p.inv2 = 1.f / p.inc2;
+    p.fm_k = 0.7f * p.inc2; p.fm_to_slave = 1;
+    fm1anx_osc_t o1 = {0}, o2 = {0}; uint32_t sub = 0;
+    double step_sum = 0.; float pk = 0.f, min = 1.f, max = 0.f;
+    for (int i = 0; i < 44100; i++) {
+        float x, mod; uint32_t before = o1.phase;
+        osc_pair(&p, &o1, &o2, &sub, &x, &mod);
+        float tap = fm_control(mod, p.fm_norm);
+        CHECK(tap >= 0.f && tap <= 1.f, "FM tap outside unipolar range");
+        min = fminf(min, tap); max = fmaxf(max, tap); pk = fmaxf(pk, fabsf(mod));
+        step_sum += (double)(uint32_t)(o1.phase - before);
+    }
+    double mean = step_sum / 44100.;
+    double expected = p.inc1 + 0.5 * p.fm_k;
+    printf("FM sine tap: audio peak %.3f, control %.3f..%.3f, mean increment error %.3f%%\n", pk, min, max, 100. * (mean / expected - 1.));
+    CHECK(pk > 1.5f && min < 0.01f && max > 0.99f && fabs(mean / expected - 1.) < 0.002, "boosted sine/control separation");
+    CHECK(fm_control(-0.5f, 1.f) == 0.25f && fm_control(0.5f, 1.f) == 0.75f, "plain saw FM unchanged within nominal range");
+}
+
 static void test_alias_profile(void)
 {
     double saw = coherent_alias(0, 389, 0.5f, 0.f);
@@ -193,6 +226,7 @@ int main(void)
 {
     bl_init();
     test_alias_profile();
+    test_fm_edge_tap();
     test_scene_cache();
     /* 1997-DSP aliasing on purpose (AN1x: ~-60 dB on a C4 saw): bounded, not absent.
      * 1510 Hz is not a divisor of 48 kHz, so the aliases do not fall on harmonics. */

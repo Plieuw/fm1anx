@@ -59,10 +59,36 @@ static void filter_test(void)
     printf("all six VCF types: hot-input sweep finite (largest internal peak %.3f)\n", (double)peak);
 }
 
+/* Model the real external feedback path using a controlled sine input.
+ * At strong VCA feedback and max resonance, saturation should suppress the
+ * unwanted resonant loop; at zero external feedback the response is exact. */
+static double feedback_rms(float res, float feedback, int driven)
+{
+    fm1anx_vcf_t v = {0}; vcf_coef_t c = vcf_coefs(1000.f, res, 44100.f, 0);
+    float last = 0.f, dx = 0.f, dy = 0.f; double sum = 0.;
+    for (int i = 0; i < 44100; i++) {
+        float in = 0.6f * sinf(i * (2.f * PI_F * 261.63f / 44100.f)) + last * feedback;
+        float raw = in - dx + 0.9987f * dy; dx = in; dy = raw;
+        float mix = fm1anx_dsp_knee(raw, 6.f, 10.f);
+        last = driven ? vcf_feedback_tick(&v, mix, &c, 0, clampf((feedback - 0.6f) * 2.5f, 0.f, 1.f)) : vcf_tick(&v, mix * 0.8f, &c, 0);
+        if (i >= 22050) sum += (double)last * last;
+    }
+    return sqrt(sum / 22050.);
+}
+static void feedback_test(void)
+{
+    double before = feedback_rms(1.f, 105.f * 1.2f / 127.f, 0), after = feedback_rms(1.f, 105.f * 1.2f / 127.f, 1);
+    printf("VCF +102/VCA feedback 105: internal rms %.3f -> %.3f\n", before, after);
+    CHECK(after < before * 0.7 && after > 0.5, "resonant feedback suppression without muting");
+    CHECK(feedback_rms(1.f, 0.f, 0) == feedback_rms(1.f, 0.f, 1), "no external feedback: unchanged");
+    CHECK(feedback_rms(0.f, 1.2f, 0) == feedback_rms(0.f, 1.2f, 1), "no resonance: unchanged");
+}
+
 int main(void)
 {
     output_test();
     filter_test();
+    feedback_test();
     if (!fails) puts("all DSP block tests passed");
     return fails != 0;
 }
