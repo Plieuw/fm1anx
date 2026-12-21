@@ -64,9 +64,71 @@ static void stats_dc(const char *name, float lo, float hi, double dc_max)
 static void stats(const char *name, float lo, float hi) { stats_dc(name, lo, hi, 0.03); }
 static void stats_mod(const char *name, float lo, float hi) { stats_dc(name, lo, hi, 0.35); }
 
+/* Exact A/B of the shared scene cache against re-deriving on every block.
+ * The patch is synthetic: no external voice files. Test both rate changes
+ * and live edits, including the two fixed layers, matrix and overrides. */
+static void test_scene_cache(void)
+{
+    enum { BLOCKS = 450 };
+    static float expected[BLOCKS][2][FM1ANX_BLOCK];
+    static fm1anx_engine_t e;
+    an1x_voice_t p;
+    float l[FM1ANX_BLOCK], r[FM1ANX_BLOCK];
+    for (int mode = 0; mode < 3; mode++) {
+        for (int pass = 0; pass < 2; pass++) {
+            memset(&p, 0, sizeof p);
+            for (int s = 0; s < 2; s++) {
+                uint8_t *v = p.scene[s];
+                v[AN1X_S_PEG_DEPTH] = v[AN1X_S_PEG_DECAY] = 64;
+                v[AN1X_S_SYNC_DEPTH] = v[AN1X_S_SYNC_PITCH] = v[AN1X_S_FM_DEPTH] = 64;
+                v[AN1X_S_VCO1 + AN1X_VCO_PITCH] = v[AN1X_S_VCO2 + AN1X_VCO_PITCH] = 64;
+                v[AN1X_S_VCO1 + AN1X_VCO_FINE] = v[AN1X_S_VCO2 + AN1X_VCO_FINE] = 64;
+                v[AN1X_S_VCO1 + AN1X_VCO_EDGE] = v[AN1X_S_VCO2 + AN1X_VCO_EDGE] = 127;
+                v[AN1X_S_VCO1 + AN1X_VCO_PWM_DEPTH] = v[AN1X_S_VCO2 + AN1X_VCO_PWM_DEPTH] = 64;
+                v[AN1X_S_VCO1 + AN1X_VCO_PMOD_MSB] = v[AN1X_S_VCO2 + AN1X_VCO_PMOD_MSB] = 1;
+                v[AN1X_S_VCO1 + AN1X_VCO_PW] = v[AN1X_S_VCO2 + AN1X_VCO_PW] = 64;
+                v[AN1X_S_VCO1_LEVEL] = 100;
+                v[AN1X_S_VCO2_LEVEL] = 40;
+                v[AN1X_S_VCF_CUTOFF] = s ? 65 : 105;
+                v[AN1X_S_RESONANCE] = 25;
+                v[AN1X_S_FEG_DEPTH] = 1;
+                v[AN1X_S_FEG_VEL] = v[AN1X_S_VCF_KEYTRK] = v[AN1X_S_VCF_MOD] = 64;
+                v[AN1X_S_AEG_D] = 64; v[AN1X_S_AEG_S] = 127; v[AN1X_S_AEG_R] = 40;
+                v[AN1X_S_VCA_VOLUME] = 100; v[AN1X_S_AEG_VEL] = v[AN1X_S_VCA_MOD] = 64;
+            }
+            fm1anx_init(&e, mode == 1 ? 44100.f : 48000.f, 10);
+            fm1anx_set_patch(&e, &p);
+            e.layer_mode = mode == 0 ? FM1ANX_LAYER_SINGLE : mode == 1 ? FM1ANX_LAYER_DUAL : FM1ANX_LAYER_SPLIT;
+            fm1anx_note_on(&e, 48, 100);
+            fm1anx_note_on(&e, 72, 90);
+            for (int b = 0; b < BLOCKS; b++) {
+                if (b >= 60 && b <= 120) fm1anx_set_morph(&e, (float)(b - 60) / 60.f);
+                if (b == 160) p.scene[1][AN1X_S_VCF_CUTOFF] = 85;
+                if (b == 200) e.mod[AN1X_S_VCF_CUTOFF] = 15.f;
+                if (b == 240) e.over[AN1X_S_VCO1_LEVEL] = 75;
+                if (b == 280) { e.nvmod = 1; e.vmod[0] = (fm1anx_vmod_t){ AN1X_S_VCF_CUTOFF, FM1ANX_VSRC_VEL, 10.f }; }
+                if (b == 320) fm1anx_vol_db = 0.5f;
+                if (b == 360) fm1anx_set_morph(&e, 0.f);
+                if (b == 400) fm1anx_note_off(&e, 48);
+                if (!pass) g_bvalid = 0; /* reference: always derive */
+                fm1anx_render_stereo(&e, l, r, FM1ANX_BLOCK);
+                if (!pass) {
+                    memcpy(expected[b][0], l, sizeof l);
+                    memcpy(expected[b][1], r, sizeof r);
+                } else if (memcmp(expected[b][0], l, sizeof l) || memcmp(expected[b][1], r, sizeof r)) {
+                    CHECK(0, "scene cache changed audio: mode %d block %d", mode, b);
+                    break;
+                }
+            }
+            fm1anx_vol_db = 0.375f;
+        }
+    }
+}
+
 int main(void)
 {
     bl_init();
+    test_scene_cache();
     /* 1997-DSP aliasing on purpose (AN1x: ~-60 dB on a C4 saw): bounded, not absent.
      * 1510 Hz is not a divisor of 48 kHz, so the aliases do not fall on harmonics. */
     run(0, 1510.f, 0.5f, 0, 0);    stats("saw 1510 Hz", -1.3f, 1.3f);

@@ -24,6 +24,13 @@ Per block (32 samples) all 116 scene bytes are blended: `v = s1 + (s2 − s1)·m
 Switches (wave, filter type, algorithm, sources, voice mode) jump at morph 0.5.
 On the FM-1 the mod wheel or a knob drives the morph.
 
+The shared derived DSP parameters are cached separately for the morph and both fixed layers. The cache compares
+actual clipped, smoothed, modulated scene values and invalidates on sample-rate or coefficient-calibration changes.
+Stable scene parameters therefore avoid redundant conversions, while LFOs, envelopes, per-voice modulation and
+oscillator/filter state continue to run normally. The existing shared scene buffers are reused; the cache adds
+32 bytes of static state and a temporary scene for the non-morph layer path. `test_osc` verifies sample-exact
+stereo output with the cache enabled versus forced re-derivation across edits, morph, dual/split and modulation.
+
 ## AN1x parameters → engine
 The scene layout and ranges come from the AN1x Data List (see VOICE_FORMAT.md). Translated into sound:
 
