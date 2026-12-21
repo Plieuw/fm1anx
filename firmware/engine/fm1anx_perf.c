@@ -684,7 +684,7 @@ static void fx_post(void *ctx)
 }
 
 #ifndef FM1ANX_DAC
-#define FM1ANX_DAC 0
+#define FM1ANX_DAC 1
 #endif
 #if FM1ANX_DAC
 /* the DAC + output stage on the final mix */
@@ -749,7 +749,7 @@ void fm1anx_perf_process(fm1anx_perf_t *pf, float *outl, float *outr, int n)
             } else fm1anx_render_stereo(pf->e, outl, outr, m);
         } else { memset(outl, 0, sizeof(float) * (size_t)m); memset(outr, 0, sizeof(float) * (size_t)m); }
 #if FM1ANX_DAC
-        dac_out(pf, outl, outr, m);                  /* off for now (CPU): -DFM1ANX_DAC=1 */
+        dac_out(pf, outl, outr, m);                  /* the AN1x output stage (-DFM1ANX_DAC=0: without) */
 #endif
         pf->t_now += (double)m / pf->sr;
         outl += m; outr += m; n -= m;
