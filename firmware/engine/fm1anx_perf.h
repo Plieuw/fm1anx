@@ -73,6 +73,7 @@ typedef struct {
     int fx_m;
     int   seq_cur; double seq_at;                 /* the step played last (the key lights), and when */
     float beat_ph;                              /* 0..1 within the beat (the tempo light)*/
+    struct { float k, b0, a1, a2, hp, lp[2], z[2][4], dc[2][2]; uint32_t rng; } dac;   /* the AN1x's DAC + output stage */
     uint32_t fx_quiet;                          /* samples of silence in and out of the effects (they rest after 1 s) */
 } fm1anx_perf_t;
 

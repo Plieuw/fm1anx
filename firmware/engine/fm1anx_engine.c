@@ -392,9 +392,13 @@ static inline __attribute__((always_inline)) float wave_value(const wave_desc_t 
 /* a jump J crossed d of a sample ago (0..1): the residual before it goes to the held sample, after it to cur */
 static inline __attribute__((always_inline)) void pb_jump(fm1anx_osc_t *o, float J, float d, float *cur)
 {
-    float e = 1.f - d;
-    o->prev += J * (d * d * 0.5f);
-    *cur -= J * (e * e * 0.5f);
+    /* a step of J, d of a sample before the current sample: the integrated cubic B-spline (4 samples) minus the step,
+     * on the samples at d-2, d-1, d, d+1 (~-60 dB aliasing where the 2-point one gave ~-40) */
+    float e = 1.f - d, d2 = d * d, e2 = e * e, x = d - 1.f, x2 = x * x;
+    o->p2   += J * (d2 * d2 * (1.f / 24.f));
+    o->prev += J * (0.5f + x * (2.f / 3.f) - x2 * x * (1.f / 3.f) - x2 * x2 * 0.125f);
+    *cur    += J * (-0.5f + d * (2.f / 3.f) - d2 * d * (1.f / 3.f) + d2 * d2 * 0.125f);
+    o->nxt  -= J * (e2 * e2 * (1.f / 24.f));
 }
 
 /* the jumps crossed going from `old` by signed increment `inc` (inv = 1 / |inc|) */
@@ -418,7 +422,8 @@ static inline __attribute__((always_inline)) void pb_events(fm1anx_osc_t *o, con
 /* the output: the held sample; cur (this sample, corrected) is held for the next */
 static inline __attribute__((always_inline)) float pb_out(fm1anx_osc_t *o, float cur)
 {
-    float y = o->prev;
+    float y = o->p2;
+    o->p2 = o->prev;
     o->prev = cur;
     return y;
 }
@@ -437,7 +442,7 @@ static inline __attribute__((always_inline)) float osc_tick(fm1anx_osc_t *o, con
             uint32_t pre = old + (uint32_t)((float)inc * (1.f - fa));
             int32_t after = (int32_t)((float)inc * fa);
             o->phase = (uint32_t)after;
-            c = wave_value(w, o->phase);
+            c = wave_value(w, o->phase) + o->nxt; o->nxt = 0.f;
             if (inc > 0) {                             /* jumps before the reset */
                 uint32_t span = (uint32_t)(inc - after);
                 for (int k = 0; k < w->n; k++) {
@@ -455,7 +460,7 @@ static inline __attribute__((always_inline)) float osc_tick(fm1anx_osc_t *o, con
         }
     }
     o->phase += (uint32_t)inc;
-    c = wave_value(w, o->phase);
+    c = wave_value(w, o->phase) + o->nxt; o->nxt = 0.f;
     pb_events(o, w, old, inc, inv, &c);
     return pb_out(o, c);
 }
@@ -601,7 +606,7 @@ static void voice_start(fm1anx_engine_t *e, fm1anx_voice_t *v, int note, int vel
         v->aeg.stage = 1; v->feg.stage = 1; v->peg = 1.f;
         if (v->aeg.level < 1e-4f) {
             memset(&v->o1, 0, sizeof v->o1); memset(&v->o2, 0, sizeof v->o2);
-            v->o1.fresh = v->o2.fresh = 1;   /* the held sample from the wave at the phase */
+            v->o1.fresh = v->o2.fresh = 1; v->cz1 = v->cz2 = 0.f;   /* the held sample from the wave at the phase */
             v->fb = 0.f;
             v->glide_freq = glide ? e->last_hz : target;
         }
@@ -828,8 +833,12 @@ FM1ANX_HOT static void voice_loop(fm1anx_voice_t *v, const vloop_t *L, float *ou
          * a saw (near-Gaussian, peaks reach the ceiling) */
         /* ring mod on unipolar oscillator signals ((s1+1)(s2+1) - 1): the AN1x recording keeps both
          * fundamentals as loud as the difference tone; level -2.9 dB vs one saw */
-        float mix = s1 * L->lv1 + s2 * L->lv2 + v->fb * L->fbk;
-        if (L->ringy) mix += (s1 * s2 + s1 + s2) * 0.47f * L->ring;
+        float om = s1 * L->lv1 + s2 * L->lv2;
+        if (L->ringy) om += (s1 * s2 + s1 + s2) * 0.47f * L->ring;
+        /* the 4-point polyBLEP rounds the top (sinc^4): a 3-tap lift brings it back to the 2-point's brightness
+         * (within 0.5 dB to 16 kHz) without its aliasing */
+        float mix = 1.298f * v->cz1 - 0.149f * (om + v->cz2) + v->fb * L->fbk;
+        v->cz2 = v->cz1; v->cz1 = om;
         if (L->noisy) mix += (white(&v->noise) + white(&v->noise) + white(&v->noise) + white(&v->noise)) * L->noise;
 
         /* DC cut (~10 Hz): ring mod of correlated VCOs and sync/FM produce DC; then the saturation */
@@ -931,8 +940,8 @@ static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *li
         float sub_inc = (float)inc1 * 0.5f;
         if (ed1.sw > 0.f) ed1.sg *= wave_fund(&w1);      /* the sine end at this wave's own fundamental */
         if (ed2.sw > 0.f) ed2.sg *= wave_fund(&w2);
-        if (v->o1.fresh) { v->o1.prev = wave_value(&w1, v->o1.phase); v->o1.fresh = 0; }
-        if (v->o2.fresh) { v->o2.prev = wave_value(&w2, v->o2.phase); v->o2.fresh = 0; }
+        if (v->o1.fresh) { v->o1.prev = v->o1.p2 = wave_value(&w1, v->o1.phase); v->o1.nxt = 0.f; v->o1.fresh = 0; }
+        if (v->o2.fresh) { v->o2.prev = v->o2.p2 = wave_value(&w2, v->o2.phase); v->o2.nxt = 0.f; v->o2.fresh = 0; }
         float inv1 = inc1 ? 1.f / fabsf((float)inc1) : 0.f, inv2 = inc2 ? 1.f / fabsf((float)inc2) : 0.f;
 
         pair_p_t pp = { w1, w2, ed1, ed2, inc1, inc2, incm, inv1, inv2, fm_k, fm_slow, sub_inc,

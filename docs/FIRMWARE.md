@@ -175,3 +175,15 @@ fine; from a computer, leave ~50 ms between voices.
   next steps if the load stays high.
 - The UTL system pages (MIDI channel, SysEx device number) are not there yet: MIDI is omni, out on channel 1.
 - Voice naming in STORE, the step-SEQ editor and Free EG recording from the panel.
+
+## Cleaner top end, the DAC, the Aphex exciter (b40)
+
+- Oscillators: 4-point polyBLEP (integrated cubic B-spline over the samples at d-2..d+1, two samples delay) instead
+  of the 2-point one: aliasing on a 1.5 kHz saw below 16 kHz from -43 to -60 dB (test_osc). Its sinc^4 droop is
+  lifted back to the old brightness by a 3-tap FIR on the oscillator mix (-0.149, 1.298, -0.149; within 0.5 dB to
+  16 kHz).
+- DAC + output stage on the final mix, fitted to the AN1x's own output (noise 127 recorded, flat to ~8 kHz, -1.2 dB
+  at 12, -2.4 at 15, -4.3 at 18, -7.4 at 20, -10 at 21 kHz): a pole (k 0.8436 at 44.1 kHz) and a biquad low pass
+  (21.2 kHz, Q 0.3), within 0.7 dB; a 6 Hz coupling high pass; ~-98 dBFS converter hiss.
+- Aural Exciter as the Aphex it is licensed from: side chain HPF 12 dB/oct at P1, a harmonics generator (nearly
+  linear when quiet, 3rd + 2nd harmonics as the level rises; P2 drive), HPF again, mixed in low under the dry (P3).

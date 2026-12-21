@@ -61,6 +61,8 @@ static void bq_set(fx_biquad_t *b, int type, float f, float gain_db, float q, fl
         a0 = (A + 1) + (A - 1) * cw + s2; a1 = -2 * ((A - 1) + (A + 1) * cw); a2 = (A + 1) + (A - 1) * cw - s2;
     } else if (type == 1) {                /* peak */
         b0 = 1 + al * A; b1 = -2 * cw; b2 = 1 - al * A; a0 = 1 + al / A; a1 = -2 * cw; a2 = 1 - al / A;
+    } else if (type == 3) {                /* high pass (the exciter's side chain) */
+        b0 = (1 + cw) * 0.5f; b1 = -(1 + cw); b2 = b0; a0 = 1 + al; a1 = -2 * cw; a2 = 1 - al;
     } else {                               /* high shelf */
         float s2 = 2.f * sqrtf(A) * al;
         b0 = A * ((A + 1) + (A - 1) * cw + s2); b1 = -2 * A * ((A - 1) + (A + 1) * cw); b2 = A * ((A + 1) + (A - 1) * cw - s2);
@@ -391,10 +393,15 @@ static void var_process(fm1anx_fx_t *fx, float x, float *ol, float *or_, float u
         l = r = a * wa + b * wb;
         break; }
     case FX_VAR_EXCITER: {
-        /* aural exciter: P1 HPF cutoff (table#3), P2 drive, P3 mix level */
-        fx->ex_lp += (x - fx->ex_lp) * fx->v_hpf_k;
-        float h = soft((x - fx->ex_lp) * (1.f + fx->v_drive * 12.f));
-        l = r = x + h * fx->v_mix;
+        /* Aural Exciter (Aphex, licensed into Yamaha's XG effects): P1 HPF cutoff, P2 drive, P3 mix level.
+         * As the Aphex: a side chain high-passed at 12 dB/oct ("tune"), through a harmonics generator that is
+         * nearly linear when quiet and adds 3rd (odd) and 2nd (even) harmonics as the level rises, high-passed
+         * again (the even part's DC and the intermodulation below the tune frequency go), then mixed in low
+         * under the full dry signal: presence and air more than loudness */
+        float sc = bq_run(&fx->ex_hp, x), u = sc * fx->v_ex_drv, au = fabsf(u);
+        float g = (soft(u) + 0.45f * u * au / (1.f + au)) * fx->v_ex_norm;
+        fx->ex_lp += (g - fx->ex_lp) * fx->v_hpf_k;               /* first-order high pass after the generator */
+        l = r = x + (g - fx->ex_lp) * fx->v_mix * 0.7f;
         break; }
     case FX_VAR_COMP: case FX_VAR_COMP_DIST: {
         /* XG compressor: P1 attack, P2 release, P3 threshold, P4 ratio, P5 output level */
@@ -492,9 +499,15 @@ static void var_apply(fm1anx_fx_t *fx)
         fx->v_pratio = exp2f(fx->v_semis / 12.f);
         break;
     case FX_VAR_EXCITER:
-        fx->v_hpf_k = 1.f - expf(-2.f * PI_F * clampf(xg_freq(p[0]), 500.f, 16000.f) / sr);
-        fx->v_drive = clampf(p[1] / 100.f, 0.f, 1.27f);
-        fx->v_mix = clampf(p[2] / 100.f, 0.f, 1.27f);
+        {
+            float fc = clampf(xg_freq(p[0]), 500.f, 16000.f);
+            fx->v_hpf_k = 1.f - expf(-2.f * PI_F * fc / sr);
+            fx->v_drive = clampf(p[1] / 100.f, 0.f, 1.27f);
+            fx->v_mix = clampf(p[2] / 100.f, 0.f, 1.27f);
+            fx->v_ex_drv = 1.f + fx->v_drive * 14.f;               /* drive: how soon the harmonics come */
+            fx->v_ex_norm = 1.f / sqrtf(fx->v_ex_drv);             /* the added level grows gently with drive */
+            bq_set(&fx->ex_hp, 3, fc, 0.f, 0.707f, sr);
+        }
         break;
     case FX_VAR_COMP: case FX_VAR_COMP_DIST: {
         static const float ratio[8] = { 1.0f, 1.5f, 2.0f, 3.0f, 5.0f, 7.0f, 10.0f, 20.0f };
@@ -677,7 +690,7 @@ static inline void dn(float *x, int n) { for (int i = 0; i < n; i++) if (fabsf(x
 static void flush_denormals(fm1anx_fx_t *fx)
 {
     dn(&fx->ap[0][0], 32); dn(fx->ap_fb, 2); dn(&fx->wah_low, 1); dn(&fx->wah_band, 1); dn(&fx->env, 1);
-    dn(&fx->ex_lp, 1); dn(&fx->pre_hp, 1); dn(&fx->dist_lp, 1); dn(&fx->wet_dc[0][0], 4);
+    dn(&fx->ex_lp, 1); dn(&fx->ex_hp.z1, 2); dn(&fx->pre_hp, 1); dn(&fx->dist_lp, 1); dn(&fx->wet_dc[0][0], 4);
     for (int c = 0; c < 2; c++) for (int k = 0; k < 2; k++) { dn(&fx->v_eq[c][k].z1, 1); dn(&fx->v_eq[c][k].z2, 1); }
     for (int k = 0; k < 2; k++) { dn(&fx->v_deq[k].z1, 1); dn(&fx->v_deq[k].z2, 1); }
     for (int c = 0; c < 2; c++) for (int k = 0; k < 3; k++) { dn(&fx->eq[c][k].z1, 1); dn(&fx->eq[c][k].z2, 1); }

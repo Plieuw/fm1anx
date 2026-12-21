@@ -271,6 +271,17 @@ void fm1anx_perf_init(fm1anx_perf_t *pf, fm1anx_engine_t *e, fm1anx_fx_t *fx, fl
     cc_map_init();
     memset(pf, 0, sizeof *pf);
     pf->e = e; pf->fx = fx; pf->sr = sample_rate;
+    {   /* the AN1x's output as measured (its noise generator into a recorder, AN1x 1.04): flat to ~8 kHz, -1.2 dB
+         * at 12, -2.4 at 15, -4.3 at 18, -7.4 at 20, -10 at 21 kHz: a gentle pole and the reconstruction filter's
+         * knee near Nyquist (fitted within 0.7 dB); the output's coupling capacitor (~6 Hz); the converter's own
+         * hiss, ~-98 dBFS */
+        float fc = 21220.f, q = 0.3f, w = 2.f * 3.14159265f * fminf(fc, sample_rate * 0.48f) / sample_rate;
+        float cw = cosf(w), al = sinf(w) / (2.f * q), a0 = 1.f + al;
+        pf->dac.k = 0.8436f;                         /* the pole (as fitted at 44.1 kHz) */
+        pf->dac.b0 = (1.f - cw) * 0.5f / a0; pf->dac.a1 = -2.f * cw / a0; pf->dac.a2 = (1.f - al) / a0;
+        pf->dac.hp = 1.f - 2.f * 3.14159265f * 6.f / sample_rate;
+        pf->dac.rng = 0x1234567u;
+    }
     pf->bpm = 120.f; pf->rng = 0x2545F491u; pf->scene_cc = 1; pf->last_key = 60;
     for (int k = 0; k < 8; k++) pf->src[FM1ANX_SRC_KNOB1 + k - FM1ANX_SRC_AT] = 0.f;    /* knobs: unipolar like CC sources (demo songs) */
     pf->src[FM1ANX_SRC_RBNX - FM1ANX_SRC_AT] = 0.5f;
@@ -672,6 +683,29 @@ static void fx_post(void *ctx)
     if (pk < 1e-6f && po < 3e-5f) pf->fx_quiet += (uint32_t)m; else pf->fx_quiet = 0;
 }
 
+/* the DAC + output stage on the final mix */
+static void dac_out(fm1anx_perf_t *pf, float *outl, float *outr, int m)
+{
+    float k = pf->dac.k, b0 = pf->dac.b0, a1 = pf->dac.a1, a2 = pf->dac.a2, hp = pf->dac.hp;
+    uint32_t r = pf->dac.rng;
+    for (int c = 0; c < 2; c++) {
+        float *o = c ? outr : outl, lp = pf->dac.lp[c], *z = pf->dac.z[c], *d = pf->dac.dc[c];
+        for (int i = 0; i < m; i++) {
+            r = r * 1664525u + 1013904223u;
+            float hiss = (float)(int32_t)r * (1.f / 2147483648.f) * 2.2e-5f;   /* ~-98 dBFS rms */
+            lp += (o[i] - lp) * k;
+            float y = b0 * (lp + 2.f * z[0] + z[1]) - a1 * z[2] - a2 * z[3];
+            z[1] = z[0]; z[0] = lp; z[3] = z[2]; z[2] = y;
+            float h = y - d[0] + hp * d[1]; d[0] = y; d[1] = h;
+            o[i] = h + hiss;
+        }
+        pf->dac.lp[c] = lp;
+        for (int j = 0; j < 4; j++) if (fabsf(z[j]) < 1e-20f) z[j] = 0.f;
+        if (fabsf(d[1]) < 1e-20f) d[1] = 0.f;
+    }
+    pf->dac.rng = r;
+}
+
 void fm1anx_perf_process(fm1anx_perf_t *pf, float *outl, float *outr, int n)
 {
     pf->beat_ph += (float)n * cur_bpm(pf) / (60.f * pf->sr);   /* the beat (quarter notes), from the arp's start */
@@ -708,6 +742,7 @@ void fm1anx_perf_process(fm1anx_perf_t *pf, float *outl, float *outr, int n)
                 pf->dry_w += (uint32_t)m;
             } else fm1anx_render_stereo(pf->e, outl, outr, m);
         } else { memset(outl, 0, sizeof(float) * (size_t)m); memset(outr, 0, sizeof(float) * (size_t)m); }
+        dac_out(pf, outl, outr, m);
         pf->t_now += (double)m / pf->sr;
         outl += m; outr += m; n -= m;
     }

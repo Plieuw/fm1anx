@@ -19,7 +19,7 @@ static void run(int wave, float hz, float pw, float sync_ratio, float fm_index)
     fm1anx_osc_t o, m; memset(&o, 0, sizeof o); memset(&m, 0, sizeof m);
     wave_desc_t w = wave_desc(wave, pw), wm = wave_desc(0, 0.5f);
     int32_t inc = hz_inc(hz * (sync_ratio > 0 ? sync_ratio : 1.f), isr), incm = hz_inc(hz, isr), inc2 = incm;
-    o.prev = wave_value(&w, 0); m.prev = wave_value(&wm, 0);
+    o.prev = o.p2 = wave_value(&w, 0); m.prev = m.p2 = wave_value(&wm, 0);
     float last = 0.f;
     for (int i = -4800; i < N; i++) {
         float s2 = osc_tick(&m, &wm, inc2, 1.f / (float)inc2, 0);

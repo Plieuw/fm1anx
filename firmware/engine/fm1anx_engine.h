@@ -17,7 +17,8 @@
 
 typedef struct {
     uint32_t phase, phase_m;     /* 32-bit DSP-style phase accumulators (VCO, sync master) */
-    float prev;                  /* polyBLEP: the sample before, with its corrections (one sample delay) */
+    float prev, p2, nxt;         /* polyBLEP (4 point, cubic B-spline): the two samples before (two samples delay),
+                                    the correction waiting for the next one */
     float lp, lp2;               /* edge filter state (2 one-poles) */
     float last;                  /* last output (FM / ring source) */
     uint8_t fresh;               /* start: prev from the wave at the phase */
@@ -48,6 +49,7 @@ typedef struct {
     fm1anx_vcf_t vcf;
     float    hpf, fb;            /* HPF state, VCA feedback sample */
     float    dc_x, dc_y;         /* DC cut after the mixer (AC coupling) */
+    float    cz1, cz2;           /* oscillator top lift (polyBLEP-4 droop), two samples back */
     fm1anx_env_t aeg, feg;
     uint32_t noise;              /* own noise generator: the voices may render on two cores */
 } fm1anx_voice_t;

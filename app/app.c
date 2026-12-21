@@ -1566,7 +1566,11 @@ static void var_graph(int32_t x0, int32_t y0, int32_t w, int32_t h)
         float fh = -fm_logf(1.f - fm_clampf(fx.v_hpf_k, 1e-4f, 0.999f)) * fx.sr / 6.2831853f, mix = fx.v_mix;
         float y0db = db_y((float)y0, (float)h, 0.f, 12.f, -6.f);
         freq_grid((float)x0, (float)y0, w, (float)h, y0db);
-        for (int i = 0; i < w; i++) { float x = col_hz(i, w) / fh, hp = x * x / (1.f + x * x), m = 1.f + mix * 2.f * hp; gy[i] = db_y((float)y0, (float)h, to_db(m * m), 12.f, -6.f); }
+        float gk = mix * 0.7f * fm_sqrtf(fx.v_ex_drv > 1.f ? fx.v_ex_drv : 1.f);   /* quiet signal: side chain HP2 x HP1 */
+        for (int i = 0; i < w; i++) {
+            float x = col_hz(i, w) / fh, x2 = x * x, hp2 = x2 / fm_sqrtf((1.f - x2) * (1.f - x2) + 2.f * x2), hp1 = x / fm_sqrtf(1.f + x2);
+            float m = 1.f + gk * hp2 * hp1; gy[i] = db_y((float)y0, (float)h, to_db(m * m), 12.f, -6.f);
+        }
         graph_curve(x0, w, y0db, col, 0.35f);
         say(x0 + 5, y0 + 2, nm, -1, "");
         break; }
