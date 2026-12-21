@@ -939,8 +939,10 @@ static void input(void)
         else load_init();
     }
     if (ui.list && ui.lp >= 0 && now - ui.list_at > 2000u && ui.sel_pend < 0) list_close();
-    if (ui.sel_pend >= 0 && now - ui.sel_at > 150u && render_has_taken()) {
+    static uint32_t last_load;
+    if (ui.sel_pend >= 0 && now - last_load >= 40u && render_has_taken()) {   /* at once; a fast turn: every 40 ms */
         int idx = ui.sel_pend;
+        last_load = now;
         ui.sel_pend = -1;
         voice_load((uint32_t)idx);
     }
