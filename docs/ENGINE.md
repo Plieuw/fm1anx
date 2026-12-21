@@ -3,6 +3,8 @@
 Written from scratch in C99 floats, with no hardware or malloc. Code: `firmware/engine/fm1anx_engine.[ch]`.
 The engine reads an `an1x_voice_t` (a loaded AN1x patch) directly and morphs between scene 1 and scene 2.
 
+See [1997-style DSP blocks and output calibration](DSP_1997.md) for the current signal-chain audit and the FM-1 MASTER/PCM output stage.
+
 ```
 VCO2 ──┬───────────────► mix ─► HPF ─► VCF (LPF24/18/12, BPF, HPF12, BEF) ─► VCA ─┬─► out
        └─ FM ─► VCO1 ──► (sync to master) ─┘   ▲                                │
@@ -21,6 +23,13 @@ Prints peak, RMS, NaN count and speed. Patches 1, 2, 6, 20, 69, 86, 87, 90, 105,
 Per block (32 samples) all 116 scene bytes are blended: `v = s1 + (s2 − s1)·morph`.
 Switches (wave, filter type, algorithm, sources, voice mode) jump at morph 0.5.
 On the FM-1 the mod wheel or a knob drives the morph.
+
+The shared derived DSP parameters are cached separately for the morph and both fixed layers. The cache compares
+actual clipped, smoothed, modulated scene values and invalidates on sample-rate or coefficient-calibration changes.
+Stable scene parameters therefore avoid redundant conversions, while LFOs, envelopes, per-voice modulation and
+oscillator/filter state continue to run normally. The existing shared scene buffers are reused; the cache adds
+32 bytes of static state and a temporary scene for the non-morph layer path. `test_osc` verifies sample-exact
+stereo output with the cache enabled versus forced re-derivation across edits, morph, dual/split and modulation.
 
 ## AN1x parameters → engine
 The scene layout and ranges come from the AN1x Data List (see VOICE_FORMAT.md). Translated into sound:

@@ -5,6 +5,7 @@
 #include "fm1anx_math.h"
 #include "fm1anx_mem.h"
 #include "fm1anx_engine.h"
+#include "fm1anx_dsp.h"
 
 #define PI_F 3.14159265f
 
@@ -16,20 +17,6 @@ float fm1anx_lvl_exp = 2.f;                 /* VCO level curve exponent */
 float fm1anx_vol_db = 0.375f;               /* VCA volume dB per step (calibration) */
 float fm1anx_lad_k = 4.2f, fm1anx_lad_c = 5.f;   /* ladder input headroom: a full-level sine (edge 0) passes clean, hot stacks bend */
 float fm1anx_mix_k = 6.f, fm1anx_mix_c = 10.f;   /* mixer: clean up to 6 (~10x a saw's rms), ceiling 10 */
-/* linear up to k, then bending smoothly towards c (slope continuous at k): a fixed-point accumulator's headroom
- * that leaves normal levels clean (a sine stays a sine, as on the AN1x) and only rounds off the hot ones */
-static inline __attribute__((always_inline)) float knee(float x, float k, float c)
-{
-    float a = fabsf(x);
-    if (a <= k) return x;
-    float t = (a - k) / (c - k), y = k + (c - k) * t / (1.f + t);
-    return x < 0.f ? -y : y;
-}
-static inline float soft(float x)            /* cheap tanh, exact at +-3 */
-{
-    x = clampf(x, -3.f, 3.f);
-    return x * (27.f + x * x) / (27.f + 9.f * x * x);
-}
 static inline float bip(float v)  { return (v - 64.f) * (1.f / 64.f); }   /* 64-centred -> -1..1 */
 static inline float uni(float v)  { return v * (1.f / 127.f); }
 static inline float semis(float s) { return exp2f(s * (1.f / 12.f)); }
@@ -529,8 +516,6 @@ static inline int32_t hz_inc(float hz, float isr)
  */
 typedef struct { float g, k, f, q; } vcf_coef_t;
 
-static inline float dsp_sat(float x) { return clampf(x, -1.f, 1.f); }   /* fixed-point style */
-
 /* one-pole g for the Stilson/Smith section y = g(x + 0.3x1) + (1 - 1.3g)y with exactly -3 dB at fc,
  * so the 4-pole ladder is -12 dB (and self-oscillates) at the nominal cutoff, as measured on the AN1x */
 static float ladder_g(float fc, float sr)
@@ -543,20 +528,25 @@ static float ladder_g(float fc, float sr)
     return clampf(g, 0.f, 0.87f);
 }
 
-static vcf_coef_t vcf_coefs(float fc, float res, float sr)
+static vcf_coef_t vcf_coefs(float fc, float res, float sr, int type)
 {
-    vcf_coef_t c;
+    vcf_coef_t c = {0};
+    /* Each filter is its own DSP block. Compute only the active family's
+     * coefficients, leaving the measured transfer functions untouched. */
+    if (type <= 1) {
+        /* ladder feedback per displayed resonance (-12..+102), fitted to AN1x LPF24 recordings:
+         * 0 -> slight bump (+0.5 dB), +50 -> +13 dB, +90 -> ~+30 dB, +102 -> self-oscillation,
+         * -12 -> negative feedback, -12 dB point ~0.65 oct lower than at 0 */
+        static const float kd[5] = { -12.f, 0.f, 50.f, 90.f, 102.f }, kk[5] = { -0.32f, 0.45f, 2.8f, 3.87f, 4.15f };
+        float d = res * 102.f;
+        int i = 0; while (i < 3 && d > kd[i + 1]) i++;
+        c.k = kk[i] + (kk[i + 1] - kk[i]) * clampf((d - kd[i]) / (kd[i + 1] - kd[i]), 0.f, 1.f);
+        /* resonance pulls the ladder frequency down: on the AN1x the res-0 cutoff sits ~0.8 oct above the
+         * res-102 self-oscillation pitch for the same setting */
+        c.g = ladder_g(fc * exp2f(0.28f * (1.f - fmaxf(c.k, 0.f) * (1.f / 4.15f))), sr);
+        return c;
+    }
     float rp = res > 0.f ? powf(res, 1.3f) : 0.f;
-    /* ladder feedback per displayed resonance (-12..+102), fitted to AN1x LPF24 recordings:
-     * 0 -> slight bump (+0.5 dB), +50 -> +13 dB, +90 -> ~+30 dB, +102 -> self-oscillation,
-     * -12 -> negative feedback, -12 dB point ~0.65 oct lower than at 0 */
-    static const float kd[5] = { -12.f, 0.f, 50.f, 90.f, 102.f }, kk[5] = { -0.32f, 0.45f, 2.8f, 3.87f, 4.15f };
-    float d = res * 102.f;
-    int i = 0; while (i < 3 && d > kd[i + 1]) i++;
-    c.k = kk[i] + (kk[i + 1] - kk[i]) * clampf((d - kd[i]) / (kd[i + 1] - kd[i]), 0.f, 1.f);
-    /* resonance pulls the ladder frequency down: on the AN1x the res-0 cutoff sits ~0.8 oct above the
-     * res-102 self-oscillation pitch for the same setting */
-    c.g = ladder_g(fc * exp2f(0.28f * (1.f - fmaxf(c.k, 0.f) * (1.f / 4.15f))), sr);
     c.f = 2.f * sinf(PI_F * clampf(fc, 20.f, sr * 0.45f) / (2.f * sr));   /* SVF at 2x rate */
     c.q = 2.f * (1.f - 0.995f * rp) - (res < 0.f ? res * 4.f : 0.f);      /* negative resonance: extra damping */
     if (c.q < 0.01f) c.q = 0.01f;
@@ -572,7 +562,7 @@ static inline __attribute__((always_inline)) float vcf_tick(fm1anx_vcf_t *f, flo
     if (type <= 1) {                                       /* ladder */
         /* compensated; the feedback term saturates at the level that sets the self-oscillation (k 4.15 x 2), so at
          * low resonance a full-level wave passes clean (the AN1x keeps a sine a sine) */
-        float in = knee(x * (1.f + c->k) - clampf(c->k * f->y[3], -8.3f, 8.3f), fm1anx_lad_k, fm1anx_lad_c);
+        float in = fm1anx_dsp_knee(x * (1.f + c->k) - clampf(c->k * f->y[3], -8.3f, 8.3f), fm1anx_lad_k, fm1anx_lad_c);
         float a = 1.f - 1.3f * c->g;
         for (int i = 0; i < 4; i++) {
             float y = c->g * (in + 0.3f * f->x[i]) + a * f->y[i];
@@ -584,7 +574,7 @@ static inline __attribute__((always_inline)) float vcf_tick(fm1anx_vcf_t *f, flo
     for (int p = 0; p < 2; p++) {
         f->low += c->f * f->band;
         high = x - f->low - c->q * f->band;
-        f->band = dsp_sat(f->band + c->f * high);
+        f->band = fm1anx_dsp_sat(f->band + c->f * high);
         notch = high + f->low;
     }
     switch (type) {
@@ -873,7 +863,7 @@ FM1ANX_HOT static void voice_loop(fm1anx_voice_t *v, const vloop_t *L, float *ou
         if (L->noisy) mix += (white2(&v->noise) + white2(&v->noise)) * L->noise;   /* sum of 4 uniforms */
 
         /* DC cut (~10 Hz): ring mod of correlated VCOs and sync/FM produce DC; then the saturation */
-        { float y0 = mix - v->dc_x + 0.9987f * v->dc_y; v->dc_x = mix; v->dc_y = y0; mix = knee(y0, L->mk, L->mc); }
+        { float y0 = mix - v->dc_x + 0.9987f * v->dc_y; v->dc_x = mix; v->dc_y = y0; mix = fm1anx_dsp_knee(y0, L->mk, L->mc); }
 
         /* HPF (one-pole) */
         if (L->hpf_g > 0.f) { v->hpf += (mix - v->hpf) * L->hpf_g; mix -= v->hpf; }
@@ -895,6 +885,33 @@ typedef struct { float sr, isr, l1, l2, l2p, l2f, glide_k; } rctx_t;
 static block_p_t g_bset[3];
 static block_p_t g_vb[FM1ANX_MAX_VOICES];        /* per voice (matrix key / velocity / random) */
 static float g_scn[3][AN1X_SCENE_SIZE];
+static unsigned g_bvalid;
+static float g_bconfig[7];
+
+/* The scenes above contain the actual smoothed, modulated values, not the raw patch bytes.
+ * Reuse the derived coefficients only when those values and the calibration are unchanged.
+ * No extra per-voice storage; the same scene buffers already serve the layer/matrix paths. */
+static void shared_config(float sr)
+{
+    const float cfg[] = { sr, fm1anx_lvl_exp, fm1anx_vol_db, fm1anx_feg_oct,
+                          fm1anx_key_scale, fm1anx_cut_range, fm1anx_cut_pivot };
+    for (unsigned i = 0; i < sizeof cfg / sizeof cfg[0]; i++) {
+        if (g_bconfig[i] != cfg[i]) g_bvalid = 0;
+        g_bconfig[i] = cfg[i];
+    }
+}
+
+static void derive_shared(int idx, const float *scene, float sr)
+{
+    if (g_bvalid & (1u << idx)) {
+        int i = 0;
+        for (; i < SCN_USED; i++) if (scene[i] != g_scn[idx][i]) break;
+        if (i == SCN_USED) return;
+    }
+    derive(&g_bset[idx], scene, sr);
+    memcpy(g_scn[idx], scene, sizeof(float) * SCN_USED);
+    g_bvalid |= 1u << idx;
+}
 
 /* the voices first, first + step, ... into outl/outr (added); live: this call sets the screen's live values */
 static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *list, int cnt, float *outl, float *outr, int n, int live)
@@ -960,7 +977,7 @@ static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *li
         float oct = b.cutoff_oct + b.feg_oct * fegl * velf
                   + b.keytrk * ((float)v->note - 60.f) / 12.f + b.vcf_mod_oct * l2;
         float fc = clampf(exp2f(oct), 8.f, fminf(fm1anx_fc_max, sr * 0.45f));   /* AN1x top: self-osc at ~18 kHz */
-        vcf_coef_t vc = vcf_coefs(fc, b.res, sr);
+        vcf_coef_t vc = vcf_coefs(fc, b.res, sr, b.vcf_type);
         if (live && v->age >= newest) {                       /* the screen's live values: the newest voice's */
             newest = v->age;
             e->live_age = v->age;
@@ -1035,9 +1052,10 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
     /* shared parameter sets: global morph, scene 1, scene 2 (dual / split layers) */
     block_p_t *bset = g_bset; float (*scn)[AN1X_SCENE_SIZE] = g_scn;
     slew_init();
+    shared_config(sr);
     build_scene(e, e->morph, e->s.v);
     slew(e, 0, e->s.v);
-    derive(&bset[0], e->s.v, sr);
+    derive_shared(0, e->s.v, sr);
     e->pan_s += (e->pan - e->pan_s) * 0.3f;
     const block_p_t *bg = &bset[0];
 
@@ -1064,7 +1082,13 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
         if (need[idx]) {
             if (e->morph == (float)(idx - 1)) {            /* the morph sits on this scene: the global set is it */
                 memcpy(scn[idx], e->s.v, sizeof(float) * SCN_USED); bset[idx] = bset[0]; e->sm_on[idx] = 0;
-            } else { build_scene(e, (float)(idx - 1), scn[idx]); slew(e, idx, scn[idx]); derive(&bset[idx], scn[idx], sr); }
+                g_bvalid |= 1u << idx;
+            } else {
+                float scene[SCN_USED];
+                build_scene(e, (float)(idx - 1), scene);
+                slew(e, idx, scene);
+                derive_shared(idx, scene, sr);
+            }
         }
 
     rctx_t c = { sr, isr, l1, l2, l2p, l2f, glide_k };
@@ -1089,8 +1113,8 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
     } else if (e->post) e->post(e->post_ctx);
     float g = e->out_gain * 3.f * e->vol;
     for (int i = 0; i < n; i++) {
-        outl[i] = knee(outl[i] * g, 0.6f, 1.f) * (1.f / 1.1f);
-        outr[i] = knee(outr[i] * g, 0.6f, 1.f) * (1.f / 1.1f);
+        outl[i] = fm1anx_dsp_knee(outl[i] * g, 0.6f, 1.f) * (1.f / 1.1f);
+        outr[i] = fm1anx_dsp_knee(outr[i] * g, 0.6f, 1.f) * (1.f / 1.1f);
     }
 }
 

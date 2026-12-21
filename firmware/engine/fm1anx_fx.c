@@ -9,18 +9,11 @@
 #include "fm1anx_math.h"
 #include "fm1anx_mem.h"
 #include "fm1anx_fx.h"
+#include "fm1anx_dsp.h"
 
 #define PI_F 3.14159265f
 
 static inline float clampf(float x, float lo, float hi) { return x < lo ? lo : x > hi ? hi : x; }
-static inline float soft(float x) { x = clampf(x, -3.f, 3.f); return x * (27.f + x * x) / (27.f + 9.f * x * x); }
-static inline float knee(float x, float k, float c)  /* linear to k, then bending towards c */
-{
-    float a = fabsf(x);
-    if (a <= k) return x;
-    float t = (a - k) / (c - k), y = k + (c - k) * t / (1.f + t);
-    return x < 0.f ? -y : y;
-}
 
 /* --- 16-bit delay lines ------------------------------------------------------ */
 static void ln_init(fx_line_t *l, int16_t *mem, uint32_t len) { l->buf = mem; l->len = len < 2 ? 2 : len; l->w = 0; }
@@ -293,12 +286,11 @@ static inline float rom_sin(uint32_t ph)     /* top 8 bits index, next 8 bits in
     return k_sin_rom[i] + (k_sin_rom[i + 1] - k_sin_rom[i]) * f;
 }
 
-static inline float sat(float x) { return clampf(x, -1.f, 1.f); }    /* saturating DSP accumulator */
 
 /* XG distortion: drive, edge (clip curve: 0 soft .. 127 hard), output; no oversampling */
 static inline float xg_clip(float x, float edge)
 {
-    float s = soft(x), h = clampf(x, -1.f, 1.f);
+    float s = fm1anx_dsp_soft(x), h = fm1anx_dsp_sat(x);
     return s + (h - s) * edge;
 }
 
@@ -327,7 +319,7 @@ static void var_process(fm1anx_fx_t *fx, float x, float *ol, float *or_, float u
         float base = fx->v_dly + dep + 2.f;
         float tl = ln_readf(&fx->var_l, base + dep * sl);
         float tr = ln_readf(&fx->var_l, base + dep * sr2);
-        ln_write(&fx->var_l, sat(x + fx->v_fb * 0.5f * (tl + tr)));
+        ln_write(&fx->var_l, fm1anx_dsp_sat(x + fx->v_fb * 0.5f * (tl + tr)));
         l = tl; r = tr;
         if (t != FX_VAR_FLANGER && fx->v_offset > 0.f) {              /* AM type: tremolo on the wet taps */
             float am = 0.15f * clampf(fx->v_offset, 0.f, 4.f);
@@ -350,7 +342,7 @@ static void var_process(fm1anx_fx_t *fx, float x, float *ol, float *or_, float u
             float o = cl * yl + fx->ap[0][i]; fx->ap[0][i] = yl - cl * o; yl = o;
             o = cr * yr + fx->ap[1][i]; fx->ap[1][i] = yr - cr * o; yr = o;
         }
-        fx->ap_fb[0] = sat(yl); fx->ap_fb[1] = sat(yr);
+        fx->ap_fb[0] = fm1anx_dsp_sat(yl); fx->ap_fb[1] = fm1anx_dsp_sat(yr);
         l = yl; r = yr;
         break; }
     case FX_VAR_AUTOPAN: {
@@ -400,7 +392,7 @@ static void var_process(fm1anx_fx_t *fx, float x, float *ol, float *or_, float u
          * again (the even part's DC and the intermodulation below the tune frequency go), then mixed in low
          * under the full dry signal: presence and air more than loudness */
         float sc = bq_run(&fx->ex_hp, x), u = sc * fx->v_ex_drv, au = fabsf(u);
-        float g = (soft(u) + 0.45f * u * au / (1.f + au)) * fx->v_ex_norm;
+        float g = (fm1anx_dsp_soft(u) + 0.45f * u * au / (1.f + au)) * fx->v_ex_norm;
         fx->ex_lp += (g - fx->ex_lp) * fx->v_hpf_k;               /* first-order high pass after the generator */
         l = r = x + (g - fx->ex_lp) * fx->v_mix * 0.7f;
         break; }
@@ -421,7 +413,7 @@ static void var_process(fm1anx_fx_t *fx, float x, float *ol, float *or_, float u
         for (int p = 0; p < 2; p++) {
             fx->wah_low += f * fx->wah_band;
             float hp = x - fx->wah_low - q * fx->wah_band;
-            fx->wah_band = sat(fx->wah_band + f * hp);
+            fx->wah_band = fm1anx_dsp_sat(fx->wah_band + f * hp);
         }
         float y = fx->wah_band;
         if (t == FX_VAR_WAH_DIST) y = dist_block(fx, y);
@@ -749,8 +741,8 @@ FM1ANX_HOT static void fx_loop(fm1anx_fx_t *fx, const float *inl, const float *i
             } else { rl = fx->rev_out[0]; rr = fx->rev_out[1]; }
         }
         /* output stage: soft saturation like the engine (DAC headroom) */
-        outl[i] = knee(l + dl * s->dly_return + rl * s->rev_return * 1.5f, 0.75f, 1.09f) * 0.92f;   /* clean below 0.75 */
-        outr[i] = knee(r + dr * s->dly_return + rr * s->rev_return * 1.5f, 0.75f, 1.09f) * 0.92f;
+        outl[i] = fm1anx_dsp_knee(l + dl * s->dly_return + rl * s->rev_return * 1.5f, 0.75f, 1.09f) * 0.92f;   /* clean below 0.75 */
+        outr[i] = fm1anx_dsp_knee(r + dr * s->dly_return + rr * s->rev_return * 1.5f, 0.75f, 1.09f) * 0.92f;
     }
 }
 
