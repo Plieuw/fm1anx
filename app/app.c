@@ -943,7 +943,7 @@ static void input(void)
             int was = ui.vdirty;
             if (quick_direct(q)) quick_direct_set(q, set.quick[q]);
             else post(AEV_SRC, 0, FM1ANX_SRC_KNOB1 + q, set.quick[q] / 127.f);
-            settings_touch();
+            /* (no settings save: the knobs follow the voice, a flash write mid-play was the glitch) */
             if (ui.vdirty != was) ui.redraw = 1; else ui.redraw_k = 1;
         }
     }
@@ -2030,6 +2030,13 @@ void app_frame(void)
         int idx = pc_req - 1;
         pc_req = 0;
         if (idx >= 0 && idx < (int)(BANK_A_N + BANK_B_N)) { if (ui.list) list_close(); voice_load((uint32_t)idx); }
+    }
+    {                                                /* the settings go to flash only in a pause: no key held, */
+        static uint32_t busy_at;                     /* nothing sounding, for 2 s */
+        int busy = ui.keys != 0;
+        for (int i = 0; i < eng.nvoices && !busy; i++) busy = eng.voice[i].aeg.stage != 0;
+        if (busy) busy_at = now;
+        if (set_changed_at && now - busy_at < 2000u) set_changed_at = set_changed_at > now - 3000u ? set_changed_at : (now - 3000u) | 1u;
     }
     if (set_changed_at && now - set_changed_at > 3000u) {   /* settings kept a while after the last change */
         set_changed_at = 0;

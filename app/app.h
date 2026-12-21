@@ -4,6 +4,9 @@
  * plieuwski */
 #pragma once
 #include <stdint.h>
+/* a flash erase (the settings store) in windows of ~1 ms with the sound and the keys going on between them, not one
+ * 8-17 ms window with the sound silenced: that one was a click and a stalled keyboard 3 s after a knob or a voice */
+#define FM1B_ERASE_SLICED 1
 #include "plat.h"
 
 #define APP_NAME "FM1ANX"
