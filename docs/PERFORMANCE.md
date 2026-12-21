@@ -118,3 +118,9 @@ Check with CC1 = 73, then one clockwise ALGO click. Expect CC1 = 75 and a contin
 ### Stereo checks
 
 With Pan off, Separate spreads Unison voices or separates the scenes in Dual and Split. Alternate cycles left, right, center. Random picks a position per note. The order and random distribution are implementation choices (AN1x manual p. 76). CC10 adds a persistent pan offset for the current voice. Test dry with Separate 32 and CC10 centered. At A4 with Detune 10 the estimated 1.5 cents per step gives about 3.81 Hz between the outer VCO1 frequencies. This is a firmware prediction awaiting hardware calibration.
+
+### VOP3 approximations
+
+[OpenAM-AN1x architecture](https://github.com/alanmarcero/OpenAM-AN1x/blob/main/docs/ARCHITECTURE.md) reports a pitch target of 4096 units per octave and filtering in the self-FM loop. Its [Vop3Dsp implementation](https://github.com/alanmarcero/OpenAM-AN1x/blob/main/src/hw/Vop3Dsp.cpp) separates the target from the glide state. FM1 rounds the key target before glide, retaining A4 = 440 Hz, independent VCO fine tuning and continuous FM increments. The largest equal-temperament deviation for integer keys is about 0.098 cents.
+
+For VCO1 self-FM only, average the two preceding oscillator samples. This is a low-cost model of the feedback filter. The coefficients are an assumption pending hardware measurements. VCO2 modulation and the audible oscillator taps bypass this filter. No emulator code or ROM assets are imported.

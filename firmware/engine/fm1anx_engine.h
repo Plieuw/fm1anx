@@ -20,6 +20,7 @@ typedef struct {
     float prev, p2, nxt;         /* polyBLEP (4 point, cubic B-spline): the two samples before (two samples delay),
                                     the correction waiting for the next one */
     float lp, lp2;               /* edge filter state (2 one-poles) */
+    float prior;                 /* previous VCO1 sample for self-FM */
     float last;                  /* last output (FM / ring source) */
     uint8_t fresh;               /* start: prev from the wave at the phase */
 } fm1anx_osc_t;

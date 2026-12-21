@@ -129,6 +129,19 @@ static void test_fm_edge_tap(void)
     double expected = p.inc1 + 0.5 * p.fm_k;
     printf("FM sine tap: audio peak %.3f, control %.3f..%.3f, mean increment error %.3f%%\n", pk, min, max, 100. * (mean / expected - 1.));
     CHECK(pk > 1.5f && min < 0.01f && max > 0.99f && fabs(mean / expected - 1.) < 0.002, "boosted sine/control separation");
+    /* Alternating samples cancel in the self-feedback path only. */
+    p.fm_src2 = 1; p.fm_norm = 1.f; p.fm_k = 8192.f;
+    float x, mod;
+    o1.phase = 0; o1.last = 1.f; o1.prior = -1.f;
+    osc_pair(&p, &o1, &o2, &sub, &x, &mod);
+    CHECK(o1.phase == (uint32_t)p.inc1 + 4096u && o1.prior == 1.f, "self FM rejects alternating feedback");
+    o1.phase = 0; o1.last = o1.prior = 1.f;
+    osc_pair(&p, &o1, &o2, &sub, &x, &mod);
+    CHECK(o1.phase == (uint32_t)p.inc1 + 8192u, "self FM keeps DC depth");
+    for (int n = 0; n < 128; n++) {
+        double steps = 4096. * log2(note_hz((float)n) / 440.);
+        CHECK(fabs(steps - round((n - 69) * 4096. / 12.)) < .002, "pitch target key %d", n);
+    }
     CHECK(fm_control(-0.5f, 1.f) == 0.25f && fm_control(0.5f, 1.f) == 0.75f, "plain saw FM unchanged within nominal range");
 }
 

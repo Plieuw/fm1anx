@@ -20,7 +20,14 @@ float fm1anx_mix_k = 6.f, fm1anx_mix_c = 10.f;   /* mixer: clean up to 6 (~10x a
 static inline float bip(float v)  { return (v - 64.f) * (1.f / 64.f); }   /* 64-centred -> -1..1 */
 static inline float uni(float v)  { return v * (1.f / 127.f); }
 static inline float semis(float s) { return exp2f(s * (1.f / 12.f)); }
-static inline float note_hz(float n) { return 440.f * exp2f((n - 69.f) * (1.f / 12.f)); }
+/* VOP3 pitch target model: 4096 units/octave. Quantize the key once,
+ * before glide, not the FM increment, tuning controls or phase. */
+static inline float note_hz(float n)
+{
+    float target = (n - 69.f) * (4096.f / 12.f);
+    int steps = (int)(target + (target < 0.f ? -0.5f : 0.5f));
+    return 440.f * exp2f((float)steps * (1.f / 4096.f));
+}
 
 /* AN1x 0..127 time -> seconds (1 ms .. ~10 s, exponential) */
 static inline float eg_time(float v) { return 0.001f * exp2f(v * (13.3f / 127.f)); }
@@ -501,7 +508,9 @@ static inline __attribute__((always_inline)) void osc_pair(const pair_p_t *p, fm
     float fmod;
     switch (p->fm_src2) {
     case 0:  fmod = fm_control(o2->last, p->fm_norm); break;
-    case 1:  fmod = fm_control(o1->last, p->fm_norm); break;
+    case 1:  /* Model the self-FM feedback filter with two delayed samples.
+              * Unity at DC and a zero at Nyquist. No filtering of VCO2. */
+        fmod = fm_control(0.5f * (o1->last + o1->prior), p->fm_norm); break;
     case 2:  *subph += (uint32_t)(int32_t)p->sub_inc; fmod = (*subph & 0x80000000u) ? 0.f : 1.f; break;
     default: fmod = p->fm_slow; break;
     }
@@ -517,7 +526,7 @@ static inline __attribute__((always_inline)) void osc_pair(const pair_p_t *p, fm
     if (p->ed1.lp < 1.f) { o1->lp += (s1 - o1->lp) * p->ed1.lp; o1->lp2 += (o1->lp - o1->lp2) * p->ed1.lp; s1 = o1->lp2; }
     s1 *= p->ed1.g;
     if (p->ed1.sw > 0.f) s1 += (rom_sine(o1->phase + p->ed1.ph) * p->ed1.sg - s1) * p->ed1.sw;
-    o2->last = s2; o1->last = s1;
+    o2->last = s2; o1->prior = o1->last; o1->last = s1;
     *s1o = s1; *s2o = s2;
 }
 
