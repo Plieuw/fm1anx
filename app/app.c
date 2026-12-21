@@ -7,6 +7,7 @@
  * screen and talks to the render through a small event queue. MIDI in is read inside the render.
  * plieuwski */
 #include "fm1anx_engine.h"
+#include "fm1anx_dsp.h"
 #include "fm1anx_fx.h"
 #include "fm1anx_perf.h"
 #include "fm1anx_ui.h"
@@ -139,7 +140,7 @@ void app_overload(void) { overload = 1; }
 void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
 {
     static float gain_now;
-    float gain = (float)master_q12 * (8388607.0f / 4096.0f) * 2.0f;   /* engine level ~0.5 FS at MASTER max */
+    float gain = (float)master_q12 * (2.0f / 4096.0f); /* preserve the normal-level MASTER gain */
     float pk = 0.f;
     midi_in();
     events();
@@ -152,14 +153,13 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     fm1anx_perf_process(&pf, blk_l, blk_r, (int)n);
     for (uint32_t i = 0; i < n; i++) {
         gain_now += (gain - gain_now) * 0.004f;
-        float l = blk_l[i], r = blk_r[i];
+        float l = fm1anx_output_sample(blk_l[i] * gain_now);
+        float r = fm1anx_output_sample(blk_r[i] * gain_now);
         float a = l < 0.f ? -l : l, b = r < 0.f ? -r : r;
         if (a > pk) pk = a;
         if (b > pk) pk = b;
-        l = l > 1.f ? 1.f : l < -1.f ? -1.f : l;
-        r = r > 1.f ? 1.f : r < -1.f ? -1.f : r;
-        lr[2 * i] = (int32_t)(l * gain_now);
-        lr[2 * i + 1] = (int32_t)(r * gain_now);
+        lr[2 * i] = fm1anx_pcm24(l);
+        lr[2 * i + 1] = fm1anx_pcm24(r);
     }
     peak_q = (int32_t)(pk * 1000.f);
 }

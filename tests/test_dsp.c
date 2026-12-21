@@ -1,0 +1,68 @@
+/* Original synthetic test signals. Exercise the DSP primitives and the
+ * real post-MASTER PCM conversion, independently of hardware and patches. */
+#include <math.h>
+#include <stdio.h>
+#include "../firmware/engine/fm1anx_engine.c"
+
+static int fails;
+#define CHECK(c, msg) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, msg); fails++; } } while (0)
+
+static void output_test(void)
+{
+    float prev = -1.f;
+    for (int i = -8000; i <= 8000; i++) {
+        float x = i * 0.001f;
+        float y = fm1anx_output_sample(x);
+        CHECK(y >= prev && y > -1.f && y < 1.f, "monotonic bounded overload");
+        CHECK(y == -fm1anx_output_sample(-x), "symmetric output");
+        if (fabsf(x) <= 0.9f) CHECK(y == x, "nominal level remains linear");
+        int32_t pcm = fm1anx_pcm24(y);
+        CHECK(pcm >= -8388608 && pcm <= 8388607, "24-bit range");
+        prev = y;
+    }
+    CHECK(fm1anx_pcm24(2.f) == 8388607 && fm1anx_pcm24(-2.f) == -8388608, "hard PCM boundary");
+    CHECK(fm1anx_pcm24(NAN) == 0 && fm1anx_output_sample(NAN) == 0.f, "NaN guard");
+    CHECK(isfinite(fm1anx_output_sample(INFINITY)) && isfinite(fm1anx_output_sample(-INFINITY)), "infinite input guard");
+    CHECK(fm1anx_pcm24(fm1anx_output_sample(0.25f * 2.f)) == 4194303, "normal max-MASTER gain");
+    CHECK(fm1anx_pcm24(fm1anx_output_sample(0.9f * 2.f)) < 8388607, "hot max-MASTER gain");
+    printf("output: at master max, 0.25 -> %.5f, 0.90 -> %.5f; PCM always in range\n",
+           (double)fm1anx_output_sample(0.25f * 2.f), (double)fm1anx_output_sample(0.9f * 2.f));
+}
+
+static void filter_test(void)
+{
+    /* Hot oscillators, resonance extremes and cutoff extremes at both rates.
+     * Exercise every family, including the inactive coefficients being zero. */
+    const float rates[] = {44100.f, 48000.f};
+    const float res[] = {-0.12f, 0.f, 0.5f, 1.f};
+    float peak = 0.f;
+    for (int s = 0; s < 2; s++) for (int t = 0; t < 6; t++) {
+        for (int q = 0; q < 4; q++) {
+            fm1anx_vcf_t v = {0};
+            for (int b = 0; b < 240; b++) {
+                float fc = 8.f * exp2f((float)b / 239.f * 11.f);
+                vcf_coef_t c = vcf_coefs(fc, res[q], rates[s], t);
+                CHECK(t <= 1 ? c.f == 0.f && c.q == 0.f : c.g == 0.f && c.k == 0.f,
+                      "only active coefficient family");
+                for (int i = 0; i < 32; i++) {
+                    float x = ((float)((b * 32 + i) % 97) / 48.f - 1.f) * 3.f;
+                    float y = vcf_tick(&v, x, &c, t);
+                    if (!isfinite(y) || fabsf(y) > 40.f) {
+                        CHECK(0, "filter output unstable");
+                        return;
+                    }
+                    if (fabsf(y) > peak) peak = fabsf(y);
+                }
+            }
+        }
+    }
+    printf("all six VCF types: hot-input sweep finite (largest internal peak %.3f)\n", (double)peak);
+}
+
+int main(void)
+{
+    output_test();
+    filter_test();
+    if (!fails) puts("all DSP block tests passed");
+    return fails != 0;
+}
