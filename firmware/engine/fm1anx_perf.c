@@ -683,6 +683,10 @@ static void fx_post(void *ctx)
     if (pk < 1e-6f && po < 3e-5f) pf->fx_quiet += (uint32_t)m; else pf->fx_quiet = 0;
 }
 
+#ifndef FM1ANX_DAC
+#define FM1ANX_DAC 0
+#endif
+#if FM1ANX_DAC
 /* the DAC + output stage on the final mix */
 static void dac_out(fm1anx_perf_t *pf, float *outl, float *outr, int m)
 {
@@ -705,6 +709,7 @@ static void dac_out(fm1anx_perf_t *pf, float *outl, float *outr, int m)
     }
     pf->dac.rng = r;
 }
+#endif
 
 void fm1anx_perf_process(fm1anx_perf_t *pf, float *outl, float *outr, int n)
 {
@@ -743,7 +748,9 @@ void fm1anx_perf_process(fm1anx_perf_t *pf, float *outl, float *outr, int n)
                 pf->dry_w += (uint32_t)m;
             } else fm1anx_render_stereo(pf->e, outl, outr, m);
         } else { memset(outl, 0, sizeof(float) * (size_t)m); memset(outr, 0, sizeof(float) * (size_t)m); }
-        dac_out(pf, outl, outr, m);
+#if FM1ANX_DAC
+        dac_out(pf, outl, outr, m);                  /* off for now (CPU): -DFM1ANX_DAC=1 */
+#endif
         pf->t_now += (double)m / pf->sr;
         outl += m; outr += m; n -= m;
     }

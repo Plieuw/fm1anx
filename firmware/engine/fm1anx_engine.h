@@ -50,6 +50,7 @@ typedef struct {
     float    hpf, fb;            /* HPF state, VCA feedback sample */
     float    dc_x, dc_y;         /* DC cut after the mixer (AC coupling) */
     float    cz1, cz2;           /* oscillator top lift (polyBLEP-4 droop), two samples back */
+    uint8_t  vb_age;             /* blocks until its own parameter set is derived again */
     fm1anx_env_t aeg, feg;
     uint32_t noise;              /* own noise generator: the voices may render on two cores */
 } fm1anx_voice_t;

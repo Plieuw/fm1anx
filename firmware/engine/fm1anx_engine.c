@@ -51,6 +51,13 @@ static inline float lfo_hz(float v) { v = clampf(v, 1.f, 256.f) / 256.f; return 
 /* 2-byte scene value (MSB*128 + LSB) */
 static inline float w2(const float *s, int o) { return s[o] * 128.f + s[o + 1]; }
 
+/* two uniforms from one xorshift step (16 bits each): half the work of two LCG draws */
+static inline __attribute__((always_inline)) float white2(uint32_t *s)
+{
+    uint32_t x = *s ? *s : 0x9E3779B9u;
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5; *s = x;
+    return (float)((int32_t)(int16_t)x + (int32_t)(int16_t)(x >> 16)) * (1.f / 32768.f);
+}
 static inline __attribute__((always_inline)) float white(uint32_t *s)
 {
     *s = *s * 1664525u + 1013904223u;
@@ -66,6 +73,7 @@ static const uint8_t k_switch[] = {
     AN1X_S_VCF_TYPE, 0x43,
 };
 /* low bytes of 2-byte values: not clamped per byte (the combined value is clamped) */
+#define SCN_USED AN1X_S_MATRIX                    /* the scene's sound part (the matrix is perf's) */
 static const uint8_t k_lsb2[] = { AN1X_S_LFO1_SPEED + 1, AN1X_S_LFO2_SPEED + 1,
     AN1X_S_VCO1 + AN1X_VCO_PMOD_LSB, AN1X_S_VCO2 + AN1X_VCO_PMOD_LSB, AN1X_S_FEG_DEPTH + 1 };
 
@@ -127,7 +135,7 @@ static float eg_block(fm1anx_env_t *g, const eg_coef_t *c, int n)
         case 3: g->level = c->sus; n = 0; break;
         case 4:
             g->level *= pow_n(1.f - c->cr, n); n = 0;
-            if (g->level < 3e-4f) { g->level = 0.f; g->stage = 0; }   /* -70 dB: below the AN1x's own noise */
+            if (g->level < 1e-3f) { g->level = 0.f; g->stage = 0; }   /* -60 dB: a tail under the others, freed (CPU) */
             break;
         default: n = 0; break;
         }
@@ -589,6 +597,7 @@ static inline __attribute__((always_inline)) float vcf_tick(fm1anx_vcf_t *f, flo
 static void voice_start(fm1anx_engine_t *e, fm1anx_voice_t *v, int note, int vel, int retrig,
                         int layer, float detune, float pan)
 {
+    v->vb_age = 0;                                   /* its own parameter set: derived at once */
     float target = note_hz((float)note);
     int glide = e->porta_on && e->porta_s > 0.f && e->last_hz > 0.f;
     if (glide && e->patch) {                              /* mono/legato "fingered": glide only when legato */
@@ -606,7 +615,7 @@ static void voice_start(fm1anx_engine_t *e, fm1anx_voice_t *v, int note, int vel
         v->aeg.stage = 1; v->feg.stage = 1; v->peg = 1.f;
         if (v->aeg.level < 1e-4f) {
             memset(&v->o1, 0, sizeof v->o1); memset(&v->o2, 0, sizeof v->o2);
-            v->o1.fresh = v->o2.fresh = 1; v->cz1 = v->cz2 = 0.f;   /* the held sample from the wave at the phase */
+            v->o1.fresh = v->o2.fresh = 1; v->cz1 = v->cz2 = 0.f; v->vb_age = 0;   /* the held sample from the wave at the phase */
             v->fb = 0.f;
             v->glide_freq = glide ? e->last_hz : target;
         }
@@ -785,26 +794,28 @@ static void slew_init(void)
 static void slew(fm1anx_engine_t *e, int set, float *v)
 {
     float *sm = e->sm[set];
-    if (!e->sm_on[set]) { for (int i = 0; i < AN1X_SCENE_SIZE; i++) sm[i] = v[i]; e->sm_on[set] = 1; return; }
-    for (int i = 0; i < AN1X_SCENE_SIZE; i++)
+    if (!e->sm_on[set]) { for (int i = 0; i < SCN_USED; i++) sm[i] = v[i]; e->sm_on[set] = 1; return; }
+    for (int i = 0; i < SCN_USED; i++)
         if (k_slew[i]) { sm[i] += (v[i] - sm[i]) * 0.3f; v[i] = sm[i]; } else sm[i] = v[i];
 }
 
 /* scene for a morph position, plus global offsets and overrides */
+/* the scene the voices hear: morph, modulation, direct overrides, clipped. Only the sound part (below the matrix,
+ * which perf decodes from the patch itself) */
 static void build_scene(const fm1anx_engine_t *e, float m, float *out)
 {
     const uint8_t *a = e->patch->scene[0], *b = e->patch->scene[1];
-    for (int i = 0; i < AN1X_SCENE_SIZE; i++) out[i] = a[i] + (b[i] - a[i]) * m + e->mod[i];
-    const uint8_t *pick = m < 0.5f ? a : b;
-    for (unsigned i = 0; i < sizeof k_switch; i++) out[k_switch[i]] = pick[k_switch[i]];
-    for (int i = 0; i < AN1X_SCENE_SIZE; i++) {
-        if (e->over[i] >= 0) out[i] = (float)e->over[i];
-        out[i] = clampf(out[i], 0.f, 127.f);
+    const float *md = e->mod; const int16_t *ov = e->over;
+    for (int i = 0; i < SCN_USED; i++) {
+        float v = ov[i] >= 0 ? (float)ov[i] : (float)a[i] + (float)(b[i] - a[i]) * m + md[i];
+        out[i] = v < 0.f ? 0.f : v > 127.f ? 127.f : v;
     }
+    const uint8_t *pick = m < 0.5f ? a : b;
+    for (unsigned i = 0; i < sizeof k_switch; i++) if (ov[k_switch[i]] < 0) out[k_switch[i]] = pick[k_switch[i]];
     for (unsigned k = 0; k < sizeof k_lsb2; k++) {           /* low bytes of 2-byte values may carry over */
         int i = k_lsb2[k];
-        float v = a[i] + (b[i] - a[i]) * m + e->mod[i];
-        out[i] = e->over[i] >= 0 ? (float)e->over[i] : clampf(v, -512.f, 512.f);
+        float v = a[i] + (b[i] - a[i]) * m + md[i];
+        out[i] = ov[i] >= 0 ? (float)ov[i] : clampf(v, -512.f, 512.f);
     }
 }
 
@@ -839,7 +850,7 @@ FM1ANX_HOT static void voice_loop(fm1anx_voice_t *v, const vloop_t *L, float *ou
          * (within 0.5 dB to 16 kHz) without its aliasing */
         float mix = 1.298f * v->cz1 - 0.149f * (om + v->cz2) + v->fb * L->fbk;
         v->cz2 = v->cz1; v->cz1 = om;
-        if (L->noisy) mix += (white(&v->noise) + white(&v->noise) + white(&v->noise) + white(&v->noise)) * L->noise;
+        if (L->noisy) mix += (white2(&v->noise) + white2(&v->noise)) * L->noise;   /* sum of 4 uniforms */
 
         /* DC cut (~10 Hz): ring mod of correlated VCOs and sync/FM produce DC; then the saturation */
         { float y0 = mix - v->dc_x + 0.9987f * v->dc_y; v->dc_x = mix; v->dc_y = y0; mix = knee(y0, L->mk, L->mc); }
@@ -859,6 +870,7 @@ FM1ANX_HOT static void voice_loop(fm1anx_voice_t *v, const vloop_t *L, float *ou
 
 typedef struct { float sr, isr, l1, l2, l2p, l2f, glide_k; } rctx_t;
 static block_p_t g_bset[3];
+static block_p_t g_vb[FM1ANX_MAX_VOICES];        /* per voice (matrix key / velocity / random) */
 static float g_scn[3][AN1X_SCENE_SIZE];
 
 /* the voices first, first + step, ... into outl/outr (added); live: this call sets the screen's live values */
@@ -873,18 +885,24 @@ static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *li
         float vel = v->velocity * (1.f / 127.f);
 
         /* parameters for this voice: layer scene and per-voice matrix sources */
-        block_p_t bv; const block_p_t *bp;
+        const block_p_t *bp;
         int idx = v->layer < 0 ? 0 : 1 + v->layer;
-        if (e->nvmod > 0) {
-            float sc[AN1X_SCENE_SIZE];
-            memcpy(sc, idx ? g_scn[idx] : e->s.v, sizeof sc);
-            for (int k = 0; k < e->nvmod; k++) {
-                const fm1anx_vmod_t *m = &e->vmod[k];
-                float src = m->src == FM1ANX_VSRC_KEY ? ((float)v->note - 60.f) / 64.f
-                          : m->src == FM1ANX_VSRC_VEL ? vel : v->rnd;
-                sc[m->dest] = clampf(sc[m->dest] + src * m->amount, 0.f, 127.f);
+        if (e->nvmod > 0) {                            /* key / velocity / random in the matrix: the voice's own set, */
+            int vi = (int)(v - e->voice);              /* derived every 4th block (~3 ms; fresh at the note's start) */
+            if (v->vb_age == 0) {
+                float sc[AN1X_SCENE_SIZE];
+                memcpy(sc, idx ? g_scn[idx] : e->s.v, sizeof(float) * SCN_USED);
+                for (int k = 0; k < e->nvmod; k++) {
+                    const fm1anx_vmod_t *m = &e->vmod[k];
+                    float src = m->src == FM1ANX_VSRC_KEY ? ((float)v->note - 60.f) / 64.f
+                              : m->src == FM1ANX_VSRC_VEL ? vel : v->rnd;
+                    sc[m->dest] = clampf(sc[m->dest] + src * m->amount, 0.f, 127.f);
+                }
+                derive(&g_vb[vi], sc, sr);
+                v->vb_age = 4;
             }
-            derive(&bv, sc, sr); bp = &bv;
+            v->vb_age--;
+            bp = &g_vb[vi];
         } else {
             bp = &g_bset[idx];
         }
@@ -1017,7 +1035,11 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
     for (int vi = 0; vi < e->nvoices; vi++)
         if (e->voice[vi].aeg.stage != 0 && e->voice[vi].layer >= 0) need[1 + e->voice[vi].layer] = 1;
     for (int idx = 1; idx < 3; idx++)
-        if (need[idx]) { build_scene(e, (float)(idx - 1), scn[idx]); slew(e, idx, scn[idx]); derive(&bset[idx], scn[idx], sr); }
+        if (need[idx]) {
+            if (e->morph == (float)(idx - 1)) {            /* the morph sits on this scene: the global set is it */
+                memcpy(scn[idx], e->s.v, sizeof(float) * SCN_USED); bset[idx] = bset[0]; e->sm_on[idx] = 0;
+            } else { build_scene(e, (float)(idx - 1), scn[idx]); slew(e, idx, scn[idx]); derive(&bset[idx], scn[idx], sr); }
+        }
 
     rctx_t c = { sr, isr, l1, l2, l2p, l2f, glide_k };
     /* the sounding voices, split over the cores: the second core takes the effects (post) too, worth ~2 voices */

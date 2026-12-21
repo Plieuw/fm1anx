@@ -318,7 +318,8 @@ static void fx_text(int kind, int raw, char *val, int n)
     case K_PCT:   fm1anx_snprintf(val, (size_t)n, "%d", raw); break;
     case K_FREQ:  { int hz = (int)(fm1anx_fx_xg_freq(raw) + 0.5f);
                     if (hz >= 1000) fm1anx_snprintf(val, (size_t)n, "%d.%dk", hz / 1000, hz % 1000 / 100);
-                    else fm1anx_snprintf(val, (size_t)n, "%d Hz", hz); break; }
+                    else fm1anx_snprintf(val, (size_t)n, "%d Hz", hz);
+                    break; }
     case K_LFO:   { int c = (int)(fm1anx_fx_lfo_hz(raw) * 100.f + 0.5f); fm1anx_snprintf(val, (size_t)n, "%d.%d%d Hz", c / 100, c / 10 % 10, c % 10); break; }
     case K_DB:    { int v = (raw - 64) * 12 / 64; fm1anx_snprintf(val, (size_t)n, "%s%d dB", v > 0 ? "+" : "", v); break; }
     case K_NOTE:  fm1anx_snprintf(val, (size_t)n, "%s", notes[raw < 0 ? 0 : raw > 10 ? 10 : raw]); break;
@@ -329,7 +330,9 @@ static void fx_text(int kind, int raw, char *val, int n)
     case K_SEMI:  { int v = raw - 24; fm1anx_snprintf(val, (size_t)n, "%s%d st", v > 0 ? "+" : "", v); break; }
     case K_DIR:   fm1anx_snprintf(val, (size_t)n, "%s", dir[raw < 0 ? 0 : raw > 5 ? 5 : raw]); break;
     case K_Q:     fm1anx_snprintf(val, (size_t)n, "%d.%d", raw / 10, raw % 10); break;
-    case K_DAMP:  fm1anx_snprintf(val, (size_t)n, "0.%d", raw >= 10 ? 0 : raw); if (raw >= 10) fm1anx_snprintf(val, (size_t)n, "1.0"); break;
+    case K_DAMP:  if (raw >= 10) fm1anx_snprintf(val, (size_t)n, "1.0");
+                  else fm1anx_snprintf(val, (size_t)n, "0.%d", raw);
+                  break;
     default:      fm1anx_snprintf(val, (size_t)n, "%d", raw); break;
     }
 }
