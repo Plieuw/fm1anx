@@ -48,6 +48,15 @@ int main(void)
     fm1anx_ui_button(&ui, FM1ANX_BTN_OSC);
     CHECK(ui.page == 0 && ui.half == 0 && !strcmp(fm1anx_ui_page_name(ui.btn, 0), "SYNC/FM"), "OSC opens SYNC/FM 1A");
     fm1anx_ui_button(&ui, FM1ANX_BTN_OSC); CHECK(!strcmp(fm1anx_ui_page_name(ui.btn, ui.page), "VCO1"), "SEL: SYNC/FM, VCO1");
+    v.scene[0][AN1X_S_ALGORITHM] = 1;
+    fm1anx_ui_set(&ui, 0, 2); fm1anx_ui_label(&ui, 0, nm, val, sizeof val);
+    CHECK(!strcmp(val, "innr1"), "sync waveform 2");
+    fm1anx_ui_set(&ui, 0, 4); fm1anx_ui_label(&ui, 0, nm, val, sizeof val);
+    CHECK(!strcmp(val, "innr3"), "sync waveform 4");
+    v.scene[0][AN1X_S_ALGORITHM] = 0;
+    fm1anx_ui_set(&ui, 0, 2); fm1anx_ui_label(&ui, 0, nm, val, sizeof val);
+    CHECK(!strcmp(val, "saw2"), "non-sync waveform 2");
+    fm1anx_ui_set(&ui, 0, 0);
     fm1anx_ui_button(&ui, FM1ANX_BTN_VCF);
     CHECK(!strcmp(fm1anx_ui_page_name(ui.btn, ui.page), "VCF") && fm1anx_ui_group(&ui) == FM1ANX_GRP_VCF, "VCF opens VCF");
     int p0 = ui.page;

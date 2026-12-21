@@ -117,8 +117,40 @@ static void silent_seq_retrigger(void)
     }
 }
 
+/* Accumulate wrapped phase deltas per sample. This measures actual pitch,
+ * independent of the waveform, filter and DAC noise. */
+static void unison_pitch(void)
+{
+    for (int rate = 44100; rate <= 48000; rate += 3900) {
+        for (int mode = 1; mode <= 2; mode++) {
+            an1x_voice_init(&P); P.common[0x0C] = (uint8_t)mode; P.common[0x0F] = 10;
+            for (int sc = 0; sc < 2; sc++) {
+                P.scene[sc][AN1X_S_VCO2_LEVEL] = 100;
+                P.scene[sc][AN1X_S_VCO2 + AN1X_VCO_FINE] = 67;
+            }
+            fm1anx_init(&E, (float)rate, 10); fm1anx_perf_init(&PF, &E, 0, (float)rate);
+            fm1anx_perf_set_patch(&PF, &P); fm1anx_perf_note_on(&PF, 69, 100);
+            double f[2][2] = {{0}}; uint32_t prev[2][2] = {{0}};
+            for (int i = 0; i < rate; i += 32) {
+                int n = rate - i < 32 ? rate - i : 32;
+                fm1anx_perf_process(&PF, L, R, n);
+                for (int v = 0; v < 2; v++) for (int o = 0; o < 2; o++) {
+                    uint32_t ph = o ? E.voice[v].o2.phase : E.voice[v].o1.phase;
+                    f[v][o] += (double)(uint32_t)(ph - prev[v][o]) / 4294967296.;
+                    prev[v][o] = ph;
+                }
+            }
+            printf("pitch %d mode %d: VCO1 %.4f/%.4f, VCO2 %.4f/%.4f Hz\n", rate, mode, f[0][0], f[1][0], f[0][1], f[1][1]);
+            CHECK(fabs(f[0][1] - 440. * exp2(3. / 1200.)) < 0.005 && f[0][1] == f[1][1], "VCO2 fine only");
+            if (mode == 1) CHECK(f[0][0] < 439. && f[1][0] > 441., "VCO1 unison spread");
+            else CHECK(fabs(f[0][0] - 440.) < 0.005 && f[0][0] == f[1][0], "no detune in plain Dual");
+        }
+    }
+}
+
 int main(void)
 {
+    unison_pitch();
     silent_seq_retrigger();
     {   /* overload: the quietest voice fades in one block, the cap drops, held notes above it are released */
         an1x_voice_init(&P); setup();
@@ -202,7 +234,7 @@ int main(void)
     base_patch(); P.common[0x0C] = 1; setup();
     fm1anx_perf_note_on(&PF, 60, 100); run(0.05);
     CHECK(active_voices() == 2, "unison voices %d", active_voices());
-    CHECK(E.voice[0].detune == -E.voice[1].detune && E.voice[0].detune != 0.f, "unison detune");
+    CHECK(E.voice[0].vco1_ratio < 1.f && E.voice[1].vco1_ratio > 1.f && fabsf(E.voice[0].vco1_ratio * E.voice[1].vco1_ratio - 1.f) < 1e-5f, "unison detune");
     CHECK(E.voice[0].pan == -E.voice[1].pan && E.voice[0].pan != 0.f, "unison pan");
     /* unison in mono: 5 voices a note; dual unison: in poly a dual, in mono 5 a scene */
     base_patch(); P.common[0x0C] = 1; P.scene[0][AN1X_S_VOICE_MODE] = P.scene[1][AN1X_S_VOICE_MODE] = 1; setup();

@@ -253,6 +253,9 @@ static void derive(block_p_t *b, const float *s, float sr)
     b->fm_src2    = (int)s[AN1X_S_FM_SRC2];              /* modulator: VCO2, VCO1, VCO1-sub, PEG, FEG, LFO1, LFO2 */
     vco_params(&b->v1, s, AN1X_S_VCO1, uni(s[AN1X_S_VCO1_LEVEL]));
     vco_params(&b->v2, s, AN1X_S_VCO2, uni(s[AN1X_S_VCO2_LEVEL]));
+    /* SysEx wave numbers 2..4 select Inner 1..3 on sync VCO1 only.
+     * Keep internal waveform IDs 4..6 and legacy extended IDs 5/6. */
+    if (b->alg >= 1 && b->v1.wave >= 2 && b->v1.wave <= 4) b->v1.wave += 2;
     b->ring       = uni(s[AN1X_S_RING]);
     b->noise      = uni(s[AN1X_S_NOISE]) * uni(s[AN1X_S_NOISE]) * 2.9f;   /* x sum of 4 uniforms: noise 127 ~13 dB over a saw */
     b->feedback   = uni(s[AN1X_S_VCA_FEEDBACK]) * 1.2f;   /* positive, loop gain stays below 1 at DC */
@@ -347,7 +350,11 @@ static wave_desc_t wave_desc(int wave, float pw)
     case 3: { const float G = 0.606f, c = 0.65f;                                      /* mix */
              w.slope = -2.f * G; w.n = 2; w.pos[1] = pwp; w.jump[0] = 2.f * (1.f + c) * G; w.jump[1] = -2.f * c * G; break; }
     default: {                                                                      /* innr1-3 */
-             uint32_t k = (uint32_t)(0.25f * (float)(wave - 3) * 4294967295.f);
+             /* Provisional inner edges: keep their centre positions at PW 64.
+              * Move the secondary edge with PW, within the cycle. */
+             float centre = 0.25f * (float)(wave < 6 ? wave - 3 : 3);
+             float pos = pw < 0.5f ? 2.f * pw * centre : centre + (2.f * pw - 1.f) * (1.f - centre);
+             uint32_t k = (uint32_t)(clampf(pos, 0.0001f, 0.9999f) * 4294967296.f);
              w.slope = 1.2f; w.n = 2; w.pos[1] = k; w.jump[0] = -0.6f; w.jump[1] = -0.6f; }
     }
     w.tri = w.a1 != 0.f || w.a2 != 0.f;
@@ -614,7 +621,7 @@ static void voice_start(fm1anx_engine_t *e, fm1anx_voice_t *v, int note, int vel
     if (!glide && !(v->gate && !retrig)) v->glide_freq = target;     /* no portamento: jump */
     else if (!v->gate || retrig) v->glide_freq = glide ? e->last_hz : target;
     v->note = (int8_t)note; v->velocity = (uint8_t)vel; v->gate = 1; v->age = ++e->age;
-    v->freq = target; v->layer = (int8_t)layer; v->detune = detune; v->pan = pan;
+    v->freq = target; v->layer = (int8_t)layer; v->vco1_ratio = detune == 0.f ? 1.f : semis(detune); v->pan = pan;
     if (retrig) {
         v->rnd = rnd_bip(&e->rng);
         v->lfo_t = 0.f;
@@ -705,8 +712,8 @@ static stack_t_ note_stack(const fm1anx_engine_t *e, int note, int mono)
     case FM1ANX_LAYER_DUAL_UNISON:
         stack_uni(&st, 0, 5, d, -p, -p * 0.2f); stack_uni(&st, 1, 5, d, p * 0.2f, p); break;
     case FM1ANX_LAYER_DUAL:
-        stack_uni(&st, 0, 1, 0.f, -p, -p); st.det[0] = -d;
-        stack_uni(&st, 1, 1, 0.f, p, p);  st.det[1] = d; break;
+        stack_uni(&st, 0, 1, 0.f, -p, -p);
+        stack_uni(&st, 1, 1, 0.f, p, p); break;
     case FM1ANX_LAYER_SPLIT_UNISON:
         stack_uni(&st, side, 5, d, -p, p); break;
     case FM1ANX_LAYER_SPLIT:
@@ -915,7 +922,7 @@ FM1ANX_HOT static void voice_loop(fm1anx_voice_t *v, const vloop_t *L, float *ou
     }
 }
 
-typedef struct { float sr, isr, l1, l2, l2p, l2f, glide_k; } rctx_t;
+typedef struct { float sr, isr, l1, l2, l2p, l2f, glide_k, tune_ratio; } rctx_t;
 static block_p_t g_bset[3];
 static block_p_t g_vb[FM1ANX_MAX_VOICES];        /* per voice (matrix key / velocity / random) */
 static float g_scn[3][AN1X_SCENE_SIZE];
@@ -984,13 +991,15 @@ static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *li
 
         /* pitch: portamento (log domain), layer detune, bend/tune */
         v->glide_freq = v->glide_freq > 0.f ? exp2f(log2f(v->glide_freq) + (log2f(v->freq) - log2f(v->glide_freq)) * glide_k) : v->freq;
-        float base = v->glide_freq * semis(v->detune + e->tune_semis);
+        /* Shared pitch control once per block. Unison detunes only VCO1
+         * (including its sync master/slave), never the VCO2 FM source. */
+        float base = v->glide_freq * c->tune_ratio;
         float fegl = v->feg.level;
         v->lfo_t += (float)n * isr;
         float l1v = l1 * (b.lfo1_delay_s > 0.f ? clampf(v->lfo_t / b.lfo1_delay_s, 0.f, 1.f) : 1.f);   /* LFO1 delay */
         float pegs = b.peg_depth * v->peg;
         float pm1 = semis(l1v * b.v1.pmod), pm2 = semis(l1v * b.v2.pmod);
-        float f1n = base * b.v1.pitch_mul * semis((b.peg_target & 1) ? pegs : 0.f);
+        float f1n = base * v->vco1_ratio * b.v1.pitch_mul * semis((b.peg_target & 1) ? pegs : 0.f);
         float f2 = base * b.v2.pitch_mul * pm2 * semis((b.peg_target & 2) ? pegs : 0.f);
         float sync_mul = 1.f;
         if (b.alg >= 1) sync_mul = semis(b.sync_semis + b.sync_depth * mod_src(b.sync_src, v->peg, fegl, l1v, l2, l2p, l2f));
@@ -1132,7 +1141,7 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
             }
         }
 
-    rctx_t c = { sr, isr, l1, l2, l2p, l2f, glide_k };
+    rctx_t c = { sr, isr, l1, l2, l2p, l2f, glide_k, e->tune_semis == 0.f ? 1.f : semis(e->tune_semis) };
     /* the sounding voices, split over the cores: the second core takes the effects (post) too, worth ~2 voices */
     uint8_t list[FM1ANX_MAX_VOICES]; int cnt = 0;
     for (int vi = 0; vi < e->nvoices; vi++) if (e->voice[vi].aeg.stage != 0) list[cnt++] = (uint8_t)vi;

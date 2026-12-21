@@ -37,7 +37,8 @@ static const char *const L_ALG[]     = { "only FM", "Sync+FMbth", "Sync+FMmst", 
 static const char *const L_SRC5[]    = { "fixed", "PEG", "FEG", "LFO1", "LFO2" };
 static const char *const L_MODSW[]   = { "master", "slave", "both" };
 static const char *const L_FMSRC2[]  = { "VCO2", "VCO1", "VCO1-sub", "PEG", "FEG", "LFO1", "LFO2" };
-static const char *const L_WAVE[]    = { "saw", "pulse", "saw2", "mix", "innr1", "innr2", "innr3" };
+static const char *const L_WAVE[]    = { "saw", "pulse", "saw2", "mix" };
+static const char *const L_SYNCWAVE[] = { "saw", "pulse", "innr1", "innr2", "innr3" };
 static const char *const L_PWMSRC[]  = { "fixed", "PEG", "FEG", "LFO1", "LFO2", "LFO2p", "LFO2f", "VCO1s" };
 static const char *const L_VCF[]     = { "LPF24", "LPF18", "LPF12", "BPF", "HPF12", "BEF" };
 static const char *const L_VAR[]     = { "Chorus1", "Chorus2", "Flanger", "Symphonic", "Phaser", "AutoPan",
@@ -342,6 +343,10 @@ static int resolve(const fm1anx_ui_t *ui, int slot, prm_t *out)
     int i = page_index(ui->btn, ui->page);
     if (i < 0 || slot < 0 || slot > 7 || k_pages[i].p[slot].area == AR_NONE) return 0;
     *out = k_pages[i].p[slot];
+    if (out->list == L_WAVE && out->off == AN1X_S_VCO1 && ui->v &&
+        ui->v->scene[ui->target == FM1ANX_EDIT_S2][AN1X_S_ALGORITHM]) {
+        out->list = L_SYNCWAVE; out->hi = 4;
+    }
     if (out->fmt == FM_MXREF) {
         int set = ui->mx_set[out->lo & 1], which = out->off;         /* which: 0 source, 1 param, 2 depth */
         if (set < 16) {
@@ -518,7 +523,13 @@ int fm1anx_ui_set(fm1anx_ui_t *ui, int slot, int raw)
     if (p->area == AR_SCENE) {
         for (int sc = 0; sc < 2; sc++) {
             if (!(ui->target & (1 << sc))) continue;
-            if (read_raw(ui->v, p, sc) != raw) { write_raw(ui->v, p, sc, raw); flags |= FM1ANX_UI_CHANGED; }
+            int value = raw;
+            if (p->off == AN1X_S_VCO1 && !ui->v->scene[sc][AN1X_S_ALGORITHM] && value > 3) value = 3;
+            if (read_raw(ui->v, p, sc) != value) {
+                write_raw(ui->v, p, sc, value); flags |= FM1ANX_UI_CHANGED;
+                if (p->off == AN1X_S_ALGORITHM && !value && ui->v->scene[sc][AN1X_S_VCO1] > 3)
+                    ui->v->scene[sc][AN1X_S_VCO1] = 3;
+            }
         }
         if (flags && p->off >= AN1X_S_MATRIX) flags |= FM1ANX_UI_REFRESH;   /* matrix is decoded by perf */
     } else if (read_raw(ui->v, p, 0) != raw) {
@@ -661,7 +672,8 @@ void fm1anx_ui_randomize(an1x_voice_t *v, uint32_t seed, float amount)
             if (p->off == AN1X_S_VCA_VOLUME || p->off == AN1X_S_VCA_FEEDBACK ||        /* level and tuning stay */
                 p->off == AN1X_S_VCO1 + AN1X_VCO_PITCH || p->off == AN1X_S_VCO2 + AN1X_VCO_PITCH) continue;
             for (int sc = 0; sc < 2; sc++) {
-                int x = read_raw(v, p, sc), span = p->hi - p->lo;
+                int hi = p->off == AN1X_S_VCO1 && v->scene[sc][AN1X_S_ALGORITHM] ? 4 : p->hi;
+                int x = read_raw(v, p, sc), span = hi - p->lo;
                 if (p->fmt == FM_LIST) {
                     if ((float)(rnd_next(&s) & 0xFFFF) < amount / 3.f * 65536.f)
                         x = p->lo + (int)(rnd_next(&s) % (uint32_t)(span + 1));
@@ -670,7 +682,7 @@ void fm1anx_ui_randomize(an1x_voice_t *v, uint32_t seed, float amount)
                     if (d > 0) x += (int)(rnd_next(&s) % (uint32_t)(2 * d + 1)) - d;
                 }
                 if (x < p->lo) x = p->lo;
-                if (x > p->hi) x = p->hi;
+                if (x > hi) x = hi;
                 write_raw(v, p, sc, x);
             }
         }

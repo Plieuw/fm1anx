@@ -222,9 +222,26 @@ static void test_scene_cache(void)
     }
 }
 
+static void test_sync_waves(void)
+{
+    float sc[AN1X_SCENE_SIZE] = {0}; block_p_t b;
+    for (int w = 2; w <= 4; w++) {
+        sc[AN1X_S_ALGORITHM] = 1; sc[AN1X_S_VCO1] = (float)w; sc[AN1X_S_VCO2] = 2;
+        derive(&b, sc, 44100.f);
+        CHECK(b.v1.wave == w + 2 && b.v2.wave == 2, "sync wave decoding %d", w);
+        wave_desc_t a = wave_desc(b.v1.wave, 0.25f), z = wave_desc(b.v1.wave, 0.75f);
+        CHECK(a.pos[1] < z.pos[1], "Inner PW motion %d", w);
+        run(b.v1.wave, 220.f, 0.35f, 4.3f, 0.f);
+        stats_mod("Inner sync", -2.f, 2.f);
+    }
+    sc[AN1X_S_ALGORITHM] = 0; sc[AN1X_S_VCO1] = 3;
+    derive(&b, sc, 44100.f); CHECK(b.v1.wave == 3, "plain mix");
+}
+
 int main(void)
 {
     bl_init();
+    test_sync_waves();
     test_alias_profile();
     test_fm_edge_tap();
     test_scene_cache();

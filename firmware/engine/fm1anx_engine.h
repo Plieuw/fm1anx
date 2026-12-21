@@ -40,7 +40,7 @@ typedef struct {
     uint32_t age;
     float    freq, glide_freq;   /* target pitch, current (portamento) pitch */
     int8_t   layer;              /* -1 follows the morph, 0 = scene 1, 1 = scene 2 (dual / split) */
-    float    detune, pan;        /* semitones, -1..1 (unison / layer spread) */
+    float    vco1_ratio, pan;    /* note-on unison multiplier for VCO1, stereo pan -1..1 */
     float    rnd;                /* per-note random value -1..1 (matrix "key random") */
     float    lfo_t;              /* seconds since note-on (LFO1 delay) */
     uint32_t subph;              /* VCO1 sub-octave phase (FM source "VCO1-sub") */
