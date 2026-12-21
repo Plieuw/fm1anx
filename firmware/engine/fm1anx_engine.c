@@ -85,7 +85,9 @@ static eg_coef_t eg_coefs(const float *s, int a, float sr)
     eg_coef_t c;
     /* calibrated on AN1x recordings (Dec 2026): FEG decay 127 -> time constant 10.6 s, Init EP AEG decay 92
      * -> ~0.8 s (both = eg_time), FEG attack 127 (depth max, sustain 0) reaches the 18 kHz top after ~3 s */
-    c.ca  = tc_coef(eg_time(s[a]) * 0.37f, sr);
+    /* attack 0 on the AN1x reaches full in ~0.25 ms, a fast curve (its recording, a saw from silence): ~0.1 ms
+     * time constant at 0, the long end as calibrated */
+    c.ca  = tc_coef((eg_time(s[a]) - 0.001f) * 0.37f + 0.0001f, sr);
     c.cd  = tc_coef(eg_time(s[a + 1]) * 1.05f, sr);
     c.sus = uni(s[a + 2]);
     c.cr  = tc_coef(eg_time(s[a + 3]) * 1.05f, sr);
@@ -846,10 +848,12 @@ typedef struct {
     pair_p_t pp; int noisy, ringy;
     float lv1, lv2, fbk, ring, noise, hpf_g; vcf_coef_t vc; int vcf_type;
     float amp, gl, gr, a0, da, mk, mc;
+    int att; float ca, a1;                       /* a fast attack this block: per sample, then to a1 */
 } vloop_t;
 FM1ANX_HOT static void voice_loop(fm1anx_voice_t *v, const vloop_t *L, float *outl, float *outr, int n)
 {
-    float a = L->a0;
+    float a = L->a0, da = L->da;
+    int att = L->att;
     for (int i = 0; i < n; i++) {
         float s1, s2;
         osc_pair(&L->pp, &v->o1, &v->o2, &v->subph, &s1, &s2);
@@ -876,7 +880,10 @@ FM1ANX_HOT static void voice_loop(fm1anx_voice_t *v, const vloop_t *L, float *ou
 
         float y = vcf_tick(&v->vcf, mix * 0.8f, &L->vc, L->vcf_type);
 
-        a += L->da;
+        if (att) {                                     /* the attack's own curve, sample by sample */
+            a += (1.25f - a) * L->ca;
+            if (a >= 1.f) { a = 1.f; att = 0; da = n - 1 - i > 0 ? (L->a1 - 1.f) / (float)(n - 1 - i) : 0.f; }
+        } else a += da;
 
         float o = y * a * L->amp;
         v->fb = y * a;                                  /* VCA output (before volume) back into the mixer */
@@ -983,13 +990,14 @@ static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *li
 
         /* envelopes at control rate: AEG ramps linearly across the block, FEG and PEG step once a block (the cutoff
          * and pitch are block-rate anyway) */
+        int att = v->aeg.stage == 1 && b.aeg.ca > 0.02f;       /* a fast attack (under ~1 ms): sample-exact */
         float a0 = v->aeg.level, a1 = eg_block(&v->aeg, &b.aeg, n), da, a = a0;
-        if (v->kill) { a1 = 0.f; v->aeg.level = 0.f; v->aeg.stage = 0; v->kill = 0; v->gate = 0; v->note = -1; }
+        if (v->kill) { a1 = 0.f; att = 0; v->aeg.level = 0.f; v->aeg.stage = 0; v->kill = 0; v->gate = 0; v->note = -1; }
         da = (a1 - a0) / (float)n;
         eg_block(&v->feg, &b.feg, n);
         v->peg *= pow_n(1.f - b.peg_coef, n);
         vloop_t L = { pp, b.noise > 0.f, b.ring > 0.f, b.v1.level, b.v2.level, b.feedback, b.ring, b.noise,
-                      hpf_g, vc, b.vcf_type, amp, gl, gr, a, da, fm1anx_mix_k, fm1anx_mix_c };
+                      hpf_g, vc, b.vcf_type, amp, gl, gr, a, da, fm1anx_mix_k, fm1anx_mix_c, att, b.aeg.ca, a1 };
         FM1ANX_FAR(voice_loop)(v, &L, outl, outr, n);
         if (v->aeg.stage == 0) { v->note = -1; v->gate = 0; }
         /* denormal guard (see fm1anx_fx.c) */
