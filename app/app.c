@@ -760,11 +760,12 @@ static void button(uint32_t k)
     ui.redraw = 1;
 }
 
-static int enc_step(const fm1anx_ui_t *m, int slot, int e)    /* a fast turn moves 4x */
+static int enc_step(const fm1anx_ui_t *m, int slot, int e)    /* a fast turn moves 4x; a long range (delay times
+                                                                  * in 0.1 ms) moves in ms, fast in 40 ms */
 {
-    (void)m; (void)slot;
-    int a = e < 0 ? -e : e;
-    return a >= 3 ? e * 4 : e;
+    fm1anx_slot_info_t k;
+    int a = e < 0 ? -e : e, big = ui.view == V_EDIT && fm1anx_ui_slot_info(m, slot, &k) && k.hi - k.lo > 2000;
+    return a >= 3 ? e * (big ? 400 : 4) : e * (big ? 10 : 1);
 }
 
 static int key_meter(uint32_t now, uint32_t *bright, uint32_t *mid, uint32_t *dim);

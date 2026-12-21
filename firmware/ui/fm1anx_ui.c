@@ -5,10 +5,11 @@
 #include "fm1anx_perf.h"
 #include "fm1anx_fmt.h"
 #include "fm1anx_mem.h"
+#include "fm1anx_fx.h"
 
 enum { AR_NONE, AR_SCENE, AR_COMMON, AR_SEQ, AR_UI };
 enum { FM_NUM, FM_LIST, FM_NOTE, FM_MXSRC, FM_MXPAR, FM_CMXPAR, FM_FEPAR, FM_TEMPO, FM_VELPCT, FM_FELEN, FM_FESW,
-       FM_MXSET, FM_MXREF, FM_FESET, FM_FEREF, FM_ARPTYPE, FM_FD };   /* cursor (Set No / Track No) and the slots it points at */
+       FM_MXSET, FM_MXREF, FM_FESET, FM_FEREF, FM_ARPTYPE, FM_FD, FM_FXP };   /* cursor (Set No / Track No) and the slots it points at */
 
 typedef struct {
     const char *name;
@@ -224,6 +225,115 @@ int fm1anx_ui_is_matrix(const fm1anx_ui_t *ui)
 }
 
 /* Resolve a page slot to a concrete descriptor (cursor-dependent slots point at the chosen set/track). */
+/* --- the effect pages show the parameters of the effect chosen (as the AN1x's display does): name, range and unit
+ * per type, after the Data List / XG. Kinds: how a value reads */
+enum { K_NONE, K_RAW, K_MS, K_LVL, K_FB99, K_PCT, K_FREQ, K_LFO, K_DB, K_NOTE, K_RATIO, K_ATT, K_REL, K_THR, K_SEMI,
+       K_AMT, K_DIR, K_Q, K_DAMP };
+typedef struct { const char *name; int16_t lo, hi; uint8_t kind; } fxp_t;
+#define FXN { 0, 0, 0, K_NONE }
+static const fxp_t k_fx_dly[9][7] = {
+    /* Dly LCR */  { { "Lch Delay", 1, 14860, K_MS }, { "Rch Delay", 1, 14860, K_MS }, { "Cch Delay", 1, 14860, K_MS },
+                     { "FB Delay", 1, 14860, K_MS }, { "FB Level", 1, 127, K_LVL }, { "Cch Level", 0, 127, K_RAW }, { "High Damp", 1, 10, K_DAMP } },
+    /* Dly LR */   { { "Lch Delay", 1, 14860, K_MS }, { "Rch Delay", 1, 14860, K_MS }, { "FB Delay 1", 1, 14860, K_MS },
+                     { "FB Delay 2", 1, 14860, K_MS }, { "FB Level", 1, 127, K_LVL }, { "High Damp", 1, 10, K_DAMP }, FXN },
+    /* Echo */     { { "L Delay", 1, 7430, K_MS }, { "L FB Level", 1, 127, K_LVL }, { "R Delay", 1, 7430, K_MS },
+                     { "R FB Level", 1, 127, K_LVL }, { "High Damp", 1, 10, K_DAMP }, FXN, FXN },
+    /* Cross */    { { "L>R Delay", 1, 7430, K_MS }, { "L>R FB Lvl", 1, 127, K_LVL }, { "R>L Delay", 1, 7430, K_MS },
+                     { "R>L FB Lvl", 1, 127, K_LVL }, { "High Damp", 1, 10, K_DAMP }, FXN, FXN },
+    /* Tempo */    { { "Delay Time", 0, 10, K_NOTE }, { "FB Level", 1, 127, K_LVL }, { "High Damp", 1, 10, K_DAMP }, FXN, FXN, FXN, FXN },
+    /* ER1, ER2, Gate, Reverse: the XG early reflection set */
+    { { "ER Type", 0, 5, K_RAW }, { "Room Size", 0, 44, K_RAW }, { "Diffusion", 0, 10, K_RAW }, { "Init Dly", 0, 63, K_RAW },
+      { "FB Level", 1, 127, K_LVL }, { "Density", 0, 3, K_RAW }, { "High Damp", 1, 10, K_DAMP } },
+    { { "ER Type", 0, 5, K_RAW }, { "Room Size", 0, 44, K_RAW }, { "Diffusion", 0, 10, K_RAW }, { "Init Dly", 0, 63, K_RAW },
+      { "FB Level", 1, 127, K_LVL }, { "Density", 0, 3, K_RAW }, { "High Damp", 1, 10, K_DAMP } },
+    { { "Gate Type", 0, 1, K_RAW }, { "Room Size", 0, 44, K_RAW }, { "Diffusion", 0, 10, K_RAW }, { "Init Dly", 0, 63, K_RAW },
+      { "FB Level", 1, 127, K_LVL }, { "Density", 0, 3, K_RAW }, { "High Damp", 1, 10, K_DAMP } },
+    { { "Rev Type", 0, 1, K_RAW }, { "Room Size", 0, 44, K_RAW }, { "Diffusion", 0, 10, K_RAW }, { "Init Dly", 0, 63, K_RAW },
+      { "FB Level", 1, 127, K_LVL }, { "Density", 0, 3, K_RAW }, { "High Damp", 1, 10, K_DAMP } } };
+static const fxp_t k_fx_var[14][6] = {
+    /* Chorus1 */   { { "Mod Freq", 0, 127, K_LFO }, { "PM Depth", 0, 127, K_PCT }, { "AM Type", 0, 15, K_RAW }, { "Dly Offset", 0, 500, K_MS }, FXN, FXN },
+    /* Chorus2 */   { { "Mod Freq", 0, 127, K_LFO }, { "PM Depth", 0, 127, K_PCT }, { "AM Type", 0, 15, K_RAW }, { "Dly Offset", 0, 500, K_MS }, FXN, FXN },
+    /* Flanger */   { { "Mod Freq", 0, 127, K_LFO }, { "Mod Depth", 0, 127, K_PCT }, { "Dly Offset", 0, 155, K_MS }, { "FB Level", 29, 227, K_FB99 }, FXN, FXN },
+    /* Symphonic */ { { "Mod Freq", 0, 127, K_LFO }, { "Mod Depth", 0, 127, K_PCT }, { "Dly Offset", 0, 450, K_MS }, FXN, FXN, FXN },
+    /* Phaser */    { { "Mod Freq", 0, 127, K_LFO }, { "Mod Depth", 0, 127, K_PCT }, { "Phase Ofs", 0, 127, K_RAW }, { "FB Level", 29, 227, K_FB99 }, FXN, FXN },
+    /* AutoPan */   { { "Mod Freq", 0, 127, K_LFO }, { "L/R Depth", 0, 127, K_RAW }, { "F/R Depth", 0, 127, K_RAW }, { "Direction", 0, 5, K_DIR }, FXN, FXN },
+    /* Rotary */    { { "Speed", 0, 127, K_LFO }, { "Depth", 0, 127, K_PCT }, { "HPF", 0, 60, K_FREQ }, { "LPF", 34, 60, K_FREQ }, FXN, FXN },
+    /* PitchChng */ { { "Pitch", 0, 48, K_SEMI }, { "Init Dly", 0, 127, K_RAW }, { "Fine 1", 14, 114, K_RAW }, { "Fine 2", 14, 114, K_RAW }, { "FB Level", 29, 227, K_FB99 }, FXN },
+    /* AuralExc */  { { "HPF Cutoff", 28, 58, K_FREQ }, { "Drive", 0, 127, K_PCT }, { "Mix Level", 0, 127, K_PCT }, FXN, FXN, FXN },
+    /* Compress */  { { "Attack", 0, 19, K_ATT }, { "Release", 0, 15, K_REL }, { "Threshold", 0, 42, K_THR }, { "Ratio", 0, 7, K_RATIO }, { "Out Level", 0, 127, K_PCT }, FXN },
+    /* Wah */       { { "Mod Freq", 0, 127, K_LFO }, { "Mod Depth", 0, 127, K_RAW }, { "Cutoff Ofs", 0, 127, K_RAW }, { "Resonance", 10, 120, K_Q }, FXN, FXN },
+    /* Dist */      { { "Drive", 0, 127, K_PCT }, { "Mid Freq", 0, 60, K_FREQ }, { "Mid Gain", 52, 76, K_DB }, { "High Freq", 0, 60, K_FREQ }, { "High Gain", 52, 76, K_DB }, { "Out Level", 0, 127, K_PCT } },
+    /* OverDrive */ { { "Drive", 0, 127, K_PCT }, { "Mid Freq", 0, 60, K_FREQ }, { "Mid Gain", 52, 76, K_DB }, { "High Freq", 0, 60, K_FREQ }, { "High Gain", 52, 76, K_DB }, { "Out Level", 0, 127, K_PCT } },
+    /* AmpSim */    { { "Drive", 0, 127, K_PCT }, { "Mid Freq", 0, 60, K_FREQ }, { "Mid Gain", 52, 76, K_DB }, { "High Freq", 0, 60, K_FREQ }, { "High Gain", 52, 76, K_DB }, { "Out Level", 0, 127, K_PCT } } };
+
+/* the parameter a Param slot of DELAY / VARI EF / DLY/REV 2 is for the effect chosen: 0 = none for this type */
+static int fx_param(const fm1anx_ui_t *ui, prm_t *out)
+{
+    if (out->fmt != FM_NUM || out->area != AR_COMMON || !out->w2 || !ui->v) return 1;
+    const fxp_t *f = 0;
+    if (out->off >= 0x32 && out->off <= 0x3E && !((out->off - 0x32) & 1)) {            /* delay P1..P7 */
+        int t = ui->v->common[0x30]; if (t > 8) t = 8;
+        f = &k_fx_dly[t][(out->off - 0x32) / 2];
+    } else if (out->off >= 0x1C && out->off <= 0x26 && !((out->off - 0x1C) & 1)) {     /* variation P1..P6 */
+        int t = ui->v->common[0x1A]; if (t > 13) t = 13;
+        f = &k_fx_var[t][(out->off - 0x1C) / 2];
+    } else return 1;
+    if (f->kind == K_NONE) return 0;
+    out->name = f->name; out->lo = f->lo; out->hi = f->hi; out->fmt = FM_FXP; out->disp = f->kind;
+    return 1;
+}
+
+/* a new effect type starts from its own settings (as the AN1x loads the type's preset values), not the old
+ * type's numbers read another way */
+static const int16_t k_dly_def[9][7] = {
+    { 2500, 3750, 5000, 5000, 84, 100, 8 }, { 2500, 3750, 5000, 5000, 84, 8, 0 }, { 4250, 84, 4500, 84, 8, 0, 0 },
+    { 1100, 88, 2000, 88, 8, 0, 0 }, { 5, 84, 8, 0, 0, 0, 0 },
+    { 0, 19, 5, 10, 64, 0, 8 }, { 1, 19, 5, 10, 64, 0, 8 }, { 0, 19, 5, 10, 64, 0, 8 }, { 0, 19, 5, 10, 64, 0, 8 } };
+static const int16_t k_var_def[14][6] = {
+    { 6, 54, 0, 77, 0, 0 }, { 8, 70, 0, 50, 0, 0 }, { 14, 60, 10, 158, 0, 0 }, { 12, 60, 100, 0, 0, 0 },
+    { 20, 60, 50, 148, 0, 0 }, { 20, 127, 0, 0, 0, 0 }, { 40, 64, 0, 60, 0, 0 }, { 36, 0, 64, 64, 128, 0 },
+    { 44, 50, 64, 0, 0, 0 }, { 2, 4, 24, 3, 100, 0 }, { 30, 80, 40, 30, 0, 0 },
+    { 60, 40, 64, 50, 64, 64 }, { 40, 40, 64, 50, 64, 64 }, { 50, 40, 64, 46, 64, 64 } };
+static void fx_defaults(an1x_voice_t *v, int off, int t)
+{
+    uint8_t *c = v->common;
+    if (off == 0x30) {
+        if (t > 8) t = 8;
+        for (int i = 0; i < 7; i++) { int x = k_dly_def[t][i]; c[0x32 + 2 * i] = (uint8_t)(x >> 7); c[0x33 + 2 * i] = (uint8_t)(x & 127); }
+    } else {
+        if (t > 13) t = 13;
+        for (int i = 0; i < 6; i++) { int x = k_var_def[t][i]; c[0x1C + 2 * i] = (uint8_t)(x >> 7); c[0x1D + 2 * i] = (uint8_t)(x & 127); }
+    }
+}
+
+static void fx_text(int kind, int raw, char *val, int n)
+{
+    static const char *const notes[11] = { "1/32", "1/16T", "1/16", "1/8T", "1/16.", "1/8", "1/4T", "1/8.", "1/4", "1/2T", "1/4." };
+    static const char *const dir[6] = { "L<->R", "L->R", "L<-R", "L turn", "R turn", "L/R" };
+    static const char *const ratio[8] = { "1.0", "1.5", "2.0", "3.0", "5.0", "7.0", "10", "20" };
+    switch (kind) {
+    case K_MS:    fm1anx_snprintf(val, (size_t)n, "%d.%d ms", raw / 10, raw % 10); break;
+    case K_LVL:   { int v = raw - 64; fm1anx_snprintf(val, (size_t)n, "%s%d", v > 0 ? "+" : "", v); break; }
+    case K_FB99:  { int v = raw - 128; fm1anx_snprintf(val, (size_t)n, "%s%d", v > 0 ? "+" : "", v); break; }
+    case K_PCT:   fm1anx_snprintf(val, (size_t)n, "%d", raw); break;
+    case K_FREQ:  { int hz = (int)(fm1anx_fx_xg_freq(raw) + 0.5f);
+                    if (hz >= 1000) fm1anx_snprintf(val, (size_t)n, "%d.%dk", hz / 1000, hz % 1000 / 100);
+                    else fm1anx_snprintf(val, (size_t)n, "%d Hz", hz); break; }
+    case K_LFO:   { int c = (int)(fm1anx_fx_lfo_hz(raw) * 100.f + 0.5f); fm1anx_snprintf(val, (size_t)n, "%d.%d%d Hz", c / 100, c / 10 % 10, c % 10); break; }
+    case K_DB:    { int v = (raw - 64) * 12 / 64; fm1anx_snprintf(val, (size_t)n, "%s%d dB", v > 0 ? "+" : "", v); break; }
+    case K_NOTE:  fm1anx_snprintf(val, (size_t)n, "%s", notes[raw < 0 ? 0 : raw > 10 ? 10 : raw]); break;
+    case K_RATIO: fm1anx_snprintf(val, (size_t)n, "%s:1", ratio[raw & 7]); break;
+    case K_ATT:   fm1anx_snprintf(val, (size_t)n, "%d ms", 1 + raw * 2 > 40 ? 40 : 1 + raw * 2); break;
+    case K_REL:   { int ms = 10; for (int i = 0; i < (raw & 15); i++) ms = ms * 132 / 100; fm1anx_snprintf(val, (size_t)n, "%d ms", ms > 680 ? 680 : ms); break; }
+    case K_THR:   fm1anx_snprintf(val, (size_t)n, "%d dB", -48 + (raw > 42 ? 42 : raw)); break;
+    case K_SEMI:  { int v = raw - 24; fm1anx_snprintf(val, (size_t)n, "%s%d st", v > 0 ? "+" : "", v); break; }
+    case K_DIR:   fm1anx_snprintf(val, (size_t)n, "%s", dir[raw < 0 ? 0 : raw > 5 ? 5 : raw]); break;
+    case K_Q:     fm1anx_snprintf(val, (size_t)n, "%d.%d", raw / 10, raw % 10); break;
+    case K_DAMP:  fm1anx_snprintf(val, (size_t)n, "0.%d", raw >= 10 ? 0 : raw); if (raw >= 10) fm1anx_snprintf(val, (size_t)n, "1.0"); break;
+    default:      fm1anx_snprintf(val, (size_t)n, "%d", raw); break;
+    }
+}
+
 static int resolve(const fm1anx_ui_t *ui, int slot, prm_t *out)
 {
     int i = page_index(ui->btn, ui->page);
@@ -249,7 +359,7 @@ static int resolve(const fm1anx_ui_t *ui, int slot, prm_t *out)
         out->off = (uint8_t)(0x60 + 2 * ui->fe_track + which);
         out->fmt = which == 0 ? FM_FEPAR : FM_FESW; out->lo = 0; out->hi = which == 0 ? 56 : 3;
     }
-    return 1;
+    return fx_param(ui, out);
 }
 
 static const prm_t *slot_prm(const fm1anx_ui_t *ui, int slot)      /* static copy: valid until the next call */
@@ -411,6 +521,7 @@ int fm1anx_ui_set(fm1anx_ui_t *ui, int slot, int raw)
     } else if (read_raw(ui->v, p, 0) != raw) {
         write_raw(ui->v, p, 0, raw);
         flags = FM1ANX_UI_CHANGED | FM1ANX_UI_REFRESH;
+        if (p->area == AR_COMMON && (p->off == 0x30 || p->off == 0x1A)) fx_defaults(ui->v, p->off, raw);
     }
     return flags;
 }
@@ -513,6 +624,7 @@ void fm1anx_ui_label(const fm1anx_ui_t *ui, int slot, char *name, char *val, int
         fm1anx_snprintf(val, (size_t)n, "%s", nm);
         break;
     }
+    case FM_FXP:    fx_text(p->disp, raw, val, n); break;
     case FM_TEMPO:  if (raw <= 39) fm1anx_snprintf(val, (size_t)n, "MIDI"); else fm1anx_snprintf(val, (size_t)n, "%d BPM", raw); break;
     case FM_VELPCT: if (raw == 0) fm1anx_snprintf(val, (size_t)n, "real"); else fm1anx_snprintf(val, (size_t)n, "%d%%", raw); break;
     case FM_FELEN: {
@@ -570,11 +682,15 @@ int fm1anx_ui_slot_info(const fm1anx_ui_t *ui, int slot, fm1anx_slot_info_t *o)
     o->scene = pc.area == AR_SCENE;
     o->off = pc.off;
     o->lo = pc.lo; o->hi = pc.hi;
-    o->list = pc.fmt != FM_NUM && pc.fmt != FM_TEMPO && pc.fmt != FM_VELPCT && !(pc.fmt == FM_FD && (pc.off <= 1 || pc.off == 3));
+    o->list = pc.fmt != FM_NUM && pc.fmt != FM_TEMPO && pc.fmt != FM_VELPCT && !(pc.fmt == FM_FD && (pc.off <= 1 || pc.off == 3))
+              && !(pc.fmt == FM_FXP && pc.disp != K_NOTE && pc.disp != K_DIR && pc.disp != K_RATIO);
     o->w2 = pc.w2;
     o->bipolar = pc.fmt == FM_NUM && pc.disp < 0 && -pc.disp > pc.lo && -pc.disp < pc.hi;
     o->center = o->bipolar ? -pc.disp : pc.lo;
     if (pc.fmt == FM_FD && pc.off == 1) { o->bipolar = 1; o->center = 0; }
+    if (pc.fmt == FM_FXP && (pc.disp == K_LVL || pc.disp == K_FB99 || pc.disp == K_DB || pc.disp == K_SEMI)) {
+        o->bipolar = 1; o->center = pc.disp == K_FB99 ? 128 : pc.disp == K_SEMI ? 24 : 64;
+    }
     if (pc.area == AR_UI) { o->s1 = o->s2 = ui_cursor_get(ui, &pc); o->scene = 0; }
     else if (o->scene) { o->s1 = read_raw(ui->v, &pc, 0); o->s2 = read_raw(ui->v, &pc, 1); }
     else o->s1 = o->s2 = read_raw(ui->v, &pc, 0);

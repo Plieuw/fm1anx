@@ -80,6 +80,7 @@ static inline float bq_run(fx_biquad_t *b, float x)
 
 /* XG-style tables (approximations of the published curves) */
 static float xg_freq(int idx)   { return 20.f * powf(10.f, (float)idx / 20.f); }             /* EQ / HPF / LPF index */
+float fm1anx_fx_xg_freq(int idx) { return xg_freq(idx); }
 static float xg_revtime(int idx){ return 0.3f * powf(100.f, clampf((float)idx, 0.f, 69.f) / 69.f); }
 
 /* --- reverb types: size, ER level, damping bias, predelay add (ms), bandwidth ---- */
@@ -445,6 +446,8 @@ static void var_process(fm1anx_fx_t *fx, float x, float *ol, float *or_, float u
     *or_ = x * (1.f - w) + r * w;
 }
 
+float fm1anx_fx_lfo_hz(int idx) { return k_xg_lfo[idx & 127]; }
+
 /* derive the variation's working values from its XG parameter data */
 static void var_apply(fm1anx_fx_t *fx)
 {
@@ -599,6 +602,20 @@ void fm1anx_fx_init(fm1anx_fx_t *fx, float sample_rate)
 }
 
 /* --- decode the AN1x common block ------------------------------------------------------- */
+/* tempo delay: note values 1/32, 1/16T, 1/16, 1/8T, 1/16., 1/8, 1/4T, 1/8., 1/4, 1/2T, 1/4. (quarter notes) */
+static float tempo_ms(int n, float bpm)
+{
+    static const float q[11] = { 0.125f, 0.16667f, 0.25f, 0.33333f, 0.375f, 0.5f, 0.66667f, 0.75f, 1.f, 1.33333f, 1.5f };
+    float ms = q[n < 0 ? 0 : n > 10 ? 10 : n] * 60000.f / (bpm > 20.f ? bpm : 120.f);
+    return ms > 740.f ? 740.f : ms;                       /* the line holds 0.75 s */
+}
+void fm1anx_fx_set_tempo(fm1anx_fx_t *fx, float bpm)
+{
+    if (bpm == fx->bpm) return;
+    fx->bpm = bpm;
+    if (fx->s.dly_type == FX_DLY_TEMPO) fx->s.dly_ms[0] = tempo_ms(fx->s.dly_note, bpm);
+}
+
 static inline int w14(const uint8_t *c, int o) { return (c[o] << 7) | c[o + 1]; }
 static inline float lvl14(int v) { return clampf((float)(v >= 128 ? v - 128 : v - 64) / 64.f, -0.85f, 0.85f); }
 
@@ -636,12 +653,16 @@ void fm1anx_fx_from_patch(fm1anx_fx_t *fx, const an1x_voice_t *patch)
         s->dly_ms[0] = d[0] * 0.1f; s->dly_fb = lvl14(d[1]);
         s->dly_ms[2] = d[2] * 0.1f; s->dly_fb2 = lvl14(d[3]);
         break;
-    case FX_DLY_TEMPO: {                                  /* note value at 120 BPM, FB level */
-        static const float notes[] = { 62.5f, 83.3f, 125.f, 166.7f, 187.5f, 250.f, 333.3f, 375.f, 500.f, 666.7f, 750.f };
-        int n = d[0] < 11 ? d[0] : 10;
-        s->dly_ms[0] = notes[n]; s->dly_fb = lvl14(d[1]);
-        break; }
+    case FX_DLY_TEMPO:                                    /* note value (on the voice tempo), FB level */
+        s->dly_note = d[0] < 11 ? d[0] : 10;
+        s->dly_ms[0] = tempo_ms(s->dly_note, fx->bpm); s->dly_fb = lvl14(d[1]);
+        break;
     default: break;
+    }
+    {   /* High Damp 0.1..1.0 (1.0 = none): P7 LCR, P6 LR, P5 echo / cross, P3 tempo */
+        int hd = s->dly_type == FX_DLY_LCR ? d[6] : s->dly_type == FX_DLY_LR ? d[5] : s->dly_type == FX_DLY_TEMPO ? d[2]
+               : (s->dly_type == FX_DLY_ECHO || s->dly_type == FX_DLY_CROSS) ? d[4] : 0;
+        if (hd >= 1 && hd <= 10) s->dly_damp = clampf(0.95f - (float)hd * 0.095f, 0.f, 0.9f);
     }
     /* reverb: type 0x40, return 0x41, then time, high damp, diffusion, init delay, Er:Rev, HPF, LPF */
     s->rev_type = c[0x40];

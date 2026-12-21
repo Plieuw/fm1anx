@@ -730,6 +730,7 @@ void fm1anx_perf_process(fm1anx_perf_t *pf, float *outl, float *outr, int n)
             modulate(pf, m);
             if (pf->fx) {                                /* the effects, a block behind, beside the voices */
                 fm1anx_fx_set_var_drywet(pf->fx, pf->e->s.v[AN1X_S_VAR_DRYWET]);
+                fm1anx_fx_set_tempo(pf->fx, cur_bpm(pf));
                 pf->fx_m = m;
                 fm1anx_set_post(pf->e, fx_post, pf);
                 fm1anx_render_stereo(pf->e, outl, outr, m);

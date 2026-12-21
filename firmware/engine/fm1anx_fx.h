@@ -40,7 +40,7 @@ typedef struct {
     int   var_type; float var_wet;
     uint8_t var_p[16];               /* variation parameters P1.. as stored by the AN1x (2-byte values, up to 255) */
     int   eq_on; float eq_f[3], eq_g[3], eq_q;
-    int   dly_type; float dly_return, dly_ms[4], dly_fb, dly_fb2, dly_clevel, dly_damp;
+    int   dly_type; float dly_return, dly_ms[4], dly_fb, dly_fb2, dly_clevel, dly_damp; int dly_note;
     int   rev_type; float rev_return, rev_time, rev_damp, rev_diffusion, rev_predelay_ms,
           rev_er, rev_hpf_hz, rev_lpf_hz;
     int   serial;                    /* delay feeds reverb */
@@ -59,6 +59,7 @@ typedef struct {
           v_att, v_rel, v_mix, v_semis, v_pratio, v_q, v_cut, v_offset;
     int   v_dir, v_amp, v_stages, v_eq_on;
     fx_biquad_t v_eq[2][2], v_deq[2], ex_hp;
+    float bpm;                             /* the voice tempo (tempo delay) */
     float v_ex_drv, v_ex_norm;             /* exciter: harmonics drive, its level trim */
     float v_makeup, wet_dc[2][2];    /* compressor make-up, DC cut (AC coupling) after nonlinear types */
     /* eq */
@@ -93,5 +94,10 @@ void fm1anx_fx_set_var_drywet(fm1anx_fx_t *fx, float raw);
 void fm1anx_fx_process(fm1anx_fx_t *fx, const float *in, float *outl, float *outr, int n);
 /* stereo in -> stereo out (inputs may alias outputs) */
 void fm1anx_fx_process_stereo(fm1anx_fx_t *fx, const float *inl, const float *inr, float *outl, float *outr, int n);
+
+float fm1anx_fx_xg_freq(int idx);        /* XG EQ / filter frequency index -> Hz */
+float fm1anx_fx_lfo_hz(int idx);         /* XG LFO table#1 -> Hz */
+
+void fm1anx_fx_set_tempo(fm1anx_fx_t *fx, float bpm);   /* the voice tempo (tempo delay) */
 
 #endif
