@@ -237,7 +237,7 @@ static struct {
     char msg[2][24]; uint32_t msg_until;
     uint32_t keys, btn, oct_both_t, rec_t;
     uint8_t prs[NKEYS], at_last;
-    uint8_t redraw;
+    uint8_t redraw, redraw_k;            /* the whole screen / just the knobs (and the graph under them) */
 } ui;
 
 static void text_cat(char *d, const char *s) { while (*d) d++; while (*s) *d++ = *s++; *d = 0; }
@@ -419,9 +419,10 @@ static void list_close(void) { ui.list = 0; ui.ask_init = 0; ui.redraw = 1; }
 static uint8_t refresh_pend;
 static void edited(int flags)
 {
-    if (flags & FM1ANX_UI_CHANGED) ui.vdirty = 1;
+    if ((flags & FM1ANX_UI_CHANGED) && !ui.vdirty) { ui.vdirty = 1; ui.redraw = 1; }   /* the title's mark */
     if (flags & FM1ANX_UI_REFRESH) refresh_pend = 1;   /* gathered: one re-decode per 20 ms, not per click */
-    if (flags) ui.redraw = 1;
+    if (flags & ~FM1ANX_UI_CHANGED & ~FM1ANX_UI_REFRESH) ui.redraw = 1;   /* a view change: the whole screen */
+    else if (flags) ui.redraw_k = 1;                    /* a value: the knobs */
 }
 
 /* SysEx (USB interrupt -> ring -> main loop): AN1x bulk dumps
@@ -939,10 +940,11 @@ static void input(void)
             int q = ui.qhalf * 4 + (int)k;
             ui.meter_slot = (int8_t)q; ui.meter_n = (int8_t)k; ui.meter_quick = 1; ui.meter_t = now | 1u;
             set.quick[q] = (uint8_t)clamp(set.quick[q] + enc_step(&ui.m, 0, e), 0, 127);
+            int was = ui.vdirty;
             if (quick_direct(q)) quick_direct_set(q, set.quick[q]);
             else post(AEV_SRC, 0, FM1ANX_SRC_KNOB1 + q, set.quick[q] / 127.f);
             settings_touch();
-            ui.redraw = 1;
+            if (ui.vdirty != was) ui.redraw = 1; else ui.redraw_k = 1;
         }
     }
     if (ui.list && ui.lp == LP_INIT && !ui.ask_init && now - ui.list_at > 150u && render_has_taken()) {
@@ -957,7 +959,7 @@ static void input(void)
         ui.sel_pend = -1;
         voice_load((uint32_t)idx);
     }
-    if (keys != ui.keys || btn != ui.btn) ui.redraw = 1;
+    if (btn != ui.btn) ui.redraw = 1;                /* (keys: their lights only, the screen stays) */
     ui.keys = keys;
     ui.btn = btn;
     {
@@ -2043,8 +2045,19 @@ void app_frame(void)
     }
     if ((uint32_t)plat_ble_connected() != last_ble) { last_ble = (uint32_t)plat_ble_connected(); ui.redraw = 1; }
     if (ui.msg_until && now >= ui.msg_until) { ui.msg_until = 0; ui.redraw = 1; }
-    if (ui.redraw) { ui.redraw = 0; draw(); }
-    else if (ui.view == V_EDIT && !ui.list) {        /* the knobs follow their modulation, ~30 times a second */
+    /* drawing takes the main loop: at most ~33 full screens and ~50 knob redraws a second, so the keys, MIDI and
+     * the knobs are read on time while a knob is turned or a chord is played */
+    static uint32_t last_draw, last_kdraw;
+    if (ui.redraw) {
+        if (now - last_draw >= 30u) { ui.redraw = 0; ui.redraw_k = 0; last_draw = last_kdraw = now; draw(); }
+    } else if (ui.redraw_k) {
+        if (ui.list || ui.view == V_STORE) { ui.redraw_k = 0; ui.redraw = 1; }   /* (not over a list) */
+        else if (now - last_kdraw >= 20u) {
+            ui.redraw_k = 0; last_kdraw = now;
+            draw_knobs();
+            if (graph_page() || ui.view == V_HOME) draw_lower();
+        }
+    } else if (ui.view == V_EDIT && !ui.list) {        /* the knobs follow their modulation, ~30 times a second */
         static uint32_t last_kd;
         static int32_t last_sig;
         if (now - last_kd >= 33u) {
