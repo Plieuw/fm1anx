@@ -13,6 +13,17 @@ wav play.wav
 key 7 down
 wait 300
 expect sound 1
+# The legacy probe measures synthesis before MASTER; the output probe measures actual PCM.
+master 4096
+wait 100
+expect sound 1
+expect output_sound 1
+master 0
+wait 100
+expect sound 1
+expect output_sound 0
+master 2048
+wait 100
 shot home.png
 key 7 up
 wait 1200

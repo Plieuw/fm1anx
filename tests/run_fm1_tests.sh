@@ -7,8 +7,13 @@ make -s test
 $PY base/tools/build.py app --host
 for t in app/tests/*.txt; do
     echo "== $t"
-    out=$(app/build/host/fm1anx_host "$t" app/build/host 2>&1)
-    echo "$out" | tail -n 3
-    if echo "$out" | grep -q "FAIL"; then echo "$out" | grep FAIL; exit 1; fi
+    status=0
+    out=$(app/build/host/fm1anx_host "$t" app/build/host 2>&1) || status=$?
+    if [ "$status" -ne 0 ] || printf '%s\n' "$out" | grep -q "FAIL"; then
+        printf '%s\n' "$out"
+        echo "Host simulator failed ($status): $t" >&2
+        exit 1
+    fi
+    printf '%s\n' "$out" | tail -n 3
 done
 echo "all fm1anx tests passed"

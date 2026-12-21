@@ -30,7 +30,10 @@ static fm1anx_fx_t fx PLAT_POOL;
 static an1x_voice_t vbuf[2];             /* the edit buffer and the one being loaded (ping-pong) */
 static volatile uint8_t vcur;            /* vbuf[vcur]: what the menus edit and the render plays */
 static float blk_l[APP_BLOCK], blk_r[APP_BLOCK];
-static volatile int32_t peak_q;          /* last block's peak, 0..1000 (host checks, the meter) */
+static volatile int32_t peak_q;          /* last block's post-MASTER peak, 0..1000 (the meter) */
+#ifdef PLAT_HOST
+static int32_t signal_peak_q;            /* pre-MASTER synth signal, for the existing 'sound' probe */
+#endif
 static volatile uint8_t overload;
 static uint8_t two_cores;                /* the second core renders the odd voices */
 static int run2(void (*fn)(uint32_t), uint32_t arg) { return plat_cpu2_on() && plat_cpu2_run(fn, arg); }
@@ -142,6 +145,9 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     static float gain_now;
     float gain = (float)master_q12 * (2.0f / 4096.0f); /* preserve the normal-level MASTER gain */
     float pk = 0.f;
+#ifdef PLAT_HOST
+    float signal_pk = 0.f;
+#endif
     midi_in();
     events();
     if (overload) {                      /* an overload: the quietest voice fades out (one block, no click), new notes
@@ -153,6 +159,11 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     fm1anx_perf_process(&pf, blk_l, blk_r, (int)n);
     for (uint32_t i = 0; i < n; i++) {
         gain_now += (gain - gain_now) * 0.004f;
+#ifdef PLAT_HOST
+        float sl = fm_fabsf(blk_l[i]), sr = fm_fabsf(blk_r[i]);
+        if (sl > signal_pk) signal_pk = sl;
+        if (sr > signal_pk) signal_pk = sr;
+#endif
         float l = fm1anx_output_sample(blk_l[i] * gain_now);
         float r = fm1anx_output_sample(blk_r[i] * gain_now);
         float a = l < 0.f ? -l : l, b = r < 0.f ? -r : r;
@@ -162,6 +173,9 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
         lr[2 * i + 1] = fm1anx_pcm24(r);
     }
     peak_q = (int32_t)(pk * 1000.f);
+#ifdef PLAT_HOST
+    signal_peak_q = (int32_t)(signal_pk * 1000.f);
+#endif
 }
 
 void app_panic(void) { fm1anx_all_off(&eng); }
@@ -2105,7 +2119,8 @@ int app_expect(const char *what, int *got)
     else if (!strcmp(what, "page")) *got = ui.m.btn * 100 + ui.m.page * 10 + ui.m.half;
     else if (!strcmp(what, "target")) *got = ui.m.target;
     else if (!strcmp(what, "morph")) *got = ui.morph_i;
-    else if (!strcmp(what, "sound")) *got = peak_q > 20;
+    else if (!strcmp(what, "sound")) *got = signal_peak_q > 20;
+    else if (!strcmp(what, "output_sound")) *got = peak_q > 20;
     else if (!strcmp(what, "cutoff")) *got = vbuf[vcur].scene[0][AN1X_S_VCF_CUTOFF];
     else if (!strcmp(what, "arp")) *got = vbuf[vcur].common[0x50] & 1;
     else if (!strcmp(what, "used0")) *got = slot_used(0);
