@@ -67,7 +67,8 @@ typedef struct {
     /* delay */
     int16_t dly_mem[2][FM1ANX_FX_DLY_LEN];
     fx_line_t dly_l, dly_r;
-    float dly_lp[2];
+    uint32_t dly_tap[4];
+    float dly_lp[2], dly_hp[2], dly_hp_k, dly_lp_k;
     /* reverb (Dattorro-style tank) */
     int16_t rev_mem[FM1ANX_FX_REV_LEN];
     fx_line_t rl[14];
@@ -95,6 +96,7 @@ void fm1anx_fx_process(fm1anx_fx_t *fx, const float *in, float *outl, float *out
 /* stereo in -> stereo out (inputs may alias outputs) */
 void fm1anx_fx_process_stereo(fm1anx_fx_t *fx, const float *inl, const float *inr, float *outl, float *outr, int n);
 
+int fm1anx_fx_rev_tenths(int index);     /* AN1x Table 3, tenths of a second */
 float fm1anx_fx_xg_freq(int idx);        /* XG EQ / filter frequency index -> Hz */
 float fm1anx_fx_lfo_hz(int idx);         /* XG LFO table#1 -> Hz */
 

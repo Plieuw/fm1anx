@@ -141,3 +141,41 @@ Compare spectral shape independently of recording gain using Welch spectra
   the recording around 130 Hz. A separate delay feedback experiment
   worsened the Hardcore demo and was excluded. The Acid 2 trigger renders
   identically to build 69. No oscillator drift was added.
+
+## Echo timing and reverb decay (after build 70)
+
+[Yamaha AN1x Data List](https://data.yamaha.com/files/download/other_assets/8/318228/AN1xNl.pdf)
+documents Delay L,C,R and Delay L,R P1–7 and reverb time Table 3.
+LCR P4 is the centre level, LR P4 is the second feedback delay.
+Both use P5 centred at 99 and P6/P7 for HPF/LPF. The LCR centre
+feeds the repeat loop even at zero centre output. That routing and
+the single-pole wet filters are model choices. Other delay modes keep
+their previous decoding. The device uses the 660 ms range.
+
+Reference method: 44.1 kHz mono, real cepstrum of averaged log magnitudes,
+65536-point Hann windows, 16384-sample hop. Inspect peaks near the nominal
+taps and compare with host renders with delay return muted. Measure the first
+six seconds for Acid 2 and twelve for Chemical. Timing fit for these two
+delay types is nominal milliseconds times 1.00045 plus 0.11 ms, rounded to
+frames. This may include recorder clock error. It is not a chip clock claim.
+
+| Recording | Reference ms | Build 70 ms | Revised ms |
+| --- | ---: | ---: | ---: |
+| Acid 2 | 214.603 | 214.263 | 214.603 |
+| Chemical short | 6.417 | 6.168 | 6.417 |
+| Chemical long | 444.512 | 444.059 | 444.512 |
+
+For Acid 2 the signed seven-bin cepstral sum around the first peak was
+0.197 in the reference, 0.202 on the revised left channel and 0.009 with
+delay muted. Chemical's short peak is weaker (0.077 vs 0.139). Mono
+references cannot resolve the stereo taps uniquely. The four demo renders
+give normalized seven-band errors of 2.77, 3.08, 4.11 and 1.70 dB for
+Slapper, Hardcore, Splinklr and Wonder. Hardcore RMS is now −22.7 dBFS
+(reference −21.5, previously −14.4), but spectral error rose from 2.22 dB.
+
+We All Die has zero stored delay return. Bypassing reverb barely changes
+its first syllable's early drop. With Hall 1, 2.8 s, damp 0.5 and full
+diffusion, a 0.9 impulse gave a decay extrapolated from 100 ms RMS windows
+(−3 to −23 dB relative to the strongest window after 100 ms) of about
+1.44 s before and 2.66 s after accounting for both decay multiplies.
+A sub-LSB deadband at allpass writes prevents a persistent rounding tail.

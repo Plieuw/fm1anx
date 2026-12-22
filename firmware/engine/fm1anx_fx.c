@@ -83,7 +83,15 @@ static float xg_freq(int idx)
     return hz[idx < 0 ? 0 : idx > 60 ? 60 : idx];
 }
 float fm1anx_fx_xg_freq(int idx) { return xg_freq(idx); }
-static float xg_revtime(int idx){ return 0.3f * powf(100.f, clampf((float)idx, 0.f, 69.f) / 69.f); }
+/* Yamaha AN1x Data List, Table 3. Shared by the panel and the tank. */
+int fm1anx_fx_rev_tenths(int i)
+{
+    if (i < 0) return 3;
+    if (i <= 47) return 3 + i;
+    if (i <= 57) return 50 + 5 * (i - 47);
+    if (i <= 67) return 100 + 10 * (i - 57);
+    return i == 68 ? 250 : 300;
+}
 
 /* --- reverb types: size, ER level, damping bias, predelay add (ms), bandwidth ---- */
 typedef struct { float size, er, damp, pre, bw; } rev_type_t;
@@ -141,7 +149,8 @@ static inline float ap_run(fx_line_t *l, float x, float g, float d_samples)
 {
     float d = d_samples > 0.f ? ln_readf(l, d_samples) : ln_tap(l, l->len - 1);
     float v = x + g * d;
-    ln_write(l, v);
+    /* Break one-bit rounding cycles in the recirculating allpasses. */
+    ln_write(l, fabsf(v) < (1.f / 32767.f) ? 0.f : v);
     return d - g * v;
 }
 
@@ -222,19 +231,29 @@ static void dly_process(fm1anx_fx_t *fx, float il, float ir, float *ol, float *o
 #define DAMP(i, v) (fx->dly_lp[i] += ((v) - fx->dly_lp[i]) * (1.f - dk), fx->dly_lp[i])
     switch (s->dly_type) {
     case FX_DLY_LCR: {
-        float t = ln_read(L, (uint32_t)msamp(fx, s->dly_ms[3]));
-        ln_write(L, 0.5f * (il + ir) + fb * DAMP(0, t));
-        float c = ln_read(L, (uint32_t)msamp(fx, s->dly_ms[2])) * s->dly_clevel;
-        *ol = ln_read(L, (uint32_t)msamp(fx, s->dly_ms[0])) + c;
-        *or_ = ln_read(L, (uint32_t)msamp(fx, s->dly_ms[1])) + c;
+        /* Centre is the feedback tap even with its output muted.
+         * All reads precede the write so a delay of N means N frames. */
+        float c = ln_read(L, fx->dly_tap[2]);
+        *ol = ln_read(L, fx->dly_tap[0]) + c * s->dly_clevel;
+        *or_ = ln_read(L, fx->dly_tap[1]) + c * s->dly_clevel;
+        float send = 0.5f * (il + ir) + fb * c;
+        ln_write(L, fabsf(send) < (1.f / 32767.f) ? 0.f : send);
         break; }
-    case FX_DLY_LR: case FX_DLY_ECHO: {
-        int echo = s->dly_type == FX_DLY_ECHO;
-        float tl = ln_read(L, (uint32_t)msamp(fx, echo ? s->dly_ms[0] : s->dly_ms[2]));
-        float tr = ln_read(R, (uint32_t)msamp(fx, echo ? s->dly_ms[2] : s->dly_ms[3]));
-        ln_write(L, il + fb * DAMP(0, tl)); ln_write(R, ir + (echo ? fb2 : fb) * DAMP(1, tr));
+    case FX_DLY_LR: {
+        float tl = ln_read(L, fx->dly_tap[2]);
+        float tr = ln_read(R, fx->dly_tap[3]);
+        *ol = ln_read(L, fx->dly_tap[0]);
+        *or_ = ln_read(R, fx->dly_tap[1]);
+        float l = il + fb * tl, r = ir + fb * tr;
+        ln_write(L, fabsf(l) < (1.f / 32767.f) ? 0.f : l);
+        ln_write(R, fabsf(r) < (1.f / 32767.f) ? 0.f : r);
+        break; }
+    case FX_DLY_ECHO: {
+        float tl = ln_read(L, (uint32_t)msamp(fx, s->dly_ms[0]));
+        float tr = ln_read(R, (uint32_t)msamp(fx, s->dly_ms[2]));
+        ln_write(L, il + fb * DAMP(0, tl)); ln_write(R, ir + fb2 * DAMP(1, tr));
         *ol = ln_read(L, (uint32_t)msamp(fx, s->dly_ms[0]));
-        *or_ = ln_read(R, (uint32_t)msamp(fx, echo ? s->dly_ms[2] : s->dly_ms[1]));
+        *or_ = ln_read(R, (uint32_t)msamp(fx, s->dly_ms[2]));
         break; }
     case FX_DLY_CROSS: {
         float tl = ln_read(L, (uint32_t)msamp(fx, s->dly_ms[0])), tr = ln_read(R, (uint32_t)msamp(fx, s->dly_ms[2]));
@@ -261,6 +280,20 @@ static void dly_process(fm1anx_fx_t *fx, float il, float ir, float *ol, float *o
         break; }
     }
 #undef DAMP
+    if (s->dly_type == FX_DLY_LCR || s->dly_type == FX_DLY_LR) {
+        float l = *ol, r = *or_;
+        if (fx->dly_hp_k > 0.f) {
+            fx->dly_hp[0] += (l - fx->dly_hp[0]) * fx->dly_hp_k;
+            fx->dly_hp[1] += (r - fx->dly_hp[1]) * fx->dly_hp_k;
+            l -= fx->dly_hp[0]; r -= fx->dly_hp[1];
+        }
+        if (fx->dly_lp_k > 0.f) {
+            fx->dly_lp[0] += (l - fx->dly_lp[0]) * fx->dly_lp_k;
+            fx->dly_lp[1] += (r - fx->dly_lp[1]) * fx->dly_lp_k;
+            l = fx->dly_lp[0]; r = fx->dly_lp[1];
+        }
+        *ol = l; *or_ = r;
+    }
 }
 
 /* --- variation (insertion), built like an XG variation block (1997) -------------------
@@ -573,10 +606,17 @@ void fm1anx_fx_apply(fm1anx_fx_t *fx)
         bq_set(&fx->eq[ch][1], 1, s->eq_f[1], s->eq_g[1], s->eq_q, fx->sr);
         bq_set(&fx->eq[ch][2], 2, s->eq_f[2], s->eq_g[2], 0.707f, fx->sr);
     }
+    if (s->dly_type == FX_DLY_LCR || s->dly_type == FX_DLY_LR) {
+        /* Empirical offset and time scale from the recorded echo peaks.
+         * Keep nominal times in the settings and round once per edit. */
+        for (int i = 0; i < 4; i++)
+            fx->dly_tap[i] = (uint32_t)(msamp(fx, s->dly_ms[i] * 1.00045f + 0.11f) + 0.5f);
+    }
     if (fx->rev_built_type != s->rev_type || fx->rev_built_sr != fx->rsr) rev_build(fx);
     const rev_type_t *t = &k_rev[s->rev_type];
     float half = (k_dat[R_APA] + k_dat[R_DA1] + k_dat[R_APA2] + k_dat[R_DA2]) / 29761.f * fx->rev_size;
-    fx->rev_decay = powf(10.f, -3.f * half / clampf(s->rev_time, 0.2f, 30.f));
+    /* Each branch applies decay twice, before and after the first delay. */
+    fx->rev_decay = powf(10.f, -1.5f * half / clampf(s->rev_time, 0.2f, 30.f));
     if (fx->rev_decay > 0.97f) fx->rev_decay = 0.97f;
     fx->rev_damp_k = clampf(t->damp + (1.f - s->rev_damp) * 0.6f, 0.f, 0.9f);
     fx->rev_er_gain = t->er * (1.f - s->rev_er) * 2.f;
@@ -656,14 +696,20 @@ void fm1anx_fx_from_patch(fm1anx_fx_t *fx, const an1x_voice_t *patch)
     for (int i = 0; i < 7; i++) d[i] = w14(c, 0x32 + 2 * i);
     s->dly_damp = 0.3f; s->dly_clevel = 0.f; s->dly_fb2 = 0.f;
     switch (s->dly_type) {
-    case FX_DLY_LCR:                                      /* L, R, C, FB delay, FB level, C level */
-        for (int i = 0; i < 4; i++) s->dly_ms[i] = d[i] * 0.1f;
-        s->dly_fb = lvl14(d[4]); s->dly_clevel = d[5] ? d[5] / 127.f : 0.5f;
-        break;
-    case FX_DLY_LR:                                       /* L, R, FB1, FB2, FB level */
-        for (int i = 0; i < 4; i++) s->dly_ms[i] = d[i] * 0.1f;
-        s->dly_fb = lvl14(d[4]);
-        break;
+    case FX_DLY_LCR: case FX_DLY_LR: {
+        /* Data List: P4 is centre level on LCR, feedback time 2 on LR.
+         * Time zero represents the first 0.1 ms step. */
+        int lcr = s->dly_type == FX_DLY_LCR;
+        for (int i = 0; i < (lcr ? 3 : 4); ++i)
+            s->dly_ms[i] = (d[i] + 1) * 0.1f;
+        if (lcr) {
+            s->dly_ms[3] = s->dly_ms[2];
+            s->dly_clevel = clampf(d[3] * 0.01f, 0.f, 1.f);
+        }
+        s->dly_fb = clampf((d[4] - 99) * 0.01f, -0.99f, 0.99f);
+        fx->dly_hp_k = d[5] ? 1.f - expf(-2.f * PI_F * xg_freq(d[5]) / fx->sr) : 0.f;
+        fx->dly_lp_k = d[6] >= 34 && d[6] < 60 ? 1.f - expf(-2.f * PI_F * xg_freq(d[6]) / fx->sr) : 0.f;
+        break; }
     case FX_DLY_ECHO: case FX_DLY_CROSS:                  /* L dly, L FB, R dly, R FB */
         s->dly_ms[0] = d[0] * 0.1f; s->dly_fb = lvl14(d[1]);
         s->dly_ms[2] = d[2] * 0.1f; s->dly_fb2 = lvl14(d[3]);
@@ -674,15 +720,15 @@ void fm1anx_fx_from_patch(fm1anx_fx_t *fx, const an1x_voice_t *patch)
         break;
     default: break;
     }
-    {   /* High Damp 0.1..1.0 (1.0 = none): P7 LCR, P6 LR, P5 echo / cross, P3 tempo */
-        int hd = s->dly_type == FX_DLY_LCR ? d[6] : s->dly_type == FX_DLY_LR ? d[5] : s->dly_type == FX_DLY_TEMPO ? d[2]
+    {   /* Legacy damping for other delay modes */
+        int hd = s->dly_type == FX_DLY_TEMPO ? d[2]
                : (s->dly_type == FX_DLY_ECHO || s->dly_type == FX_DLY_CROSS) ? d[4] : 0;
         if (hd >= 1 && hd <= 10) s->dly_damp = clampf(0.95f - (float)hd * 0.095f, 0.f, 0.9f);
     }
     /* reverb: type 0x40, return 0x41, then time, high damp, diffusion, init delay, Er:Rev, HPF, LPF */
     s->rev_type = c[0x40];
     s->rev_return = c[0x41] / 127.f;
-    s->rev_time = xg_revtime(c[0x43]);
+    s->rev_time = fm1anx_fx_rev_tenths(c[0x43]) * 0.1f;
     s->rev_damp = clampf(c[0x45] / 10.f, 0.1f, 1.f);
     s->rev_diffusion = clampf(c[0x47] / 10.f, 0.f, 1.f);
     s->rev_predelay_ms = clampf(w14(c, 0x48) * 0.1f, 0.f, 100.f);
@@ -730,7 +776,7 @@ static void flush_denormals(fm1anx_fx_t *fx)
     for (int c = 0; c < 2; c++) for (int k = 0; k < 2; k++) { dn(&fx->v_eq[c][k].z1, 1); dn(&fx->v_eq[c][k].z2, 1); }
     for (int c = 0; c < 2; c++) for (int k = 0; k < 2; k++) { dn(&fx->v_deq[c][k].z1, 1); dn(&fx->v_deq[c][k].z2, 1); }
     for (int c = 0; c < 2; c++) for (int k = 0; k < 3; k++) { dn(&fx->eq[c][k].z1, 1); dn(&fx->eq[c][k].z2, 1); }
-    dn(fx->dly_lp, 2); dn(&fx->rev_bw, 1); dn(fx->rev_damp_st, 2); dn(fx->rev_tank_fb, 2);
+    dn(fx->dly_hp, 2); dn(fx->dly_lp, 2); dn(&fx->rev_bw, 1); dn(fx->rev_damp_st, 2); dn(fx->rev_tank_fb, 2);
     dn(fx->rev_hp, 2); dn(fx->rev_lp, 2);
 }
 

@@ -414,6 +414,37 @@ int main(void)
     for (int i = 0; i < 32; i++) dc[i] = 0.125f;
     for (int i = 0; i < 1500; i++) fm1anx_fx_process_stereo(&fx, dc, dc, L, R, 32);
     CHECK(fabsf(L[31]) < 0.001f && fabsf(R[31]) < 0.001f, "flanger DC rejection");
+    /* LCR synthetic single tap, no EQ, no reverb. A muted centre
+     * still supplies the feedback timing, independent of P4. */
+    memset(&P, 0, sizeof P);
+    P.common[0x29] = P.common[0x2B] = P.common[0x2E] = 64;
+    P.common[0x31] = 127;
+    P.common[0x32] = 62 >> 7; P.common[0x33] = 62;
+    P.common[0x35] = 43;
+    P.common[0x36] = 4441 >> 7; P.common[0x37] = 4441 & 127;
+    P.common[0x3A] = 1; P.common[0x3B] = 21;
+    P.common[0x3F] = 60; P.common[0x43] = 25;
+    fm1anx_fx_init(&fx, 44100.f); fm1anx_fx_from_patch(&fx, &P);
+    CHECK(fx.s.dly_clevel == 0.f && fx.s.dly_fb == 0.5f, "centre and feedback independent");
+    CHECK(fx.dly_tap[0] == 283 && fx.dly_tap[2] == 19603, "Chemical tap calibration");
+    CHECK(fabsf(fx.s.rev_time - 2.8f) < 1e-5f && fm1anx_fx_rev_tenths(48) == 55 &&
+          fm1anx_fx_rev_tenths(68) == 250 && fm1anx_fx_rev_tenths(69) == 300, "reverb table");
+    float impulse[32] = {0.25f};
+    for (int b = 0; b < 20000; b += 32) {
+        fm1anx_fx_process_stereo(&fx, impulse, impulse, L, R, 32);
+        impulse[0] = 0.f;
+        for (int j = 0; j < 32; j++) {
+            int k = b + j;
+            float expected = k == 0 || k == 283 ? 0.23f : k == 19886 ? 0.115f : 0.f;
+            CHECK(fabsf(L[j] - expected) < 0.0001f, "LCR impulse at %d", k);
+        }
+    }
+    P.common[0x30] = FX_DLY_LR;
+    P.common[0x39] = 80; P.common[0x3B] = 0;
+    P.common[0x3D] = 22; P.common[0x3F] = 51;
+    fm1anx_fx_from_patch(&fx, &P);
+    CHECK(fx.dly_tap[3] != fx.dly_tap[2] && fabsf(fx.s.dly_fb - 0.29f) < 1e-6f &&
+          fx.dly_lp_k > 0 && fx.dly_hp_k > 0, "LR times, feedback and filters");
     unison_pitch();
     hi_q_reso_attack();
     hi_q_reso();

@@ -229,14 +229,14 @@ int fm1anx_ui_is_matrix(const fm1anx_ui_t *ui)
 /* --- the effect pages show the parameters of the effect chosen (as the AN1x's display does): name, range and unit
  * per type, after the Data List / XG. Kinds: how a value reads */
 enum { K_NONE, K_RAW, K_MS, K_LVL, K_FB99, K_PCT, K_FREQ, K_LFO, K_DB, K_NOTE, K_RATIO, K_ATT, K_REL, K_THR, K_SEMI,
-       K_AMT, K_DIR, K_Q, K_DAMP, K_FB_CENTER99 };
+       K_AMT, K_DIR, K_Q, K_DAMP, K_DELAY_MS, K_DHP, K_DLP, K_REV_TIME, K_FB_CENTER99 };
 typedef struct { const char *name; int16_t lo, hi; uint8_t kind; } fxp_t;
 #define FXN { 0, 0, 0, K_NONE }
 static const fxp_t k_fx_dly[9][7] = {
-    /* Dly LCR */  { { "Lch Delay", 1, 14860, K_MS }, { "Rch Delay", 1, 14860, K_MS }, { "Cch Delay", 1, 14860, K_MS },
-                     { "FB Delay", 1, 14860, K_MS }, { "FB Level", 1, 127, K_LVL }, { "Cch Level", 0, 127, K_RAW }, { "High Damp", 1, 10, K_DAMP } },
-    /* Dly LR */   { { "Lch Delay", 1, 14860, K_MS }, { "Rch Delay", 1, 14860, K_MS }, { "FB Delay 1", 1, 14860, K_MS },
-                     { "FB Delay 2", 1, 14860, K_MS }, { "FB Level", 1, 127, K_LVL }, { "High Damp", 1, 10, K_DAMP }, FXN },
+    /* Dly LCR */  { { "Lch Delay", 0, 6599, K_DELAY_MS }, { "Rch Delay", 0, 6599, K_DELAY_MS }, { "Cch Delay", 0, 6599, K_DELAY_MS },
+                     { "Cch Level", 0, 100, K_PCT }, { "FB Level", 0, 198, K_FB_CENTER99 }, { "Dly HPF", 0, 52, K_DHP }, { "Dly LPF", 34, 60, K_DLP } },
+    /* Dly LR */   { { "Lch Delay", 0, 6599, K_DELAY_MS }, { "Rch Delay", 0, 6599, K_DELAY_MS }, { "FB Delay 1", 0, 6599, K_DELAY_MS },
+                     { "FB Delay 2", 0, 6599, K_DELAY_MS }, { "FB Level", 0, 198, K_FB_CENTER99 }, { "Dly HPF", 0, 52, K_DHP }, { "Dly LPF", 34, 60, K_DLP } },
     /* Echo */     { { "L Delay", 1, 7430, K_MS }, { "L FB Level", 1, 127, K_LVL }, { "R Delay", 1, 7430, K_MS },
                      { "R FB Level", 1, 127, K_LVL }, { "High Damp", 1, 10, K_DAMP }, FXN, FXN },
     /* Cross */    { { "L>R Delay", 1, 7430, K_MS }, { "L>R FB Lvl", 1, 127, K_LVL }, { "R>L Delay", 1, 7430, K_MS },
@@ -271,6 +271,7 @@ static const fxp_t k_fx_var[14][6] = {
 static int fx_param(const fm1anx_ui_t *ui, prm_t *out)
 {
     if (out->fmt != FM_NUM || out->area != AR_COMMON || !out->w2 || !ui->v) return 1;
+    if (out->off == 0x42) { out->fmt = FM_FXP; out->disp = K_REV_TIME; return 1; }
     const fxp_t *f = 0;
     if (out->off >= 0x32 && out->off <= 0x3E && !((out->off - 0x32) & 1)) {            /* delay P1..P7 */
         int t = ui->v->common[0x30]; if (t > 8) t = 8;
@@ -287,7 +288,7 @@ static int fx_param(const fm1anx_ui_t *ui, prm_t *out)
 /* a new effect type starts from its own settings (as the AN1x loads the type's preset values), not the old
  * type's numbers read another way */
 static const int16_t k_dly_def[9][7] = {
-    { 2500, 3750, 5000, 5000, 84, 100, 8 }, { 2500, 3750, 5000, 5000, 84, 8, 0 }, { 4250, 84, 4500, 84, 8, 0, 0 },
+    { 2499, 3749, 4999, 90, 131, 0, 54 }, { 2499, 3749, 4999, 4999, 131, 0, 54 }, { 4250, 84, 4500, 84, 8, 0, 0 },
     { 1100, 88, 2000, 88, 8, 0, 0 }, { 5, 84, 8, 0, 0, 0, 0 },
     { 0, 19, 5, 10, 64, 0, 8 }, { 1, 19, 5, 10, 64, 0, 8 }, { 0, 19, 5, 10, 64, 0, 8 }, { 0, 19, 5, 10, 64, 0, 8 } };
 static const int16_t k_var_def[14][6] = {
@@ -312,7 +313,14 @@ static void fx_text(int kind, int raw, char *val, int n)
     static const char *const notes[11] = { "1/32", "1/16T", "1/16", "1/8T", "1/16.", "1/8", "1/4T", "1/8.", "1/4", "1/2T", "1/4." };
     static const char *const dir[6] = { "L<->R", "L->R", "L<-R", "L turn", "R turn", "L/R" };
     static const char *const ratio[8] = { "1.0", "1.5", "2.0", "3.0", "5.0", "7.0", "10", "20" };
+    if ((kind == K_DHP && raw == 0) || (kind == K_DLP && raw == 60)) {
+        fm1anx_snprintf(val, (size_t)n, "Thru"); return;
+    }
+    if (kind == K_DHP || kind == K_DLP) kind = K_FREQ;
+    if (kind == K_DELAY_MS) { raw++; kind = K_MS; }
     switch (kind) {
+    case K_REV_TIME: { int t = fm1anx_fx_rev_tenths(raw);
+        fm1anx_snprintf(val, (size_t)n, "%d.%d s", t / 10, t % 10); break; }
     case K_MS:    fm1anx_snprintf(val, (size_t)n, "%d.%d ms", raw / 10, raw % 10); break;
     case K_LVL:   { int v = raw - 64; fm1anx_snprintf(val, (size_t)n, "%s%d", v > 0 ? "+" : "", v); break; }
     case K_FB_CENTER99:

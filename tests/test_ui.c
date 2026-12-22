@@ -155,6 +155,26 @@ int main(void)
         if (moved < 10 || a.scene[0][AN1X_S_VCO1] > 6 || a.scene[0][AN1X_S_VCF_TYPE] > 5) { printf("FAIL: randomize moved %d\n", moved); fails++; }
         printf("randomize: %d scene-1 bytes moved, cutoff %d -> %d\n", moved, v.scene[0][AN1X_S_VCF_CUTOFF], a.scene[0][AN1X_S_VCF_CUTOFF]);
     }
+    ui.btn = FM1ANX_BTN_FX;
+    for (int i = 0; i < fm1anx_ui_page_count(ui.btn); i++) {
+        ui.page = i;
+        const char *page = fm1anx_ui_page_name(ui.btn, i);
+        if (!strcmp(page, "DELAY")) {
+            v.common[0x30] = 0;
+            fm1anx_ui_set(&ui, 2, 2143);
+            fm1anx_ui_label(&ui, 2, nm, val, sizeof val);
+            CHECK(!strcmp(val, "214.4 ms"), "LCR nominal time");
+            fm1anx_ui_label(&ui, 5, nm, val, sizeof val);
+            CHECK(!strcmp(nm, "Cch Level"), "LCR P4");
+            fm1anx_ui_set(&ui, 6, 160);
+            fm1anx_ui_label(&ui, 6, nm, val, sizeof val);
+            CHECK(!strcmp(val, "+61"), "delay feedback above 127");
+        } else if (!strcmp(page, "REVERB")) {
+            fm1anx_ui_set(&ui, 2, 25);
+            fm1anx_ui_label(&ui, 2, nm, val, sizeof val);
+            CHECK(!strcmp(val, "2.8 s"), "reverb time display");
+        }
+    }
     if (!fails) printf("all ui tests passed\n");
     return fails != 0;
 }
