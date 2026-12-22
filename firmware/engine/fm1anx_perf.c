@@ -67,8 +67,8 @@ static void cc_map_init(void)
     k_cc[82] = 0x2D; k_cc[83] = 0x2E; k_cc[85] = 0x06; k_cc[86] = 0x1D; k_cc[87] = 0x26;
 }
 
-/* Subdivide / SEQ base unit 0..9: 3/8, 1/4, 3/16, 1/6, 1/8, 3/32, 1/12, 1/16, 1/24, 1/32 (in quarter notes) */
-static const float k_subdiv[10] = { 1.5f, 1.f, 0.75f, 2.f / 3.f, 0.5f, 0.375f, 1.f / 3.f, 0.25f, 1.f / 6.f, 0.125f };
+/* Subdivide / SEQ base unit 0..9: 3/8, 1/4, 3/16, 1/6, 1/8, 3/32, 1/12, 1/16, 1/24, 1/32 (in MIDI clocks) */
+static const uint8_t k_subdiv[10] = { 36, 24, 18, 16, 12, 9, 8, 6, 4, 3 };
 /* Free EG length bars (values 2..9) */
 static const float k_fe_bars[8] = { 0.5f, 1.f, 1.5f, 2.f, 3.f, 4.f, 6.f, 8.f };
 
@@ -184,9 +184,9 @@ static float cur_bpm(const fm1anx_perf_t *pf)
     return pf->bpm;
 }
 
-static double step_samples(const fm1anx_perf_t *pf, int step)
+static double step_units(const fm1anx_perf_t *pf, int step)
 {
-    double q = 60.0 / cur_bpm(pf) * pf->sr * k_subdiv[pf->arp_seq ? pf->seq_base : pf->subdiv];
+    double q = 2.5 * pf->sr * k_subdiv[pf->arp_seq ? pf->seq_base : pf->subdiv];
     if (!pf->arp_seq) return q;                                  /* swing is a step-SEQ play effect */
     double s = pf->swing;
     return (step & 1) ? q * 2.0 * (1.0 - s) : q * 2.0 * s;
@@ -197,6 +197,12 @@ static int scale_vel(const fm1anx_perf_t *pf, int v, int played)
     if (pf->vel_pct <= 0.f) v = played;                          /* "real": velocity from the keyboard */
     else v = (int)((float)v * pf->vel_pct + 0.5f);
     return v < 1 ? 1 : v > 127 ? 127 : v;
+}
+
+static void fe_restart(fm1anx_perf_t *pf)
+{
+    pf->fe_time = pf->fe_pos = 0.0;
+    pf->fe_dir = 1; pf->fe_pass = pf->fe_done = pf->fe_wait = 0;
 }
 
 static void play(fm1anx_perf_t *pf, int note, int vel, double len)
@@ -211,7 +217,7 @@ static void play(fm1anx_perf_t *pf, int note, int vel, double len)
     layer_note(pf->e, layer, note, vel);
     pf->step_note = (uint8_t)note;
     pf->step_flash = 1;
-    if (pf->fe_trig == 2) { pf->fe_pos = 0.0; pf->fe_dir = 1; pf->fe_pass = 0; pf->fe_done = 0; }
+    if (pf->fe_trig == 2) fe_restart(pf);
     pf->act[pf->nact].note = (int8_t)note; pf->act[pf->nact].left = len; pf->nact++;
 }
 
@@ -241,9 +247,6 @@ static void do_step(fm1anx_perf_t *pf, double len)
 {
     if (pf->nchord == 0) return;
     if (pf->arp_seq) {                                           /* step sequencer */
-        if (pf->pend_pat && pf->seq_pos > 0 && pf->seq_pos % pf->seq_len == 0) {   /* hold mode2: switch at loop end */
-            apply_pattern(pf, pf->pend_pat); pf->pend_pat = 0; pf->seq_pos = 0;
-        }
         const uint8_t *q = pf->cur_pat ? pf->cur_pat : pf->p->seq;
         int i = seq_index(pf);
         pf->seq_cur = i; pf->seq_at = pf->t_now;
@@ -372,8 +375,11 @@ static void decode_patch(fm1anx_perf_t *pf, const an1x_voice_t *patch, int keep_
         pf->fe_sw[t] = c[0x61 + 2 * t] & 3;                       /* 0 off, 1 scene 1, 2 scene 2, 3 both */
         pf->fe_dest[t] = (pf->fe_sw[t] && d >= 1 && d <= 56) ? k_fe_list[d] : T_OFF;
     }
-    if (!keep_play) { pf->fe_pos = 0.0; pf->fe_dir = 1; pf->fe_pass = 0; pf->fe_done = 0; pf->fe_wait = pf->fe_trig == 0; }
-    if (pf->fe_trig != 0) pf->fe_wait = 0;
+    /* Bar mode uses the pattern clock. Timed tracks count audio frames. */
+    pf->fe_span = pf->fe_bars ? pf->sr * 240.0 * pf->fe_len_bars
+                            : (double)(int)(pf->sr * pf->fe_len_s + 0.5f);
+    if (!keep_play) { fe_restart(pf); pf->fe_wait = 1; pf->paused = 0; }
+    else pf->fe_time = pf->fe_pos * pf->fe_span;
 
     /* control matrix: 16 slots per scene (source, param, depth 64 = 0) + 2 common slots */
     for (int sc = 0; sc < 2; sc++)
@@ -425,7 +431,7 @@ void fm1anx_perf_note_on(fm1anx_perf_t *pf, int note, int vel)
     /* Free EG trigger (AN1x): free = the first key after the voice was selected starts it, then it runs on;
      * kbd = every note on (keyboard / MIDI) restarts it; all = also every arp / step SEQ note (play()) */
     (void)first;
-    if (pf->fe_trig != 0 || pf->fe_wait) { pf->fe_pos = 0.0; pf->fe_dir = 1; pf->fe_pass = 0; pf->fe_done = 0; pf->fe_wait = 0; }
+    if (pf->fe_trig != 0 || pf->fe_wait) fe_restart(pf);
     if (playmode_active(pf)) {
         int to_pm = routes_to_playmode(pf, note), normal = plays_normally(pf, note);
         if (to_pm && pf->arp_seq && pf->kbd_mode >= 1) {
@@ -441,7 +447,7 @@ void fm1anx_perf_note_on(fm1anx_perf_t *pf, int note, int vel)
             if (first && pf->hold) pf->nchord = 0;               /* a new chord replaces the latched one */
             add_sorted(pf->chord, pf->chord_vel, &pf->nchord, note, vel);
             pf->last_key = note;
-            if (!pf->running || none) { pf->running = 1; pf->step = 0; pf->seq_pos = 0; pf->step_left = 0.0; pf->beat_ph = 0.f; }
+            if (!pf->running || none) { pf->running = 1; pf->step = 0; pf->seq_pos = 0; pf->step_left = pf->beat_units = 0.0; pf->beat_ph = 0.f; pf->paused = 0; }
         }
         if (normal) fm1anx_note_on(pf->e, note, vel);
         else if (pattern_layer(pf) >= 0 && pf->e->layer_only < 0)
@@ -589,8 +595,19 @@ void fm1anx_perf_clock(fm1anx_perf_t *pf)
     }
     pf->clk_last = pf->t_now; pf->clk_count++;
 }
-void fm1anx_perf_start(fm1anx_perf_t *pf) { pf->step = 0; pf->seq_pos = 0; pf->step_left = 0.0; pf->clk_count = 0; }
-void fm1anx_perf_stop(fm1anx_perf_t *pf) { stop_all_steps(pf); }
+void fm1anx_perf_start(fm1anx_perf_t *pf)
+{
+    stop_all_steps(pf);
+    pf->step = pf->seq_pos = pf->paused = pf->clk_count = 0;
+    pf->beat_units = pf->step_left = 0.0; pf->beat_ph = 0.f;
+    if (pf->running && pf->fe_bars && !pf->fe_wait) fe_restart(pf);
+}
+void fm1anx_perf_continue(fm1anx_perf_t *pf) { pf->paused = 0; pf->clk_count = 0; }
+void fm1anx_perf_stop(fm1anx_perf_t *pf)
+{
+    stop_all_steps(pf);
+    pf->paused = pf->running;
+}
 
 /* --- modulation: Free EG + matrix -> engine offsets ------------------------------------ */
 static float src_value(const fm1anx_perf_t *pf, int s)
@@ -635,26 +652,42 @@ static float fe_value(const fm1anx_perf_t *pf, int t)
     return tr[i0] + (tr[i1] - tr[i0]) * fr;
 }
 
-static void free_eg_advance(fm1anx_perf_t *pf, int n)
+/* Read at the beginning of a slice, advance afterwards. Keep overshoot
+ * on fractional boundaries. Half loops revisit only the second half. */
+static double fe_rate(const fm1anx_perf_t *pf, double bpm)
 {
-    if (pf->fe_wait || (pf->fe_loop == 0 && pf->fe_done)) return;
-    double len = pf->fe_bars ? pf->fe_len_bars * 4.0 * 60.0 / cur_bpm(pf) : pf->fe_len_s;
-    float key = pf->nheld ? (float)pf->held[pf->nheld - 1] : 60.f;
-    len *= exp2f(-pf->fe_kt * (key - 60.f) / 12.f);              /* keyboard track: higher keys run faster */
-    pf->fe_pos += pf->fe_dir * (double)n / (len * pf->sr);
-    double lo = (pf->fe_loop == 2 || pf->fe_loop == 4) && pf->fe_pass > 0 ? 0.5 : 0.0;   /* "half": loop 2nd half */
-    if (pf->fe_pos >= 1.0) {
-        pf->fe_pass++;
-        switch (pf->fe_loop) {
-        case 0: pf->fe_pos = 1.0; pf->fe_done = 1; break;                       /* off: play once, hold end */
-        case 3: case 4: pf->fe_pos = 2.0 - pf->fe_pos; pf->fe_dir = -1; break;  /* alternate */
-        default: pf->fe_pos = (pf->fe_loop == 2 ? 0.5 : 0.0) + (pf->fe_pos - 1.0); break;
-        }
-    }
-    if (pf->fe_pos < lo) { pf->fe_pos = lo + (lo - pf->fe_pos); pf->fe_dir = 1; }
+    if (pf->fe_wait || (pf->fe_done && !pf->fe_loop) || (pf->fe_bars && pf->paused)) return 0.0;
+    double rate = pf->fe_bars ? bpm : 1.0;
+    if (pf->fe_kt != 0.f && pf->nheld)
+        rate *= exp2f(pf->fe_kt * (pf->held[pf->nheld - 1] - 60.f) / 12.f);
+    return rate;
 }
 
-static void modulate(fm1anx_perf_t *pf, int n)
+static double fe_limit(const fm1anx_perf_t *pf)
+{
+    if (pf->fe_dir > 0) return pf->fe_span;
+    return pf->fe_loop == 4 && pf->fe_pass ? pf->fe_span * 0.5 : 0.0;
+}
+
+static void free_eg_advance(fm1anx_perf_t *pf, double delta)
+{
+    if (delta <= 0.0) return;
+    double span = pf->fe_span;
+    pf->fe_time += pf->fe_dir * delta;
+    if (pf->fe_time >= span) {
+        pf->fe_pass = 1;
+        switch (pf->fe_loop) {
+        case 0: pf->fe_time = span; pf->fe_done = 1; break;
+        case 3: case 4: pf->fe_time = 2.0 * span - pf->fe_time; pf->fe_dir = -1; break;
+        default: pf->fe_time -= pf->fe_loop == 2 ? 0.5 * span : span; break;
+        }
+    } else if (pf->fe_dir < 0 && pf->fe_time <= fe_limit(pf)) {
+        pf->fe_time = 2.0 * fe_limit(pf) - pf->fe_time; pf->fe_dir = 1;
+    }
+    pf->fe_pos = pf->fe_time / span;
+}
+
+static void modulate(fm1anx_perf_t *pf)
 {
     fm1anx_engine_t *e = pf->e;
     memset(e->mod, 0, sizeof e->mod);
@@ -673,9 +706,9 @@ static void modulate(fm1anx_perf_t *pf, int n)
 
     /* Free EG: 4 tracks x 192 steps, 128 = centre: each step the knob's move from its base (the scene's value),
      * in the parameter's own steps (1..255 = -127..+127), added to the scene value and clipped to its range */
-    free_eg_advance(pf, n);
+
     for (int t = 0; t < 4; t++) {
-        if (pf->fe_dest[t] == T_OFF) continue;
+        if (pf->fe_wait || pf->fe_dest[t] == T_OFF) continue;
         float sw = pf->fe_sw[t] == 3 ? 1.f : pf->fe_sw[t] == 1 ? w[0] : w[1];
         float amount = fe_value(pf, t) - 128.f;
         int target = pf->fe_dest[t];
@@ -809,8 +842,6 @@ static void dac_out(fm1anx_perf_t *pf, float *outl, float *outr, int m)
 
 void fm1anx_perf_mix(fm1anx_perf_t *pf, float *outl, float *outr, int n)
 {
-    pf->beat_ph += (float)n * cur_bpm(pf) / (60.f * pf->sr);   /* the beat (quarter notes), from the arp's start */
-    while (pf->beat_ph >= 1.f) pf->beat_ph -= 1.f;
     while (n > 0) {
         int m = n < FM1ANX_BLOCK ? n : FM1ANX_BLOCK;
         if (pf->p) {
@@ -822,26 +853,47 @@ void fm1anx_perf_mix(fm1anx_perf_t *pf, float *outl, float *outr, int n)
                     pf->act[i] = pf->act[--pf->nact];
                 } else i++;
             }
-            if (pf->running && pf->step_left <= 0.0) {
-                double len = step_samples(pf, pf->step);
+            int playing = pf->running && !pf->paused;
+            double bpm = cur_bpm(pf);
+            if (playing && pf->step_left <= 0.0) {
+                /* A queued pattern may change the subdivision on its first step. */
+                if (pf->arp_seq && pf->pend_pat && pf->seq_pos > 0 && pf->seq_pos % pf->seq_len == 0) {
+                    apply_pattern(pf, pf->pend_pat); pf->pend_pat = 0; pf->seq_pos = 0;
+                }
+                double len = step_units(pf, pf->step);
                 do_step(pf, len);
                 pf->step++;
                 pf->step_left += len;
             }
-            double next = pf->running ? pf->step_left : (double)m;
+            double next = playing ? pf->step_left : m * bpm;
             for (int i = 0; i < pf->nact; i++)
                 if (pf->act[i].left < next) next = pf->act[i].left;
-            if (next < m) {
+            /* Split at the first audio frame of the next event or EG turn. */
+            double rate = fe_rate(pf, bpm);
+            if (rate > 0.0 && pf->fe_dir * (fe_limit(pf) - pf->fe_time) < m * rate) {
+                double edge = pf->fe_dir * (fe_limit(pf) - pf->fe_time) / rate;
+                if (edge * bpm < next) next = edge * bpm;
+            }
+            if (next < m * bpm) {
+                next /= bpm;
                 int whole = (int)next;
                 m = whole + (next > whole);
                 if (m < 1) m = 1;
             }
-            if (pf->running) pf->step_left -= m;
-            for (int i = 0; i < pf->nact; i++) pf->act[i].left -= m;
-            modulate(pf, m);
+            double elapsed = m * bpm;
+            if (playing) pf->step_left -= elapsed;
+            for (int i = 0; i < pf->nact; i++) pf->act[i].left -= elapsed;
+            modulate(pf);
+            free_eg_advance(pf, m * rate);
+            if (!pf->paused) {
+                pf->beat_units += elapsed;
+                double beat = 60.0 * pf->sr;
+                while (pf->beat_units >= beat) pf->beat_units -= beat;
+                pf->beat_ph = (float)(pf->beat_units / beat);
+            }
             if (pf->fx) {                                /* the effects, a block behind, beside the voices */
                 fm1anx_fx_set_var_drywet(pf->fx, pf->e->s.v[AN1X_S_VAR_DRYWET]);
-                fm1anx_fx_set_tempo(pf->fx, cur_bpm(pf));
+                fm1anx_fx_set_tempo(pf->fx, (float)bpm);
                 pf->fx_m = m;
                 fm1anx_set_post(pf->e, fx_post, pf);
                 fm1anx_render_stereo(pf->e, outl, outr, m);

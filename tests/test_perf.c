@@ -286,8 +286,89 @@ static void detuned_phase(void)
     CHECK(fabsf(depth - 127.7f) < 0.001f, "smooth two-byte FEG across 128/127");
 }
 
+static void advance_frames(int frames)
+{
+    while (frames > 0) {
+        int n = frames > 29 ? 29 : frames;
+        fm1anx_perf_mix(&PF, L, R, n);
+        frames -= n;
+    }
+}
+
+static void pattern_clock(void)
+{
+    base_patch();
+    P.common[0x50] = P.common[0x51] = 1;
+    P.common[0x5E] = 3; /* one bar */
+    P.common[0x60] = 43; P.common[0x61] = 3;
+    P.seq[1] = 16;
+    memset(P.seq + 22, 0, 16); /* rests must advance the clock */
+    P.free_eg[0] = 188; P.free_eg[1] = 128;
+    setup();
+    advance_frames(1000);
+    CHECK(PF.fe_wait && PF.fe_pos == 0.0, "wait for trigger");
+    fm1anx_perf_note_on(&PF, 60, 100);
+    advance_frames(1);
+    CHECK(E.mod[AN1X_S_VCF_CUTOFF] == 60.f, "read the first point on the triggering frame");
+    advance_frames(2999);  /* half a sixteenth at 120 BPM */
+    fm1anx_perf_set_tempo(&PF, 60.f);
+    advance_frames(6000);
+    CHECK(PF.step == 1 && fabs(PF.fe_pos - 1./16.) < 1e-8, "tempo change inside the first step");
+    advance_frames(1);
+    CHECK(PF.step == 2, "step two must follow new tempo");
+    fm1anx_perf_stop(&PF);
+    double at = PF.fe_pos;
+    advance_frames(12000);
+    CHECK(PF.step == 2 && PF.fe_pos == at, "MIDI stop freezes bar and steps");
+    fm1anx_perf_continue(&PF);
+    advance_frames(11999);
+    CHECK(PF.step == 2 && fabs(PF.fe_pos - 2./16.) < 1e-8, "MIDI continue keeps phase");
+    fm1anx_perf_start(&PF);
+    CHECK(PF.step == 0 && PF.fe_pos == 0.0, "MIDI start rewinds bar and steps");
+
+    /* 125 BPM from MIDI at 48 kHz, one bar = 96 clocks. */
+    setup();
+    fm1anx_perf_clock(&PF); advance_frames(960); fm1anx_perf_clock(&PF);
+    fm1anx_perf_note_on(&PF, 60, 100);
+    for (int tick = 0; tick < 96; tick++) {
+        advance_frames(960);
+        fm1anx_perf_clock(&PF);
+    }
+    CHECK(PF.step == 16 && PF.fe_pos < 1e-6, "MIDI-clocked bar ends with step 16");
+    advance_frames(1);
+    CHECK(PF.step == 17 && PF.fe_pos < 0.00002, "next step starts on MIDI bar");
+
+    P.common[0x57] = 66;
+    P.seq[0] = 6; /* triplets: 12 steps per bar */
+    for (int sr = 44100; sr <= 48000; sr += 3900) {
+        fm1anx_init(&E, sr, 1); fm1anx_perf_init(&PF, &E, 0, sr);
+        fm1anx_perf_set_patch(&PF, &P); fm1anx_perf_note_on(&PF, 60, 100);
+        int frames = 0;
+        for (int bar = 1; bar <= 32; bar++) {
+            int bpm = bar % 2 ? 137 : 173;
+            fm1anx_perf_set_tempo(&PF, (float)bpm);
+            int count = (int)ceil((PF.fe_span - PF.fe_time) / bpm);
+            advance_frames(count); frames += count;
+            CHECK(PF.step == 12 * bar && PF.fe_pos < 1.0 / sr, "triplets + swing bar %d at %d", bar, sr);
+        }
+        printf("Free EG + SEQ %d Hz: %d steps over %d frames, residual %.8f bars\n", sr, PF.step, frames, PF.fe_pos);
+    }
+    P.seq[0] = 7; P.common[0x57] = 50; P.common[0x5C] = 2;
+    P.seq[22+2] = 100;
+    setup(); fm1anx_perf_note_on(&PF, 60, 100);
+    advance_frames(12000);
+    CHECK(fabs(PF.fe_pos - 0.125) < 1e-8, "All ignores rests");
+    advance_frames(1);
+    CHECK(PF.fe_pos < 0.00002 && PF.nact == 1, "All restarts on a sounding step");
+    P.common[0x5C] = 1; P.common[0x5E] = 40;
+    setup(); fm1anx_perf_note_on(&PF, 60, 100);
+    advance_frames(24000); fm1anx_perf_set_tempo(&PF, 180.f); advance_frames(24000);
+    CHECK(fabs(PF.fe_pos - 0.25) < 1e-8, "four seconds remains four seconds");
+}
+
 int main(void)
 {
+    pattern_clock();
     detuned_phase();
     dual_modulation();
     /* At 44.1 kHz a sixteenth takes 5512.5 frames. Neither the next

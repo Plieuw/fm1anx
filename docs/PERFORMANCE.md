@@ -131,3 +131,32 @@ For VCO1 self-FM only, average the two preceding oscillator samples. This is a l
 - [OpenAM's VOP3 model](https://github.com/alanmarcero/OpenAM-AN1x/blob/005a31608b5695e97099f0e8ddda224f6521b94c/docs/ARCHITECTURE.md) describes two groups of five voices and a 4096-word sine cycle. At full capacity mono Dual Unison keeps 5+5 voices. On an FM1 with a reduced budget, equal groups preserve both scene pitches and stereo balance. This fallback is specific to the FM1.
 - Edge now interpolates on a 4096-position cycle generated from a 1025-entry signed quarter-wave. No ROM data is included. This does not change the provisional Inner waveform edges.
 - The install page accepts a single v1 voice as packed by [VANIX Importer](https://github.com/TheLazyGeekGuy/vanix-importer/blob/1c87e42b1c65629060ed956ecc36e724c3bec811/convert_batch.py). Only a 1953-byte Yamaha user voice message is accepted. Additional messages, including separate user patterns, are rejected. The original slot and the active bank determine the destination. Back up before installation. Run `node tests/test_vanix.mjs` to test locally, optionally passing a path to a raw bank of AN1x user voices.
+
+### Shared pattern and Free EG timing (build 67)
+
+Use a bar length and Key Track 0 for tempo sync (AN1x Owner's Manual pp. 81–82).
+A 16-step pattern at 1/16 spans a bar. A shorter pattern can repeat several
+times within one Free EG cycle. Swing offsets the intermediate steps while the
+EG follows musical time. Length in seconds preserves elapsed time across BPM
+changes. A held key can still change length through Key Track.
+
+The sequencer, arpeggiator, gate lengths and bar-based Free EG count the same
+elapsed units per audio slice. Each frame adds BPM units and a quarter note
+takes 60 × sample rate units. MIDI clock supplies a filtered tempo estimate.
+Read the EG at the start of a slice, then consume elapsed time. Split at
+notes, gate ends and loop turns, and retain fractional overshoot. Internal
+alignment does not imply sample-accurate reception of external MIDI packets.
+
+For a running pattern, MIDI Stop pauses the pattern and its bar-based EG,
+Continue resumes the position and Start rewinds both. This is the FM1
+transport policy. Time-based EG tracks retain their independent timing.
+
+Local ROM checks at 44.1 kHz with the 1.04 bank, after one Free EG length
+
+| Voice | Length | Steps | Free EG position |
+|---|---|---:|---|
+| 018 BPF Morph | 4 bars | 64 | start |
+| 106 FreeEGRthm | 1 bar | 16 | midpoint, half loop |
+| 117 Industrial | 4 bars | 64 | start within one sample |
+| 007 Uni-Bass | 5.3 s | 39 | end, turning back |
+| 023 Plastik | 4.0 s | 39 | midpoint, half loop |

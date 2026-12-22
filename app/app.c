@@ -72,7 +72,7 @@ static void publish_keys(uint32_t n)
 {
     static uint32_t flash;
     uint32_t mask = 0;
-    if (pf.running && pf.arp_on) {
+    if (pf.running && !pf.paused && pf.arp_on) {
         mask = PLAYING_KEYS;
         for (int i = 0; i < pf.nact; i++) mask |= pitch_key(pf.act[i].note);
         if (pf.step_flash) flash = (uint32_t)(APP_SR * 0.024f);
@@ -154,7 +154,8 @@ static void midi_in(void)                /* render: every packet that came in (S
         case 0xE0: fm1anx_perf_pitchbend(&pf, (int)(d1 | d2 << 7)); break;
         case 0xF0:
             if (st == 0xF8u) fm1anx_perf_clock(&pf);
-            else if (st == 0xFAu || st == 0xFBu) fm1anx_perf_start(&pf);
+            else if (st == 0xFAu) fm1anx_perf_start(&pf);
+            else if (st == 0xFBu) fm1anx_perf_continue(&pf);
             else if (st == 0xFCu) fm1anx_perf_stop(&pf);
             break;
         }

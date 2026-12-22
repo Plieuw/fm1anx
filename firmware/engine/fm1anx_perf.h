@@ -58,14 +58,14 @@ typedef struct {
 
     /* clock */
     uint8_t step_note, step_flash;       /* actual generated pitch and trigger flag for the LED snapshot */
-    double step_left;                  /* samples until next step */
-    int   step, running;
+    double step_left, beat_units;       /* one quarter = sample rate * 60, advance BPM per frame */
+    int   step, running, paused;
     struct { int8_t note, layer; double left; } act[FM1ANX_MAX_ACTIVE]; int nact;
     double clk_last; double clk_period; int clk_count; double t_now;
     uint32_t rng;
 
     /* free EG */
-    double fe_pos; int fe_dir, fe_pass, fe_done, fe_wait;   /* fe_wait: trigger free, before the first key */
+    double fe_pos, fe_time, fe_span; int fe_dir, fe_pass, fe_done, fe_wait;   /* fe_wait: no trigger received yet */
     float fx_base_dly, fx_base_rev;    /* effect returns from the patch (matrix adds to these) */
     /* the effects run one render block behind the voices (on the second core beside its voices, when there is one):
      * the dry signal waits in a ring, the effects take the block FM1ANX_BLOCK samples back */
@@ -95,6 +95,7 @@ void fm1anx_perf_pitchbend(fm1anx_perf_t *pf, int value14);      /* 0..16383, 81
 void fm1anx_perf_aftertouch(fm1anx_perf_t *pf, int value);
 void fm1anx_perf_clock(fm1anx_perf_t *pf);                       /* MIDI clock tick (24 ppqn) */
 void fm1anx_perf_start(fm1anx_perf_t *pf);
+void fm1anx_perf_continue(fm1anx_perf_t *pf);
 void fm1anx_perf_stop(fm1anx_perf_t *pf);
 
 /* controls */
