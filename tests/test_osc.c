@@ -261,12 +261,47 @@ static void test_sync_waves(void)
     derive(&b, sc, 44100.f); CHECK(b.v1.wave == 3, "plain mix");
 }
 
+static void test_routes(void)
+{
+    static fm1anx_engine_t engine;
+    fm1anx_voice_t *v = &engine.voice[0];
+    fm1anx_init(&engine, 44100.f, 1);
+    v->subph = 123; v->fb = 0.2f;
+    voice_start(&engine, v, 60, 110, 0, 0, 0.f, 0.f);
+    CHECK(v->subph == 123 && v->fb == 0.2f, "legato keeps sub and VCA return");
+    voice_start(&engine, v, 60, 110, 1, 0, 0.f, 0.f);
+    CHECK(!v->subph && v->fb == 0.f, "cold attack clears sub and VCA return");
+    CHECK(am_gain(-0.75f, 1.f) == 0.25f && am_gain(0.75f, 1.f) == 1.f &&
+          am_gain(-0.75f, -1.f) == 1.f, "negative Amod reverses tremolo");
+
+    pair_p_t p = {0};
+    p.w1 = p.w2 = wave_desc(0, 0.5f);
+    p.inc1 = 8192; p.incm = p.inc2 = 4096;
+    p.inv1 = 1.f / p.inc1; p.inv2 = 1.f / p.inc2;
+    p.fm_src2 = 3; p.fm_slow = 1.f; p.fm_k = 1024.f;
+    float x, y2;
+    uint32_t sub = 0;
+    const uint32_t master[] = {0, 5120, 5120, 4096}, slave[] = {9216, 9216, 8192, 9216};
+    for (int alg = 0; alg < 4; alg++) {
+        fm1anx_osc_t a = {0}, b = {0};
+        fm_route(&p, alg);
+        osc_pair(&p, &a, &b, &sub, &x, &y2);
+        CHECK(a.phase_m == master[alg] && a.phase == slave[alg], "FM destination %d", alg);
+        if (alg) {
+            a.phase_m = 0u - master[alg] / 2;
+            osc_pair(&p, &a, &b, &sub, &x, &y2);
+            CHECK(a.phase == slave[alg] / 2, "sync fractional reset %d", alg);
+        }
+    }
+}
+
 int main(void)
 {
     bl_init();
     test_sync_waves();
     test_alias_profile();
     test_fm_edge_tap();
+    test_routes();
     test_scene_cache();
     /* 1997-DSP aliasing on purpose (AN1x: ~-60 dB on a C4 saw): bounded, not absent.
      * 1510 Hz is not a divisor of 48 kHz, so the aliases do not fall on harmonics. */

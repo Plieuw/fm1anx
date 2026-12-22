@@ -291,7 +291,7 @@ static void derive(block_p_t *b, const float *s, float sr)
      * full-volume voices); 0 is off */
     b->volume     = s[AN1X_S_VCA_VOLUME] ? exp2f((float)(s[AN1X_S_VCA_VOLUME] - 127) * fm1anx_vol_db * (1.f / 6.0206f)) : 0.f;
     b->aeg_vel    = bip(s[AN1X_S_AEG_VEL]);
-    b->vca_mod    = fabsf(bip(s[AN1X_S_VCA_MOD]));
+    b->vca_mod    = bip(s[AN1X_S_VCA_MOD]);
 }
 
 /* LFO1: 21 waves (sine/tri families with offset and 180 deg variants, square, saws, S/H, smooth S/H).
@@ -507,6 +507,13 @@ static inline __attribute__((always_inline)) float fm_control(float sample, floa
 {
     return 0.5f * (clampf(sample * norm, -1.f, 1.f) + 1.f);
 }
+static inline void fm_route(pair_p_t *p, int alg)
+{
+    p->sync = alg != 0;
+    p->fm_to_master = alg == 1 || alg == 2;
+    p->fm_to_slave = alg == 0 || alg == 1 || alg == 3;
+}
+
 static inline __attribute__((always_inline)) void osc_pair(const pair_p_t *p, fm1anx_osc_t *o1, fm1anx_osc_t *o2, uint32_t *subph, float *s1o, float *s2o)
 {
     float s2 = osc_tick(o2, &p->w2, p->inc2, p->inv2, 0);
@@ -676,6 +683,7 @@ static void voice_start(fm1anx_engine_t *e, fm1anx_voice_t *v, int note, int vel
         v->aeg.stage = 1; v->feg.stage = 1; v->peg = 1.f;
         if (v->aeg.level < 1e-4f) {
             memset(&v->o1, 0, sizeof v->o1); memset(&v->o2, 0, sizeof v->o2);
+            v->subph = 0u;   /* VCO1s starts with VCO1 on a cold attack */
             v->o1.fresh = v->o2.fresh = 1; v->cz1 = v->cz2 = 0.f; v->vb_age = 0;   /* the held sample from the wave at the phase */
             /* Idle voices are not ticked. A stale resonant filter or coupling
              * capacitor would otherwise be frozen and re-excited by the next
@@ -908,6 +916,11 @@ static void build_scene(const fm1anx_engine_t *e, float m, float *out)
     }
 }
 
+static inline float am_gain(float depth, float lfo)
+{
+    return 1.f - 0.5f * (fabsf(depth) - depth * lfo);
+}
+
 static inline float mod_src(int src, float peg, float feg, float l1, float l2, float l2p, float l2f)
 {
     switch (src) { case 1: return peg; case 2: return feg; case 3: return l1; case 4: return l2;
@@ -932,7 +945,7 @@ static inline __attribute__((always_inline)) float vcf_feedback_tick(fm1anx_vcf_
 typedef struct {
     pair_p_t pp; int noisy, ringy;
     float lv1, lv2, fbk, ring, noise, hpf_g, fb_drive; vcf_coef_t vc; int vcf_type;
-    float amp, gl, gr, a0, da, mk, mc;
+    float vca_gain, volume, gl, gr, a0, da, mk, mc;
     int exact; eg_coef_t aeg;   /* sample-rate target crossing on fast segments */
 } vloop_t;
 FM1ANX_HOT static void voice_loop(fm1anx_voice_t *v, const vloop_t *L, float *outl, float *outr, int n)
@@ -968,8 +981,9 @@ FM1ANX_HOT static void voice_loop(fm1anx_voice_t *v, const vloop_t *L, float *ou
         if (L->exact) a = eg_tick(&env, &L->aeg);
         else a += da;
 
-        float o = y * a * L->amp;
-        v->fb = y * a;                                  /* VCA output (before volume) back into the mixer */
+        /* Return the modulated VCA to the mixer next sample, before level trim and pan. */
+        v->fb = y * a * L->vca_gain;
+        float o = v->fb * L->volume;
         outl[i] += o * L->gl; outr[i] += o * L->gr;
     }
     if (L->exact) v->aeg = env;
@@ -1067,14 +1081,13 @@ static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *li
         /* FM: depth x source 1, modulator = source 2 */
         float fm_amt = b.fm_depth * (b.fm_src1 == 0 ? 1.f : mod_src(b.fm_src1, v->peg, fegl, l1v, l2, l2p, l2f));
         float fm_slow = b.fm_src2 >= 3 ? mod_src(b.fm_src2 - 2, v->peg, fegl, l1v, l2, l2p, l2f) : 0.f;   /* PEG/FEG/LFO1/LFO2 */
-        int fm_to_master = b.alg == 1 || b.alg == 2, fm_to_slave = b.alg == 0 || b.alg == 1 || b.alg == 3;
         edge_t ed1 = edge_setup(&b.v1, f1 * sync_mul, sr), ed2 = edge_setup(&b.v2, f2, sr);
         float hpf_g = b.hpf_hz > 0.f ? 1.f - expf(-2.f * PI_F * b.hpf_hz * isr) : 0.f;
 
         /* filter cutoff for this block */
         float velf = 1.f + b.feg_vel * (vel - 1.f) * (b.feg_vel > 0 ? 1.f : -1.f);
         float oct = b.cutoff_oct + b.feg_oct * fegl * velf
-                  + b.keytrk * ((float)v->note - 60.f) / 12.f + b.vcf_mod_oct * l2;
+                  + b.keytrk * ((float)v->note - 60.f) / 12.f + b.vcf_mod_oct * l1v;
         float fc = clampf(exp2f(oct), 8.f, fminf(fm1anx_fc_max, sr * 0.45f));   /* AN1x top: self-osc at ~18 kHz */
         vcf_coef_t vc = vcf_coefs(fc, b.res, sr, b.vcf_type);
         if (live && v->age >= newest) {                       /* the screen's live values: the newest voice's */
@@ -1087,7 +1100,7 @@ static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *li
         }
 
         float amp_vel = 1.f - (b.aeg_vel > 0 ? b.aeg_vel * (1.f - vel) : 0.f);
-        float amp = b.volume * amp_vel * (1.f - b.vca_mod * 0.5f * (1.f - l2));
+        float vca_gain = amp_vel * am_gain(b.vca_mod, l1v);
         float th = (clampf(v->pan * e->layer_pan + e->pan_s, -1.f, 1.f) + 1.f) * (PI_F * 0.25f);
         float gl = cosf(th) * 1.41421356f, gr = sinf(th) * 1.41421356f;
 
@@ -1109,7 +1122,8 @@ static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *li
         float inv1 = inc1 ? 1.f / fabsf((float)inc1) : 0.f, inv2 = inc2 ? 1.f / fabsf((float)inc2) : 0.f;
 
         pair_p_t pp = { w1, w2, ed1, ed2, inc1, inc2, incm, inv1, inv2, fm_k, fm_slow, sub_inc, fm_norm,
-                        b.fm_src2, fm_to_slave, fm_to_master, b.alg >= 1 };
+                        b.fm_src2, 0, 0, 0 };
+        fm_route(&pp, b.alg);
 
         /* VOP3-style approach to an aim with a separate crossing target.
          * Preserve measured times. Fast A/D/R segments advance per sample,
@@ -1124,7 +1138,7 @@ static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *li
         } else if (!exact) da = (eg_block(&v->aeg, &b.aeg, n) - a) / (float)n;
         v->peg *= pow_n(1.f - b.peg_coef, n);
         vloop_t L = { pp, b.noise > 0.f, b.ring > 0.f, b.v1.level, b.v2.level, b.feedback, b.ring, b.noise,
-                      hpf_g, clampf((b.feedback - 0.6f) * 2.5f, 0.f, 1.f), vc, b.vcf_type, amp, gl, gr, a, da, fm1anx_mix_k, fm1anx_mix_c, exact, b.aeg };
+                      hpf_g, clampf((b.feedback - 0.6f) * 2.5f, 0.f, 1.f), vc, b.vcf_type, vca_gain, b.volume, gl, gr, a, da, fm1anx_mix_k, fm1anx_mix_c, exact, b.aeg };
         FM1ANX_FAR(voice_loop)(v, &L, outl, outr, n);
         if (v->aeg.stage == 0) { v->note = -1; v->gate = 0; }
         /* denormal guard (see fm1anx_fx.c) */
