@@ -39,7 +39,7 @@ int main(int argc, char **argv)
         for (int t = 0; t < 3; t++) fm1anx_perf_note_on(&pf, notes[t], 100);
         for (int blk = 0; blk < 172 * 2; blk++) {            /* 2 s held, then released */
             if (blk == 172) for (int t = 0; t < 3; t++) fm1anx_perf_note_off(&pf, notes[t]);
-            fm1anx_perf_process(&pf, l, r, 256);
+            fm1anx_perf_mix(&pf, l, r, 256);
             for (int s = 0; s < 256; s++) {
                 if (!isfinite(l[s]) || !isfinite(r[s])) nan++;
                 float x = fabsf(l[s]) > fabsf(r[s]) ? fabsf(l[s]) : fabsf(r[s]);
@@ -48,14 +48,20 @@ int main(int argc, char **argv)
                  * The render above stays at the calibrated internal level. */
                 float channel[2] = {l[s], r[s]};
                 for (int c = 0; c < 2; c++) {
-                    float hot = channel[c] * 2.f, y = fm1anx_output_sample(hot);
+                    float hot = channel[c] * 2.f;
                     if (fabsf(hot) > 1.f) over++;
                     if (fabsf(hot) > 0.9f) bent++;
-                    if (fabsf(y) > master_peak) master_peak = fabsf(y);
-                    int32_t pcm = fm1anx_pcm24(y);
-                    if (!isfinite(y) || fabsf(y) > 1.f || pcm < -8388608 || pcm > 8388607) fails++;
+                    if (c) r[s] = hot; else l[s] = hot;
                 }
-                if (blk < 172) sum += (double)l[s] * l[s];
+                if (blk < 172) sum += (double)channel[0] * channel[0];
+            }
+            fm1anx_perf_dac(&pf, l, r, 256);
+            for (int s = 0; s < 256; s++) for (int c = 0; c < 2; c++) {
+                float raw = c ? r[s] : l[s];
+                float y = fm1anx_output_sample(raw);
+                if (fabsf(y) > master_peak) master_peak = fabsf(y);
+                int32_t pcm = fm1anx_pcm24(y);
+                if (!isfinite(raw) || !isfinite(y) || fabsf(y) > 1.f || pcm < -8388608 || pcm > 8388607) fails++;
             }
         }
         double rms = sqrt(sum / (172.0 * 256.0));
@@ -68,3 +74,4 @@ int main(int argc, char **argv)
     if (!fails) printf("all preset tests passed\n");
     return fails != 0;
 }
+

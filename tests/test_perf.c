@@ -212,8 +212,56 @@ static void unison_pitch(void)
     }
 }
 
+static void dual_modulation(void)
+{
+    base_patch();
+    P.common[0x0C] = FM1ANX_LAYER_DUAL;
+    P.common[0x50] = 1; P.common[0x55] = 2;
+    for (int j = 0; j < 2; j++) {
+        uint8_t *s = P.scene[j];
+        s[AN1X_S_LFO1_SPEED+1] = j ? 93 : 47;
+        s[AN1X_S_MATRIX] = 111; s[AN1X_S_MATRIX+1] = 34;
+    }
+    setup();
+    E.layer_only = 0;
+    fm1anx_perf_cc(&PF, 45, 42);
+    fm1anx_perf_note_on(&PF, 60, 100);
+    CHECK(!PF.running && active_voices() == 1, "layer one is direct");
+    E.layer_only = 1;
+    fm1anx_perf_note_on(&PF, 60, 100);
+    E.layer_only = -1;
+    fm1anx_perf_mix(&PF, L, R, 32);
+    CHECK(PF.running && PF.nact == 1 && PF.act[0].layer == 1 && active_voices() == 2, "independent scene two arp");
+    CHECK(E.layer_over[0][AN1X_S_VCF_CUTOFF] == 42 && E.layer_over[1][AN1X_S_VCF_CUTOFF] == -1, "no cross-channel cutoff");
+    CHECK(E.lfo[1].p1 != E.lfo[2].p1, "separate scene LFO clocks");
+    E.layer_only = 1; fm1anx_perf_note_off(&PF, 60);
+    CHECK(active_voices() == 1 && !PF.running, "arp release preserves manual note");
+    E.layer_only = 0; fm1anx_perf_note_off(&PF, 60);
+    CHECK(!active_voices(), "manual release");
+
+    base_patch();
+    P.scene[0][AN1X_S_LFO1_SPEED+1] = 90;
+    P.scene[0][AN1X_S_MATRIX] = 13; P.scene[0][AN1X_S_MATRIX+1] = 10;
+    P.scene[0][AN1X_S_MATRIX+2] = 104;
+    fm1anx_init(&E, 44100.f, 10); fm1anx_perf_init(&PF, &E, 0, 44100.f);
+    fm1anx_perf_set_patch(&PF, &P);
+    fm1anx_perf_cc(&PF, 13, 64);
+    uint32_t rng = PF.dac.rng;
+    fm1anx_perf_mix(&PF, L, R, 32);
+    CHECK(PF.dac.rng == rng && E.mod[AN1X_S_SYNC_PITCH] == 0.f, "digital mix precedes DAC, neutral ribbon");
+    uint32_t step = E.lfo[0].p1;
+    CHECK(step && !(step & 131071u), "32 ticks of VOP3 rate << 12");
+    fm1anx_perf_cc(&PF, 13, 32);
+    fm1anx_perf_mix(&PF, L, R, 7);
+    fm1anx_perf_mix(&PF, L+7, R+7, 25);
+    CHECK(E.lfo[0].p1 == 2u * step && E.mod[AN1X_S_SYNC_PITCH] < 0.f, "gate split preserves phase and signed ribbon");
+    fm1anx_perf_dac(&PF, L, R, 32);
+    CHECK(PF.dac.rng != rng, "DAC only runs at final output");
+}
+
 int main(void)
 {
+    dual_modulation();
     /* At 44.1 kHz a sixteenth takes 5512.5 frames. Neither the next
      * trigger nor the current gate may fire a render block early. */
     base_patch(); P.common[0x50] = 1;

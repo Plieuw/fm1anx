@@ -163,6 +163,7 @@ static void midi_in(void)                /* render: every packet that came in (S
             for (uint32_t i = 0; i < nb; i++) app_sysex_byte((uint8_t)(pkt >> (8u + 8u * i)));
         }
         if (st != 0xF8u && st != 0xFEu) midi_count++;
+        eng.layer_only = -1; /* local keys and later steps do not inherit a MIDI packet */
     }
 }
 
@@ -184,7 +185,7 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
         fm1anx_shed(&eng, 5);
     }
     if (n > APP_BLOCK) n = APP_BLOCK;
-    fm1anx_perf_process(&pf, blk_l, blk_r, (int)n);
+    fm1anx_perf_mix(&pf, blk_l, blk_r, (int)n);
     publish_keys(n);
     for (uint32_t i = 0; i < n; i++) {
         gain_now += (gain - gain_now) * 0.004f;
@@ -193,8 +194,15 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
         if (sl > signal_pk) signal_pk = sl;
         if (sr > signal_pk) signal_pk = sr;
 #endif
-        float l = fm1anx_output_sample(blk_l[i] * gain_now);
-        float r = fm1anx_output_sample(blk_r[i] * gain_now);
+        blk_l[i] *= gain_now;
+        blk_r[i] *= gain_now;
+    }
+    /* DAC follows MASTER. Reserve the FM-1 PCM guard for reconstructed peaks. */
+    fm1anx_perf_dac(&pf, blk_l, blk_r, (int)n);
+    int mute = !master_q12 && gain_now < 1e-5f;
+    for (uint32_t i = 0; i < n; i++) {
+        float l = mute ? 0.f : fm1anx_output_sample(blk_l[i]);
+        float r = mute ? 0.f : fm1anx_output_sample(blk_r[i]);
         float a = l < 0.f ? -l : l, b = r < 0.f ? -r : r;
         if (a > pk) pk = a;
         if (b > pk) pk = b;

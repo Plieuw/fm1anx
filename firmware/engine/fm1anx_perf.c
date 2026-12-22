@@ -112,9 +112,30 @@ static void remove_note(int8_t *list, uint8_t *vel, int *n, int note)
     *n = j;
 }
 
+/* Dual polyphony can run the pattern on one layer while keys play the
+ * other. Keep mono stacks and single-scene morph routing together. */
+static int pattern_layer(const fm1anx_perf_t *pf)
+{
+    if (!pf->p || pf->arp_scene == 3 || (pf->e->layer_mode != FM1ANX_LAYER_DUAL &&
+        pf->e->layer_mode != FM1ANX_LAYER_DUAL_UNISON) ||
+        pf->p->scene[pf->morph >= 0.5f][AN1X_S_VOICE_MODE]) return -1;
+    return pf->arp_scene - 1;
+}
+
+static void layer_note(fm1anx_engine_t *e, int layer, int note, int vel)
+{
+    int saved = e->layer_only;
+    e->layer_only = (int8_t)layer;
+    if (vel) fm1anx_note_on(e, note, vel);
+    else fm1anx_note_off(e, note);
+    e->layer_only = (int8_t)saved;
+}
+
 static int playmode_active(const fm1anx_perf_t *pf)
 {
     if (!pf->arp_on) return 0;
+    int layer = pattern_layer(pf);
+    if (layer >= 0) return pf->e->layer_only < 0 || pf->e->layer_only == layer;
     int scene = pf->morph < 0.5f ? 1 : 2;
     return (pf->arp_scene & scene) != 0;
 }
@@ -182,9 +203,12 @@ static void play(fm1anx_perf_t *pf, int note, int vel, double len)
 {
     note = note < 0 ? 0 : note > 127 ? 127 : note;
     for (int i = 0; i < pf->nact; i++)                           /* same note still sounding: end it */
-        if (pf->act[i].note == note) { fm1anx_note_off(pf->e, note); pf->act[i] = pf->act[--pf->nact]; break; }
-    if (pf->nact >= FM1ANX_MAX_ACTIVE) { fm1anx_note_off(pf->e, pf->act[0].note); pf->act[0] = pf->act[--pf->nact]; }
-    fm1anx_note_on(pf->e, note, vel);
+        if (pf->act[i].note == note) { layer_note(pf->e, pf->act[i].layer, note, 0); pf->act[i] = pf->act[--pf->nact]; break; }
+    if (pf->nact >= FM1ANX_MAX_ACTIVE) { layer_note(pf->e, pf->act[0].layer, pf->act[0].note, 0); pf->act[0] = pf->act[--pf->nact]; }
+    int layer = pattern_layer(pf);
+    if (layer < 0) layer = pf->e->layer_only;
+    pf->act[pf->nact].layer = (int8_t)layer;
+    layer_note(pf->e, layer, note, vel);
     pf->step_note = (uint8_t)note;
     pf->step_flash = 1;
     if (pf->fe_trig == 2) { pf->fe_pos = 0.0; pf->fe_dir = 1; pf->fe_pass = 0; pf->fe_done = 0; }
@@ -195,7 +219,7 @@ static void cc_input(fm1anx_perf_t *pf, int cc, int value);
 
 static void stop_all_steps(fm1anx_perf_t *pf)
 {
-    for (int i = 0; i < pf->nact; i++) fm1anx_note_off(pf->e, pf->act[i].note);
+    for (int i = 0; i < pf->nact; i++) layer_note(pf->e, pf->act[i].layer, pf->act[i].note, 0);
     pf->nact = 0; pf->step_flash = 0;
 }
 
@@ -371,6 +395,7 @@ void fm1anx_perf_set_patch(fm1anx_perf_t *pf, const an1x_voice_t *patch)
     fm1anx_set_patch(e, patch);
     decode_patch(pf, patch, 0);
     for (int i = 0; i < AN1X_SCENE_SIZE; i++) e->over[i] = -1;
+    memset(pf->layer_knob, 0xff, sizeof pf->layer_knob);
     memset(pf->moved, 0, sizeof pf->moved); memset(pf->direct_over, 0, sizeof pf->direct_over);
     pf->nchord = pf->nheld = pf->nsus = 0; pf->keys_down = 0; pf->step = 0; pf->running = 0; pf->seq_pos = 0;
     pf->pend_pat = 0;
@@ -419,6 +444,8 @@ void fm1anx_perf_note_on(fm1anx_perf_t *pf, int note, int vel)
             if (!pf->running || none) { pf->running = 1; pf->step = 0; pf->seq_pos = 0; pf->step_left = 0.0; pf->beat_ph = 0.f; }
         }
         if (normal) fm1anx_note_on(pf->e, note, vel);
+        else if (pattern_layer(pf) >= 0 && pf->e->layer_only < 0)
+            layer_note(pf->e, 1 - pattern_layer(pf), note, vel);
         return;
     }
     fm1anx_note_on(pf->e, note, vel);
@@ -427,15 +454,20 @@ void fm1anx_perf_note_on(fm1anx_perf_t *pf, int note, int vel)
 void fm1anx_perf_note_off(fm1anx_perf_t *pf, int note)
 {
     remove_note(pf->held, pf->held_vel, &pf->nheld, note);
-    if (playmode_active(pf) || pf->running) {
+    int layer = pf->e->layer_only;
+    int route = pattern_layer(pf);
+    if (playmode_active(pf) || (pf->running && (layer < 0 || route < 0 || route == layer))) {
         if (routes_to_playmode(pf, note)) {
             if (!pf->hold) remove_note(pf->chord, pf->chord_vel, &pf->nchord, note);
             if (pf->nchord == 0) { pf->running = 0; stop_all_steps(pf); }
         }
-        if (!plays_normally(pf, note)) return;
+        if (!plays_normally(pf, note)) {
+            if (route < 0 || layer >= 0) return;
+            layer = 1 - route;
+        }
     }
-    if (pf->sustain) { if (pf->nsus < 32) pf->sus_notes[pf->nsus++] = (int8_t)note; return; }
-    fm1anx_note_off(pf->e, note);
+    if (pf->sustain) { if (pf->nsus < 32) { pf->sus_layer[pf->nsus] = (int8_t)layer; pf->sus_notes[pf->nsus++] = (int8_t)note; } return; }
+    layer_note(pf->e, layer, note, 0);
 }
 
 static void set_target_abs(fm1anx_perf_t *pf, int t, int value)
@@ -463,6 +495,8 @@ static void cc_input(fm1anx_perf_t *pf, int cc, int value)
         fm1anx_set_morph(pf->e, v);
     }
     if (cc >= 41 && cc <= 48) {          /* the 8 assignable knobs (system defaults: CC 41-48, Data List) */
+        for (int j = 0; j < 2; j++) if (pf->e->layer_only < 0 || j == pf->e->layer_only)
+            pf->layer_knob[j][cc - 41] = (int16_t)value;
         int s = FM1ANX_SRC_KNOB1 + (cc - 41);
         pf->src[s - FM1ANX_SRC_AT] = v; pf->moved[s] = 1;
         return;
@@ -477,7 +511,7 @@ static void cc_input(fm1anx_perf_t *pf, int cc, int value)
     case 13: pf->src[FM1ANX_SRC_RBNX - FM1ANX_SRC_AT] = v; return;
     case 64:
         pf->sustain = value >= 64; pf->src[FM1ANX_SRC_FS - FM1ANX_SRC_AT] = pf->sustain ? 1.f : 0.f;
-        if (!pf->sustain) { for (int i = 0; i < pf->nsus; i++) fm1anx_note_off(pf->e, pf->sus_notes[i]); pf->nsus = 0; }
+        if (!pf->sustain) { for (int i = 0; i < pf->nsus; i++) layer_note(pf->e, pf->sus_layer[i], pf->sus_notes[i], 0); pf->nsus = 0; }
         return;
     case 65: pf->e->porta_on = value >= 64; return;
     case 90: pf->arp_on = value >= 64; if (!pf->arp_on) { stop_all_steps(pf); pf->running = 0; } return;
@@ -508,6 +542,8 @@ void fm1anx_perf_set_morph(fm1anx_perf_t *pf, float m)
 void fm1anx_perf_set_source(fm1anx_perf_t *pf, int src, float v)
 {
     if (src == FM1ANX_SRC_MW) { cc_input(pf, 1, (int)(clampf(v, 0.f, 1.f) * 127.f + 0.5f)); return; }
+    if (src >= FM1ANX_SRC_KNOB1 && src <= FM1ANX_SRC_KNOB8)
+        for (int j = 0; j < 2; j++) pf->layer_knob[j][src - FM1ANX_SRC_KNOB1] = (int16_t)(clampf(v, 0.f, 1.f) * 127.f + 0.5f);
     if (src >= FM1ANX_SRC_AT && src < FM1ANX_SRC_END) { pf->src[src - FM1ANX_SRC_AT] = v; pf->moved[src] = 1; }
 }
 
@@ -559,6 +595,8 @@ void fm1anx_perf_stop(fm1anx_perf_t *pf) { stop_all_steps(pf); }
 /* --- modulation: Free EG + matrix -> engine offsets ------------------------------------ */
 static float src_value(const fm1anx_perf_t *pf, int s)
 {
+    /* CC13 is the horizontal ribbon. Keep absolute Dirct in src_raw. */
+    if (s == 13) return pf->moved[13] ? (pf->cc_val[13] - 64.f) / 64.f : 0.f;
     if (s >= 1 && s <= 95) return pf->cc_val[s] / 127.f;         /* MIDI CC sources */
     if (s < FM1ANX_SRC_AT || s >= FM1ANX_SRC_END) return 0.f;
     float v = pf->src[s - FM1ANX_SRC_AT];
@@ -621,6 +659,12 @@ static void modulate(fm1anx_perf_t *pf, int n)
     fm1anx_engine_t *e = pf->e;
     memset(e->mod, 0, sizeof e->mod);
     e->nvmod = 0;
+    e->layered_mod = e->layer_mode >= FM1ANX_LAYER_DUAL;
+    for (int i = 0; i < AN1X_SCENE_SIZE; i++) if (pf->direct_over[i]) { e->over[i] = -1; pf->direct_over[i] = 0; }
+    if (e->layered_mod) {
+        memset(e->layer_mod, 0, sizeof e->layer_mod);
+        for (int j = 0; j < 2; j++) memcpy(e->layer_over[j], e->over, sizeof e->layer_over[j]);
+    }
     const uint8_t *sc = pf->p->scene[pf->morph < 0.5f ? 0 : 1];
     float pb = pf->src[FM1ANX_SRC_PB - FM1ANX_SRC_AT];
     float tune = pb * (pb >= 0.f ? (float)(sc[AN1X_S_PB_UP] - 64) : -(float)(sc[AN1X_S_PB_DOWN] - 64));
@@ -633,15 +677,19 @@ static void modulate(fm1anx_perf_t *pf, int n)
     for (int t = 0; t < 4; t++) {
         if (pf->fe_dest[t] == T_OFF) continue;
         float sw = pf->fe_sw[t] == 3 ? 1.f : pf->fe_sw[t] == 1 ? w[0] : w[1];
-        apply_target(pf, pf->fe_dest[t], (fe_value(pf, t) - 128.f) * sw, &tune, &vol, &pan, &dly, &rev);
+        float amount = fe_value(pf, t) - 128.f;
+        int target = pf->fe_dest[t];
+        if (e->layered_mod && target >= 0)
+            for (int j = 0; j < 2; j++) if (pf->fe_sw[t] & (1 << j))
+                e->layer_mod[j][tgt_off(target)] += amount * tgt_scale(target);
+        apply_target(pf, target, amount * sw, &tune, &vol, &pan, &dly, &rev);
     }
 
     /* matrix: scene slots weighted by the morph, plus the two common slots.
      * Depth 0 ("Dirct") = direct control: once its source is moved, the source sets the parameter absolutely. */
-    for (int i = 0; i < AN1X_SCENE_SIZE; i++) if (pf->direct_over[i]) { e->over[i] = -1; pf->direct_over[i] = 0; }
     for (int sl = 0; sl < 3; sl++) {
         int nslot = sl < 2 ? 16 : 2;
-        if (sl < 2 && w[sl] <= 0.f && pf->morph != (float)sl) continue;
+        if (!e->layered_mod && sl < 2 && w[sl] <= 0.f && pf->morph != (float)sl) continue;
         for (int k = 0; k < nslot; k++) {
             int s = sl < 2 ? pf->mx[sl][k].src : pf->cmx[k].src;
             int d = sl < 2 ? pf->mx[sl][k].dest : pf->cmx[k].dest;
@@ -649,9 +697,21 @@ static void modulate(fm1anx_perf_t *pf, int n)
             if (s == 0 || d == 0) continue;
             int t = sl < 2 ? (d < 52 ? k_mx_dest[d] : T_OFF) : (d < 6 ? k_cmx_dest[d] : T_OFF);
             if (t == T_OFF) continue;
+            int local = e->layered_mod && sl < 2 && t >= 0;
+            int knob = s >= 41 && s <= 48 ? s - 41 :
+                s >= FM1ANX_SRC_KNOB1 && s <= FM1ANX_SRC_KNOB8 ? s - FM1ANX_SRC_KNOB1 : -1;
+            int by_layer = local && knob >= 0;
+            if (by_layer && pf->layer_knob[sl][knob] < 0) continue;
+            if (local && depth == 0.f && pf->moved[s]) {
+                int o = tgt_off(t);
+                float v = by_layer ? pf->layer_knob[sl][knob] / 127.f : src_raw(pf, s);
+                int x = (int)(v * 254.f);
+                if (t & 0x80) e->layer_over[sl][o - 1] = (int16_t)(x >> 7);
+                e->layer_over[sl][o] = (int16_t)((t & 0x80) ? x & 127 : (int)(v * 127.f + 0.5f));
+            }
             if (depth == 0.f) {                                  /* direct control */
                 if (!pf->moved[s] || (sl < 2 && (pf->morph < 0.5f) != (sl == 0))) continue;
-                float v = src_raw(pf, s);
+                float v = by_layer ? pf->layer_knob[sl][knob] / 127.f : src_raw(pf, s);
                 if (t >= 0) {
                     int o = tgt_off(t);
                     if (t & 0x80) { int x = (int)(v * 254.f); e->over[o - 1] = (int16_t)(x >> 7); e->over[o] = (int16_t)(x & 127);
@@ -663,18 +723,20 @@ static void modulate(fm1anx_perf_t *pf, int n)
                 else if (t == T_REV) rev += v - pf->fx_base_rev;
                 continue;
             }
-            depth *= sl < 2 ? w[sl] : 1.f;
+            float weight = sl < 2 ? w[sl] : 1.f;
             float amount = depth * 2.f;                          /* full source = +-126 units */
             if (s == FM1ANX_SRC_KEY || s == FM1ANX_SRC_VEL || s == FM1ANX_SRC_RND) {
-                if (t >= 0 && e->nvmod < 16) {
-                    e->vmod[e->nvmod].dest = (uint8_t)tgt_off(t); e->vmod[e->nvmod].amount = amount * tgt_scale(t);
+                if (t >= 0 && e->nvmod < 32) {
+                    e->vmod[e->nvmod].dest = (uint8_t)tgt_off(t); e->vmod[e->nvmod].amount = amount * tgt_scale(t) * (local ? 1.f : weight);
+                    e->vmod[e->nvmod].layer_mask = local ? (uint8_t)(1 << sl) : 0;
                     e->vmod[e->nvmod].src = s == FM1ANX_SRC_KEY ? FM1ANX_VSRC_KEY : s == FM1ANX_SRC_VEL ? FM1ANX_VSRC_VEL : FM1ANX_VSRC_RND;
                     e->nvmod++;
                 }
                 continue;
             }
-            float v = src_value(pf, s);
-            if (v != 0.f) apply_target(pf, t, v * amount, &tune, &vol, &pan, &dly, &rev);
+            float v = by_layer ? pf->layer_knob[sl][knob] / 127.f : src_value(pf, s);
+            if (local) e->layer_mod[sl][tgt_off(t)] += v * amount * tgt_scale(t);
+            if (v != 0.f) apply_target(pf, t, v * amount * weight, &tune, &vol, &pan, &dly, &rev);
         }
     }
     e->tune_semis = tune;
@@ -745,7 +807,7 @@ static void dac_out(fm1anx_perf_t *pf, float *outl, float *outr, int m)
 }
 #endif
 
-void fm1anx_perf_process(fm1anx_perf_t *pf, float *outl, float *outr, int n)
+void fm1anx_perf_mix(fm1anx_perf_t *pf, float *outl, float *outr, int n)
 {
     pf->beat_ph += (float)n * cur_bpm(pf) / (60.f * pf->sr);   /* the beat (quarter notes), from the arp's start */
     while (pf->beat_ph >= 1.f) pf->beat_ph -= 1.f;
@@ -756,7 +818,7 @@ void fm1anx_perf_process(fm1anx_perf_t *pf, float *outl, float *outr, int n)
              * carrying fractional samples forward across steps. */
             for (int i = 0; i < pf->nact; ) {
                 if (pf->act[i].left <= 0.0) {
-                    fm1anx_note_off(pf->e, pf->act[i].note);
+                    layer_note(pf->e, pf->act[i].layer, pf->act[i].note, 0);
                     pf->act[i] = pf->act[--pf->nact];
                 } else i++;
             }
@@ -792,10 +854,24 @@ void fm1anx_perf_process(fm1anx_perf_t *pf, float *outl, float *outr, int n)
                 pf->dry_w += (uint32_t)m;
             } else fm1anx_render_stereo(pf->e, outl, outr, m);
         } else { memset(outl, 0, sizeof(float) * (size_t)m); memset(outr, 0, sizeof(float) * (size_t)m); }
-#if FM1ANX_DAC
-        dac_out(pf, outl, outr, m);                  /* the AN1x output stage (-DFM1ANX_DAC=0: without) */
-#endif
         pf->t_now += (double)m / pf->sr;
         outl += m; outr += m; n -= m;
     }
+}
+
+void fm1anx_perf_dac(fm1anx_perf_t *pf, float *l, float *r, int n)
+{
+#if FM1ANX_DAC
+    dac_out(pf, l, r, n);
+#else
+    (void)pf; (void)l; (void)r; (void)n;
+#endif
+}
+
+/* Standalone renders have unity master. The device applies its own gain
+ * between the digital mix and this same final output stage. */
+void fm1anx_perf_process(fm1anx_perf_t *pf, float *l, float *r, int n)
+{
+    fm1anx_perf_mix(pf, l, r, n);
+    fm1anx_perf_dac(pf, l, r, n);
 }

@@ -63,7 +63,7 @@ typedef struct { float v[AN1X_SCENE_SIZE]; } fm1anx_scene_t;
 
 /* per-voice modulation (matrix slots with key track / velocity / key random as source) */
 enum { FM1ANX_VSRC_KEY, FM1ANX_VSRC_VEL, FM1ANX_VSRC_RND };
-typedef struct { uint8_t dest, src; float amount; } fm1anx_vmod_t;   /* dest = scene byte, amount in 7-bit units */
+typedef struct { uint8_t dest, src, layer_mask; float amount; } fm1anx_vmod_t;   /* dest = scene byte, amount in 7-bit units */
 
 /* layer modes (common 0x0C) */
 enum { FM1ANX_LAYER_SINGLE, FM1ANX_LAYER_UNISON, FM1ANX_LAYER_DUAL, FM1ANX_LAYER_DUAL_UNISON, FM1ANX_LAYER_SPLIT,
@@ -74,7 +74,7 @@ typedef struct {
     const an1x_voice_t *patch;
     float morph;                 /* 0 = scene 1, 1 = scene 2 */
     fm1anx_scene_t s;            /* blended scene, updated per block */
-    float lfo1_phase, lfo2_phase, lfo1_sh, lfo1_sh2, lfo1_delay_t;
+    struct { uint32_t p1, p2; float hold, smooth; } lfo[3]; /* morph, layer 1, layer 2 */
     uint32_t noise;
     uint32_t age;
     int nvoices;
@@ -85,7 +85,10 @@ typedef struct {
     /* performance layer inputs (set by fm1anx_perf or by hand) */
     float mod[AN1X_SCENE_SIZE];  /* global offsets in 7-bit units (matrix + Free EG), added after the morph */
     int16_t over[AN1X_SCENE_SIZE]; /* absolute overrides (CC edits, seq CC lane), -1 = none */
-    fm1anx_vmod_t vmod[16]; int nvmod;
+    float layer_mod[2][AN1X_S_MATRIX]; /* Dual/Split use each scene's own controller routes */
+    int16_t layer_over[2][AN1X_S_MATRIX];
+    int layered_mod;
+    fm1anx_vmod_t vmod[32]; int nvmod;
     int   layer_mode, split_note, pan_mode, pan_flip;  /* pan_mode: 0 off, 1 alternate, 2 random */
     float layer_pan, separation; /* layer separation (stereo spread 0..1), unison detune (semitones) */
     int   porta_on; float porta_s, last_hz;   /* porta_on = common switch; time and mode come from the scene */

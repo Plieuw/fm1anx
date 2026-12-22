@@ -35,6 +35,7 @@ typedef struct {
     float fe_len_bars;
     struct { uint8_t src, dest; float depth; } mx[2][16], cmx[2];
     uint8_t cc_val[128];
+    int16_t layer_knob[2][8]; /* -1 until moved on this receive channel */
     uint8_t moved[128];                                  /* source touched since patch load (direct control pickup) */
     uint8_t direct_over[AN1X_SCENE_SIZE];                /* scene bytes currently set by direct control */
     int   scene_cc;                                      /* CC that drives the scene morph (default 1) */
@@ -52,14 +53,14 @@ typedef struct {
     const uint8_t *cur_pat, *pend_pat;                   /* playing pattern, pattern waiting for the loop end */
     int   seq_first_usr;                                 /* common 0x52 in step-SEQ mode: pattern on C#1 */
     int8_t chord[32]; uint8_t chord_vel[32]; int nchord; /* what the arp/seq plays (with hold) */
-    int   sustain; int8_t sus_notes[32]; int nsus;
+    int   sustain; int8_t sus_notes[32], sus_layer[32]; int nsus;
     int   keys_down;
 
     /* clock */
     uint8_t step_note, step_flash;       /* actual generated pitch and trigger flag for the LED snapshot */
     double step_left;                  /* samples until next step */
     int   step, running;
-    struct { int8_t note; double left; } act[FM1ANX_MAX_ACTIVE]; int nact;
+    struct { int8_t note, layer; double left; } act[FM1ANX_MAX_ACTIVE]; int nact;
     double clk_last; double clk_period; int clk_count; double t_now;
     uint32_t rng;
 
@@ -110,6 +111,9 @@ int fm1anx_perf_fe_offset(int d);                 /* Free EG track param 1..56 -
 int fm1anx_perf_knob_info(const fm1anx_perf_t *pf, int knob, int *param, int *depth, const char **name);
 
 /* render: arp/seq timing, Free EG, matrix, engine, effects */
+void fm1anx_perf_mix(fm1anx_perf_t *pf, float *outl, float *outr, int n);
+void fm1anx_perf_dac(fm1anx_perf_t *pf, float *outl, float *outr, int n);
+/* Unity master convenience wrapper. */
 void fm1anx_perf_process(fm1anx_perf_t *pf, float *outl, float *outr, int n);
 
 #endif
