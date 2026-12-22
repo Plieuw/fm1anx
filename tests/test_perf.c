@@ -399,6 +399,21 @@ int main(void)
         CHECK(fabsf(L[0]) > 1e-5f, "drive left");
         for (int i = 0; i < 32; i++) CHECK(R[i] == 0.f, "drive leaked right");
     }
+    fm1anx_fx_init(&fx, SR);
+    fx.s.var_type = FX_VAR_FLANGER;
+    fx.s.var_wet = 1.f;
+    fx.s.dly_return = fx.s.rev_return = 0.f;
+    for (int raw = 0; raw <= 198; raw += 99) {
+        fx.s.var_p[3] = raw;
+        fm1anx_fx_apply(&fx);
+        CHECK(fabsf(fx.v_fb - (raw - 99) / 100.f) < 1e-6f, "flanger feedback %d", raw);
+    }
+    fx.s.var_p[3] = 160;
+    fm1anx_fx_apply(&fx);
+    float dc[32];
+    for (int i = 0; i < 32; i++) dc[i] = 0.125f;
+    for (int i = 0; i < 1500; i++) fm1anx_fx_process_stereo(&fx, dc, dc, L, R, 32);
+    CHECK(fabsf(L[31]) < 0.001f && fabsf(R[31]) < 0.001f, "flanger DC rejection");
     unison_pitch();
     hi_q_reso_attack();
     hi_q_reso();

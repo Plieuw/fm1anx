@@ -116,3 +116,28 @@ gave 241.73–282.18 Hz in build 68 and 257.35–265.05 Hz after the change.
 Scene 2 moved from ±9.52 to ±4 cents. The new low-depth curve is an
 estimate pending a dry hardware reference. It applies to both VCOs in
 all voices. Magnitudes 64 through 127 retain their original excursion.
+
+## We All Die, Chemical and Acid 2 compared with build 69
+
+Host runs used 44.1 kHz, velocity 100, mono average, factory ROM values
+and MIDI 60 for We All Die, 48 for Chemical and the Acid 2 sequencer.
+These are test triggers. The recordings contain no matching MIDI log.
+Compare spectral shape independently of recording gain using Welch spectra
+(8192 samples), normalized above 30 Hz. Band edges in Hz were 30, 150,
+300, 500, 1000, 2000, 4000, 6000, 12000 and Nyquist.
+
+- 119 We All Die. The pattern repeats every 2.67 s. Scaling VCO2 FM
+  deviation down with negative slave sync pitch in algorithm 3 reduced
+  mean absolute band error from 16.0 to 3.0 dB over seven seconds.
+  This is an empirical model. The prominent 1.93 kHz peak still differs
+  from the recording and band averages cannot establish intelligibility.
+- 013 Chemical. Flanger P4 uses 0–198 for −99 to +99 per Yamaha AN1x
+  Data List, FLANGER1. Raw 160 now displays +61. A 25 Hz coupling filter
+  in the wet loop is an estimate. Below-30 Hz energy relative to the rest
+  fell about 10 dB over 18 seconds (44100-point Welch). Above 30 Hz the
+  17-second band error went from 3.06 to 3.48 dB. The sweep remains open.
+- 039 Acid 2. A 0.643 s cycle agrees with six 16ths at 140 BPM. The
+  rendered sequencer still has too much energy near 1.31 kHz relative to
+  the recording around 130 Hz. A separate delay feedback experiment
+  worsened the Hardcore demo and was excluded. The Acid 2 trigger renders
+  identically to build 69. No oscillator drift was added.

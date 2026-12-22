@@ -229,7 +229,7 @@ int fm1anx_ui_is_matrix(const fm1anx_ui_t *ui)
 /* --- the effect pages show the parameters of the effect chosen (as the AN1x's display does): name, range and unit
  * per type, after the Data List / XG. Kinds: how a value reads */
 enum { K_NONE, K_RAW, K_MS, K_LVL, K_FB99, K_PCT, K_FREQ, K_LFO, K_DB, K_NOTE, K_RATIO, K_ATT, K_REL, K_THR, K_SEMI,
-       K_AMT, K_DIR, K_Q, K_DAMP };
+       K_AMT, K_DIR, K_Q, K_DAMP, K_FB_CENTER99 };
 typedef struct { const char *name; int16_t lo, hi; uint8_t kind; } fxp_t;
 #define FXN { 0, 0, 0, K_NONE }
 static const fxp_t k_fx_dly[9][7] = {
@@ -254,7 +254,7 @@ static const fxp_t k_fx_dly[9][7] = {
 static const fxp_t k_fx_var[14][6] = {
     /* Chorus1 */   { { "Mod Freq", 0, 127, K_LFO }, { "PM Depth", 0, 127, K_PCT }, { "AM Type", 0, 15, K_RAW }, { "Dly Offset", 0, 500, K_MS }, FXN, FXN },
     /* Chorus2 */   { { "Mod Freq", 0, 127, K_LFO }, { "PM Depth", 0, 127, K_PCT }, { "AM Type", 0, 15, K_RAW }, { "Dly Offset", 0, 500, K_MS }, FXN, FXN },
-    /* Flanger */   { { "Mod Freq", 0, 127, K_LFO }, { "Mod Depth", 0, 127, K_PCT }, { "Dly Offset", 0, 155, K_MS }, { "FB Level", 29, 227, K_FB99 }, FXN, FXN },
+    /* Flanger */   { { "Mod Freq", 0, 127, K_LFO }, { "Mod Depth", 0, 127, K_PCT }, { "Dly Offset", 0, 155, K_MS }, { "FB Level", 0, 198, K_FB_CENTER99 }, FXN, FXN },
     /* Symphonic */ { { "Mod Freq", 0, 127, K_LFO }, { "Mod Depth", 0, 127, K_PCT }, { "Dly Offset", 0, 450, K_MS }, FXN, FXN, FXN },
     /* Phaser */    { { "Mod Freq", 0, 127, K_LFO }, { "Mod Depth", 0, 127, K_PCT }, { "Phase Ofs", 0, 127, K_RAW }, { "FB Level", 29, 227, K_FB99 }, FXN, FXN },
     /* AutoPan */   { { "Mod Freq", 0, 127, K_LFO }, { "L/R Depth", 0, 127, K_RAW }, { "F/R Depth", 0, 127, K_RAW }, { "Direction", 0, 5, K_DIR }, FXN, FXN },
@@ -315,7 +315,8 @@ static void fx_text(int kind, int raw, char *val, int n)
     switch (kind) {
     case K_MS:    fm1anx_snprintf(val, (size_t)n, "%d.%d ms", raw / 10, raw % 10); break;
     case K_LVL:   { int v = raw - 64; fm1anx_snprintf(val, (size_t)n, "%s%d", v > 0 ? "+" : "", v); break; }
-    case K_FB99:  { int v = raw - 128; fm1anx_snprintf(val, (size_t)n, "%s%d", v > 0 ? "+" : "", v); break; }
+    case K_FB_CENTER99:
+    case K_FB99:  { int v = raw - (kind == K_FB_CENTER99 ? 99 : 128); fm1anx_snprintf(val, (size_t)n, "%s%d", v > 0 ? "+" : "", v); break; }
     case K_PCT:   fm1anx_snprintf(val, (size_t)n, "%d", raw); break;
     case K_FREQ:  { int hz = (int)(fm1anx_fx_xg_freq(raw) + 0.5f);
                     if (hz >= 1000) fm1anx_snprintf(val, (size_t)n, "%d.%dk", hz / 1000, hz % 1000 / 100);
@@ -703,8 +704,8 @@ int fm1anx_ui_slot_info(const fm1anx_ui_t *ui, int slot, fm1anx_slot_info_t *o)
     o->bipolar = pc.fmt == FM_NUM && pc.disp < 0 && -pc.disp > pc.lo && -pc.disp < pc.hi;
     o->center = o->bipolar ? -pc.disp : pc.lo;
     if (pc.fmt == FM_FD && pc.off == 1) { o->bipolar = 1; o->center = 0; }
-    if (pc.fmt == FM_FXP && (pc.disp == K_LVL || pc.disp == K_FB99 || pc.disp == K_DB || pc.disp == K_SEMI)) {
-        o->bipolar = 1; o->center = pc.disp == K_FB99 ? 128 : pc.disp == K_SEMI ? 24 : 64;
+    if (pc.fmt == FM_FXP && (pc.disp == K_LVL || pc.disp == K_FB_CENTER99 || pc.disp == K_FB99 || pc.disp == K_DB || pc.disp == K_SEMI)) {
+        o->bipolar = 1; o->center = pc.disp == K_FB_CENTER99 ? 99 : pc.disp == K_FB99 ? 128 : pc.disp == K_SEMI ? 24 : 64;
     }
     if (pc.area == AR_UI) { o->s1 = o->s2 = ui_cursor_get(ui, &pc); o->scene = 0; }
     else if (o->scene) { o->s1 = read_raw(ui->v, &pc, 0); o->s2 = read_raw(ui->v, &pc, 1); }

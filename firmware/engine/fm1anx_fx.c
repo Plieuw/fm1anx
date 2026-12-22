@@ -333,7 +333,14 @@ static void var_process(fm1anx_fx_t *fx, float xl, float xr, float *ol, float *o
         float base = fx->v_dly + dep + 2.f;
         float tl = ln_readf(&fx->var_l, base + dep * sl);
         float tr = ln_readf(&fx->var_l, base + dep * sr2);
-        ln_write(&fx->var_l, fm1anx_dsp_sat(x + fx->v_fb * 0.5f * (tl + tr)));
+        float send = x + fx->v_fb * 0.5f * (tl + tr);
+        if (t == FX_VAR_FLANGER) {
+            /* AC couple the recirculating path before the low shelf
+             * can amplify subsonic beating. Dry stereo stays intact. */
+            fx->pre_hp[0] += (send - fx->pre_hp[0]) * fx->v_hpf_k;
+            send -= fx->pre_hp[0];
+        }
+        ln_write(&fx->var_l, fm1anx_dsp_sat(send));
         l = tl; r = tr;
         if (t != FX_VAR_FLANGER && fx->v_offset > 0.f) {              /* AM type: tremolo on the wet taps */
             float am = 0.15f * clampf(fx->v_offset, 0.f, 4.f);
@@ -459,7 +466,7 @@ static void var_apply(fm1anx_fx_t *fx)
 {
     /* AN1x variation parameters (Data List), values as stored (2-byte, here up to 255):
        Chorus 1/2: Mod Freq, PM Depth 0-100, AM Type, Dly Offset 0-50.0 ms (0.1 ms)
-       Flanger:    Mod Freq, Mod Depth 0-100, Dly Offset 0-15.5 ms (0.1 ms), FB Level -99..+99 (offset 128)
+       Flanger:    Mod Freq, Mod Depth 0-100, Dly Offset 0-15.5 ms (0.1 ms), FB Level -99..+99 (offset 99)
        Symphonic:  Mod Freq, Mod Depth 0-100, Dly Offset 0-45.0 ms
        Rotary:     Speed, Depth 0-100, HPF (thru-8 kHz), LPF (1 k-thru)
        Compressor: Attack 1-40 ms, Release 10-680 ms, Threshold -48..-6 dB, Ratio 1-20, Out Level 0-100
@@ -485,7 +492,9 @@ static void var_apply(fm1anx_fx_t *fx)
         break;
     case FX_VAR_FLANGER:
         fx->v_dly = clampf(p[2] * 0.1f, 0.f, 15.5f) * 0.001f * sr;
-        fx->v_fb = clampf((float)((int)p[3] - 128) / 99.f, -0.99f, 0.99f) * 0.9f;
+        /* AN1x Data List FLANGER1 P4 maps 0..198 to -99..+99. */
+        fx->v_fb = clampf(((float)p[3] - 99.f) * 0.01f, -0.99f, 0.99f);
+        fx->v_hpf_k = 1.f - expf(-2.f * PI_F * 25.f / sr);
         break;
     case FX_VAR_SYMPHONIC:
         fx->v_dly = clampf(p[2] * 0.1f, 0.f, 45.f) * 0.001f * sr;

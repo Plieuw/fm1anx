@@ -300,6 +300,11 @@ static void test_scene_cache(void)
 
 static void test_sync_waves(void)
 {
+    CHECK(slave_fm_scale(3, 0, 0.125f) == 0.125f, "downward slave FM tracks sync");
+    CHECK(slave_fm_scale(3, 0, 2.f) == 1.f && slave_fm_scale(3, 1, 0.25f) == 1.f,
+          "upward sync and self FM unchanged");
+    for (int alg = 0; alg < 3; alg++)
+        CHECK(slave_fm_scale(alg, 0, 0.25f) == 1.f, "unchanged FM algorithm %d", alg);
     float sc[AN1X_SCENE_SIZE] = {0}; block_p_t b;
     for (int w = 2; w <= 4; w++) {
         sc[AN1X_S_ALGORITHM] = 1; sc[AN1X_S_VCO1] = (float)w; sc[AN1X_S_VCO2] = 2;

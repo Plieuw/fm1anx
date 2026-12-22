@@ -529,6 +529,14 @@ static inline __attribute__((always_inline)) float fm_control(float sample, floa
 {
     return 0.5f * (clampf(sample * norm, -1.f, 1.f) + 1.f);
 }
+/* For downward slave-only sync, scale VCO2 deviation with the slave
+ * ratio. Otherwise a high modulator can overwhelm the low carrier and
+ * the sync pitch envelope barely changes the spectrum. Estimated law. */
+static inline float slave_fm_scale(int alg, int source, float sync_mul)
+{
+    return alg == 3 && source == 0 && sync_mul < 1.f ? sync_mul : 1.f;
+}
+
 static inline void fm_route(pair_p_t *p, int alg)
 {
     p->sync = alg != 0;
@@ -1196,6 +1204,7 @@ static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *li
         wave_desc_t w1 = wave_desc(b.v1.wave, pw1), w2 = wave_desc(b.v2.wave, pw2);
         int32_t inc1 = hz_inc(f1 * sync_mul, isr), inc2 = hz_inc(f2, isr), incm = hz_inc(fm_master, isr);
         float fm_k = fm_amt * (float)(b.fm_src2 == 0 ? inc2 : inc1);   /* DX-style index: dev = I * f_mod */
+        fm_k *= slave_fm_scale(b.alg, b.fm_src2, sync_mul);
         float sub_inc = (float)inc1 * 0.5f;
         /* Leave synced, FM and phase-locked pairs on their original start.
          * Unsigned multiplication wraps exactly like the phase accumulators. */
