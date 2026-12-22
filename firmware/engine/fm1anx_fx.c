@@ -304,7 +304,9 @@ static inline float xg_clip(float x, float edge)
 }
 
 float fm1anx_dist_trim = 0.18f;              /* distortion output vs the dry level (calibration) */
-static float dist_block(fm1anx_fx_t *fx, float x, int ch)
+/* Keep this shared stereo helper in the same RAM section as fx_loop.
+ * A direct PI32V2 call from the loop cannot reach flash. */
+FM1ANX_HOT static float dist_block(fm1anx_fx_t *fx, float x, int ch)
 {
     fx->pre_hp[ch] += (x - fx->pre_hp[ch]) * fx->v_hpf_k;
     x -= fx->pre_hp[ch];
