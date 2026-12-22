@@ -369,8 +369,8 @@ static wave_desc_t wave_desc(int wave, float pw)
     memset(&w, 0, sizeof w);
     switch (wave) {
     case 0:  w.slope = -2.f; w.n = 1; w.jump[0] = 2.f; break;                        /* saw (falling) */
-    case 1:  /* narrower pulse -> smoothly shorten the edge kernel, not a PWM threshold */
-             w.pulse_blep = 0.35f * clampf((0.5f - fminf(pw, 1.f - pw)) * 2.5f, 0.f, 1.f);
+    case 1:  /* Keep some two-point residual at 50% duty. Increase it smoothly towards narrow PWM. */
+             w.pulse_blep = 0.22f + 0.13f * clampf((0.5f - fminf(pw, 1.f - pw)) * 2.5f, 0.f, 1.f);
              w.slope = 0.f; w.n = 2; w.pos[1] = pwp; w.jump[0] = 2.f; w.jump[1] = -2.f; break;   /* pulse */
     case 2:  w.slope = -2.f; w.n = 2; w.jump[0] = 2.f / 1.4f; w.jump[1] = 0.8f / 1.4f;  /* saw2 */
              w.pos[1] = pwp - 0x80000000u; break;
@@ -577,7 +577,7 @@ static inline int32_t hz_inc(float hz, float isr)
  * LPF12 / BPF / HPF12 / BEF: Chamberlin state-variable filter (1985), 2x oversampled,
  *   band state clipped for the same saturating-DSP edge.
  */
-typedef struct { float g, k, f, q; } vcf_coef_t;
+typedef struct { float g, k, f, q, hp_mix; } vcf_coef_t;
 
 /* one-pole g for the Stilson/Smith section y = g(x + 0.3x1) + (1 - 1.3g)y with exactly -3 dB at fc,
  * so the 4-pole ladder is -12 dB at the nominal cutoff, as measured on the AN1x */
@@ -629,6 +629,10 @@ static vcf_coef_t vcf_coefs(float fc, float res, float sr, int type)
     float fmax = 1.9f - c.q;
     if (fmax < 0.35f) fmax = 0.35f;
     if (c.f > fmax) c.f = fmax;
+    /* HPF12 sees the same held sample twice. The second high tap loses
+     * treble as damping increases. Blend back part of the first tap,
+     * fading out at low cutoff or high resonance. */
+    if (type == 4) c.hp_mix = 0.5f * c.f * c.q;
     return c;
 }
 
@@ -651,16 +655,17 @@ static inline __attribute__((always_inline)) float vcf_tick(fm1anx_vcf_t *f, flo
         }
         return type == 0 ? f->y[3] : f->y[2];              /* 24 dB : 18 dB tap */
     }
-    float high = 0.f, notch = 0.f;                          /* Chamberlin, two passes */
+    float first = 0.f, high = 0.f, notch = 0.f;                          /* Chamberlin, two passes */
     for (int p = 0; p < 2; p++) {
         f->low += c->f * f->band;
         high = x - f->low - c->q * f->band;
+        if (!p) first = high;
         f->band = fm1anx_dsp_sat(f->band + c->f * high);
         notch = high + f->low;
     }
     switch (type) {
     case 3:  return f->band;                               /* BPF */
-    case 4:  return high;                                  /* HPF12 */
+    case 4:  return high + c->hp_mix * (first - high);                                  /* HPF12 */
     case 5:  return notch;                                 /* BEF */
     default: return f->low;                                /* LPF12 */
     }

@@ -174,9 +174,28 @@ static void test_fm_edge_tap(void)
     CHECK(fm_control(-0.5f, 1.f) == 0.25f && fm_control(0.5f, 1.f) == 0.75f, "plain saw FM unchanged within nominal range");
 }
 
+/* A tone well above the HPF corner should stay near unity at low Q. */
+static void test_hpf_passband(void)
+{
+    for (int hz = 500; hz <= 8000; hz *= 2) {
+        vcf_coef_t c = vcf_coefs((float)hz, 17.f / 102.f, 44100.f, 4);
+        fm1anx_vcf_t v = {0};
+        double energy = 0.;
+        for (int i = 0; i < 4410; ++i) {
+            float x = 0.01f * sinf(i * (2.f * PI_F * 14000.f / 44100.f));
+            float out = vcf_tick(&v, x, &c, 4);
+            if (i >= 2205) energy += out * out;
+        }
+        double gain = sqrt(energy * 2. / 2205.) * 100.;
+        CHECK(gain > 0.90 && gain < 1.10, "HPF12 at %d Hz, 14 kHz gain %.3f", hz, gain);
+    }
+}
+
 static void test_alias_profile(void)
 {
     double saw = coherent_alias(0, 389, 0.5f, 0.f);
+    double square = coherent_alias(1, 655, 0.5f, 0.f);
+    CHECK(square > -60. && square < -51., "square alias balance %.1f", square);
     double pulse = coherent_alias(1, 655, 0.1f, 0.f);
     double sync = coherent_alias(0, 655, 0.5f, 2.37f);
     double high_sync = coherent_alias(0, 2245, 0.5f, 12.7f);
@@ -339,6 +358,7 @@ int main(void)
     test_edge_phase();
     bl_init();
     test_sync_waves();
+    test_hpf_passband();
     test_alias_profile();
     test_fm_edge_tap();
     test_routes();

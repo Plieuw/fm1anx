@@ -88,3 +88,20 @@ near -6 dBFS. Do not copy that ceiling into the synth.
 - Each active Dual/Split scene has its own LFO and matrix. Negative PEG decay moves toward the specified pitch (AN1x manual p.55). CC13 uses a centred ribbon for modulation. Direct control remains absolute.
 - Digital mix and effects precede MASTER, followed by the DAC reconstruction model and the FM-1 PCM guard. The two-sample EDGE sine delay follows the same phase history as the oscillator correction.
 - Idle phase continuation is a hypothesis for slightly detuned pairs (under 10 percent apart) without sync or FM. Reuse advances the last increments modulo 2^32. No random phase, gain boost or per-demo preset changes. Compare repeated dry notes on hardware to refine it.
+
+## Pulse edges and HPF12 on Ice Pad
+
+ROM voice 071 uses two pulses with sync off and zero FM depth. Scene 1
+has ring level 50, scene 2 has zero. In a 44.1 kHz host render of scene 1
+(MIDI 60, velocity 100, left channel, seconds 1–3), disabling ring lowered
+the old output by about 14 dB. The final DAC model accounted for only
+0.2 dB of attenuation. MASTER, DAC placement and preset values stay intact.
+
+The pulse edge now blends 22% of the shorter residual at half duty,
+rising to the previous 35% for narrow pulses. HPF12 blends the two high
+outputs within each sample to reduce loss from the second update on held
+input. At 14 kHz with cutoff request 8 kHz and resonance +17, small-signal
+gain moved from 0.58 to 0.95. Both filter state updates still run.
+Ice Pad C4 rose about 0.2 dB RMS and its 16–22 kHz share rose about 1.3 dB.
+These are host comparisons with build 67. The blend weights are estimates
+pending a matching hardware recording, not recovered chip coefficients.
