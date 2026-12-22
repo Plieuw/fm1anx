@@ -150,6 +150,19 @@ static void unison_pitch(void)
 
 int main(void)
 {
+    /* At 44.1 kHz a sixteenth takes 5512.5 frames. Neither the next
+     * trigger nor the current gate may fire a render block early. */
+    base_patch(); P.common[0x50] = 1;
+    fm1anx_init(&E, 44100.f, 10); fm1anx_perf_init(&PF, &E, 0, 44100.f);
+    fm1anx_perf_set_patch(&PF, &P); fm1anx_perf_note_on(&PF, 60, 100);
+    for (int frame = 0; frame < 11026;) {
+        int n = 29;
+        const int edges[] = {4410,4411,5513,5514,11025,11026};
+        for (int i = 0; i < 6; i++) if (frame < edges[i] && frame+n > edges[i]) n = edges[i]-frame;
+        fm1anx_perf_process(&PF, L, R, n); frame += n;
+        if (frame == 4410 || frame == 4411) CHECK(active_voices() == (frame == 4410), "gate at %d", frame);
+        CHECK(PF.step == 1 + (frame > 5513) + (frame > 11025), "ARP timing at %d", frame);
+    }
     unison_pitch();
     silent_seq_retrigger();
     {   /* overload: the quietest voice fades in one block, the cap drops, held notes above it are released */
@@ -259,6 +272,22 @@ int main(void)
     base_patch(); P.common[0x0C] = 3; P.scene[0][AN1X_S_VOICE_MODE] = P.scene[1][AN1X_S_VOICE_MODE] = 1; setup();
     fm1anx_perf_note_on(&PF, 60, 100); run(0.05);
     CHECK(active_voices() == 10, "mono dual unison voices %d", active_voices());
+
+    for (int cap = 9; cap >= 5; cap--) {
+        E.cap = cap;
+        fm1anx_perf_note_on(&PF, 61, 100);
+        int half = cap / 2;
+        CHECK(active_voices() == 2*half, "dual cap %d", cap);
+        for (int sc = 0; sc < 2; sc++) {
+            int a = sc*half, b = a+half-1;
+            CHECK(E.voice[a].layer == sc && E.voice[b].layer == sc &&
+                  fabsf(E.voice[a].vco1_ratio*E.voice[b].vco1_ratio-1.f) < 1e-5f, "dual balance");
+        }
+        fm1anx_perf_note_off(&PF, 61);
+        CHECK(active_voices() == 2*half && E.voice[0].note == 60, "legato return under cap");
+    }
+    fm1anx_perf_note_off(&PF, 60);
+    CHECK(active_voices() == 0, "no held tails above cap");
 
     /* 6. dual: scene 1 + scene 2 layers; split: by note */
     base_patch(); P.common[0x0C] = 2; setup();

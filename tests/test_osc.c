@@ -104,6 +104,13 @@ static double coherent_alias(int wave, int k, float pw, float ratio)
 static void test_fm_edge_tap(void)
 {
     edge_init();
+    double err = 0.;
+    for (unsigned j = 0; j < 65536; j++) {
+        double d = fabs(rom_sine(j << 16) - sin(2. * M_PI * j / 65536.));
+        if (d > err) err = d;
+    }
+    printf("Edge sine max error %.8f\n", err);
+    CHECK(err < 0.000017, "12-bit sine addresses and quadrant mirrors");
     vco_p_t v = {0};
     const float sr = 44100.f;
     pair_p_t p = {0};

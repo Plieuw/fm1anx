@@ -1,30 +1,59 @@
 /* fm1anx: the installer's own steps (fm1.toml install_app; fm1-base web/installer.html APP).
-   Before the install: optionally pick an AN1x voice file from this computer (.syx, or a Standard MIDI File .mid with
+   Before the install: optionally pick an AN1x voice file from this computer (.vanixpreset, .syx, or a Standard MIDI File .mid with
    the SysEx inside, as AN1x voice disks have them). After the install: FM1ANX starts and the file's AN1x SysEx goes
-   to it a message at a time, user voices into bank A (A001-A128). Nothing of the file leaves the computer otherwise.
+   to it a message at a time, user voices into the active bank. Nothing of the file leaves the computer otherwise.
    plieuwski */
 ({
   before: async (midi, ui) => {
-    let bytes = null, name = "", pending = null;
-    const body = "Load AN1x voices after the install? Pick an AN1x voice file (.syx or .mid with AN1x SysEx, e.g. a "
-      + "voice disk). User voices go into bank A and replace what is there. Leave it empty to install only.<br><br>"
-      + '<input type="file" id="anxfile" accept=".syx,.mid,.midi"> <span id="anxinfo"></span>';
+    let pending = null;
+    const body = "Optional voice import (.syx, .mid or one .vanixpreset with AN1x SysEx). "
+      + "User voices replace the numbered slots in the active bank. Back up your voices first.<br><br>"
+      + '<input type="file" id="anxfile" accept=".syx,.mid,.midi,.vanixpreset"> <span id="anxinfo"></span>';
     const asking = ui.ask("AN1x voices", body, [["go", "Continue"]]);
     const inp = document.getElementById("anxfile");
-    inp.addEventListener("change", () => { pending = read(); });
-    const read = async () => {
-      const f = inp.files && inp.files[0];
-      bytes = f ? new Uint8Array(await f.arrayBuffer()) : null;
-      name = f ? f.name : "";
-      const n = bytes ? anxMessages(bytes).length : 0;
-      document.getElementById("anxinfo").textContent = bytes ? `${n} AN1x SysEx messages` : "";
-    };
+    const info = document.getElementById("anxinfo");
+    inp.addEventListener("change", () => {
+      const file = inp.files && inp.files[0];
+      info.textContent = file ? "Reading…" : "";
+      const task = pending = file ? read(file).catch(() => ({msgs: [], error: "Unreadable or unsupported voice file."})) : null;
+      if (task) task.then(st => {
+        if (pending === task) info.textContent = st.error || (st.slot || st.msgs.length + " AN1x SysEx messages");
+      });
+    });
     await asking;
-    if (pending) await pending;
-    if (!bytes) return { msgs: [] };
-    const msgs = anxMessages(bytes);
-    if (!msgs.length) { ui.say(`${name}: no AN1x SysEx in it. Installing without voices.`); return { msgs: [] }; }
-    return { msgs, name };
+    const st = pending ? await pending : { msgs: [] };
+    if (st.error) ui.say(st.error + " Installing without voices.");
+    if (st.slot) {
+      const answer = await ui.ask("Replace voice?", st.slot + " in the active bank will be overwritten after installation.",
+                                  [["load", "Replace voice"], ["skip", "Install without voice"]]);
+      if (answer !== "load") return { msgs: [] };
+    }
+    return st;
+
+    async function read(file) {
+      const name = file.name;
+      if (!/\.vanixpreset$/i.test(name)) {
+        const msgs = anxMessages(new Uint8Array(await file.arrayBuffer()));
+        return msgs.length ? { msgs, name } : { msgs, error: "No AN1x SysEx found." };
+      }
+      /* VANIX Importer v1 stores the complete Yamaha message in sound.data.
+       * Accept one checksummed user voice only. Never replay extra MIDI. */
+      if (file.size > 1048576) throw Error();
+      const doc = JSON.parse(await file.text());
+      if (doc.format !== "isla.vanix.preset" || doc.version !== 1 || doc.kind !== "voice" ||
+          doc.sound?.encoding !== "an1x-sysex" || typeof doc.sound.data !== "string") throw Error();
+      const m = Uint8Array.from(atob(doc.sound.data), c => c.charCodeAt(0));
+      if (m.length !== 1953 || m[0] !== 240 || m[1] !== 67 || m[2] > 15 || m[3] !== 92 ||
+          m[4] !== 15 || m[5] !== 22 || m[6] !== 17 || m[8] !== 0 || m[1952] !== 247 ||
+          m.subarray(4,1952).some(x => x > 127) ||
+          (m.subarray(4,1952).reduce((a,b) => a+b, 0) & 127)) throw Error();
+      if (doc.sound.sha256 != null) {
+        const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", m));
+        const hex = Array.from(hash, x => x.toString(16).padStart(2, "0")).join("");
+        if (hex !== doc.sound.sha256) throw Error();
+      }
+      return { msgs: [m], name, slot: "Voice " + (m[7] + 1) };
+    }
 
     /* every F0 43 .. 5C .. F7 message: straight from a .syx, or from the SysEx events of a .mid */
     function anxMessages(b) {
@@ -69,6 +98,6 @@
       ui.say(`${st.name}: ${i + 1} of ${st.msgs.length}`);
       await sleep(160);                  /* each voice is written to flash as it comes */
     }
-    ui.say(`Done: ${st.name} loaded (user voices in bank A).`);
+    ui.say(`Done: ${st.name} sent to FM1ANX.`);
   },
 })

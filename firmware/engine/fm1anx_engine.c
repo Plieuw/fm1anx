@@ -163,16 +163,20 @@ typedef struct {
  * Owner's manual: higher values are harsher, "a value of 0 results in a sine wave".
  * Built as a DSP of the time would: a 2-pole lowpass that tracks the note (coefficient from a
  * 128-entry table), the fundamental kept at its level, and below edge 24 a crossfade into a sine
- * from a 256-entry ROM table, reaching a pure sine at 0. The darker the wave, the louder the
+ * from a 4096-position sine table, reaching a pure sine at 0. The darker the wave, the louder the
  * fundamental (+8.8 dB at the sine end, as on the instrument). */
-static float edge_kc[128], edge_gn[128], edge_sg[128], edge_sine_w[128], sine_rom[257];
+static float edge_kc[128], edge_gn[128], edge_sg[128], edge_sine_w[128];
+static int16_t sine_rom[1025]; /* one quadrant + endpoint, generated locally */
 static uint32_t edge_ph[128];
 static int edge_ready;
 
 static void edge_init(void)
 {
     if (edge_ready) return;
-    for (int i = 0; i <= 256; i++) sine_rom[i] = sinf(2.f * PI_F * (float)i / 256.f);
+    for (int i = 0; i <= 1024; i++) {
+        float v = sinf(PI_F * (float)i / 2048.f);
+        sine_rom[i] = (int16_t)(clampf(v, 0.f, 1.f) * 32767.f + 0.5f);
+    }
     for (int v = 0; v < 128; v++) {
         float db = fmaxf(-0.05f * exp2f((100.f - (float)v) * (1.f / 9.6f)), -80.f);   /* dB per harmonic */
         float target = -3.f * db;                    /* loss at harmonic 4 relative to the fundamental */
@@ -216,8 +220,14 @@ static edge_t edge_setup(const vco_p_t *p, float f, float sr)
 
 static inline __attribute__((always_inline)) float rom_sine(uint32_t ph)
 {
-    uint32_t i = ph >> 24; float u = (float)(ph & 0xFFFFFF) * (1.f / 16777216.f);
-    return sine_rom[i] + (sine_rom[i + 1] - sine_rom[i]) * u;
+    /* VOP3-style 12-bit address and linear interpolation. Mirror the
+     * indices, not the phase fraction, so quadrant endpoints are exact. */
+    uint32_t i = (ph >> 20) & 1023u;
+    int a = (ph & 0x40000000u) ? 1024 - (int)i : (int)i;
+    int b = (ph & 0x40000000u) ? a - 1 : a + 1;
+    float u = (float)(ph & 0xfffffu) * (1.f / 1048576.f);
+    float v = sine_rom[a] + (sine_rom[b] - sine_rom[a]) * u;
+    return v * ((ph >> 31) ? -1.f / 32767.f : 1.f / 32767.f);
 }
 
 static void vco_params(vco_p_t *p, const float *s, int base, float lvl)
@@ -729,20 +739,26 @@ static stack_t_ note_stack(const fm1anx_engine_t *e, int note, int mono)
     /* Store positions so a live edit can widen even a zero-width stack. */
     const float d = 0.5f, p = 1.f;
     float zone = note < e->split_note ? -p : p;
+    int budget = e->cap > 0 && e->cap < e->nvoices ? e->cap : e->nvoices;
+    /* Reduced polyphony must not truncate just the sharp end or scene 2.
+     * Reserve equal banks when both five-voice groups play together. */
+    int count = budget < 5 ? budget : 5;
+    int pair = e->layer_only >= 0 ? count : budget < 2 ? 1 : budget / 2;
+    if (pair > 5) pair = 5;
     int side = note < e->split_note ? 0 : 1;
     int m = e->layer_mode;
     if (!mono && m == FM1ANX_LAYER_DUAL_UNISON) m = FM1ANX_LAYER_DUAL;     /* poly: no unison stack */
     if (!mono && m == FM1ANX_LAYER_SPLIT_UNISON) m = FM1ANX_LAYER_SPLIT;
     switch (m) {
     case FM1ANX_LAYER_UNISON:
-        stack_uni(&st, -1, mono ? 5 : 2, d, -p, p); break;
+        stack_uni(&st, -1, mono ? count : 2, d, -p, p); break;
     case FM1ANX_LAYER_DUAL_UNISON:
-        stack_uni(&st, 0, 5, d, -p, -p); stack_uni(&st, 1, 5, d, p, p); break;
+        stack_uni(&st, 0, pair, d, -p, -p); stack_uni(&st, 1, pair, d, p, p); break;
     case FM1ANX_LAYER_DUAL:
         stack_uni(&st, 0, 1, 0.f, -p, -p);
         stack_uni(&st, 1, 1, 0.f, p, p); break;
     case FM1ANX_LAYER_SPLIT_UNISON:
-        stack_uni(&st, side, 5, d, zone, zone); break;
+        stack_uni(&st, side, count, d, zone, zone); break;
     case FM1ANX_LAYER_SPLIT:
         stack_uni(&st, side, 1, 0.f, zone, zone); break;
     default:
@@ -782,6 +798,7 @@ void fm1anx_note_on(fm1anx_engine_t *e, int note, int vel)
         int legato = (mode == 2) && e->nheld > 0;
         if (e->nheld < 16) e->held[e->nheld++] = (int8_t)note;
         int k = st.n < e->nvoices ? st.n : e->nvoices;
+        for (int i = k; i < e->nvoices; i++) if (e->voice[i].gate) release(&e->voice[i]);
         for (int i = 0; i < k; i++) voice_start(e, &e->voice[i], note, vel, !legato, st.layer[i], st.det[i], st.pan[i]);
         e->last_hz = note_hz((float)note);
         return;
@@ -813,13 +830,11 @@ void fm1anx_note_off(fm1anx_engine_t *e, int note)
         int j = 0;
         for (int i = 0; i < e->nheld; i++) if (e->held[i] != note) e->held[j++] = e->held[i];
         e->nheld = j;
-        stack_t_ st = note_stack(e, note, 1);
-        int k = st.n < e->nvoices ? st.n : e->nvoices;
-        for (int i = 0; i < k; i++) {
+        stack_t_ s2 = note_stack(e, j ? e->held[j - 1] : note, 1);
+        for (int i = 0; i < e->nvoices; i++) {
             fm1anx_voice_t *v = &e->voice[i];
-            if (j > 0) {
+            if (j > 0 && i < s2.n && v->gate) {
                 if (v->note != e->held[j - 1]) {
-                    stack_t_ s2 = note_stack(e, e->held[j - 1], 1);
                     voice_start(e, v, e->held[j - 1], v->velocity, 0, s2.layer[i], s2.det[i], e->pan_mode ? v->pan : s2.pan[i]);
                 }
             } else if (v->gate) release(v);

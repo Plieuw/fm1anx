@@ -744,20 +744,30 @@ void fm1anx_perf_process(fm1anx_perf_t *pf, float *outl, float *outr, int n)
     while (n > 0) {
         int m = n < FM1ANX_BLOCK ? n : FM1ANX_BLOCK;
         if (pf->p) {
-            for (int i = 0; i < pf->nact; ) {                    /* step note-offs */
-                pf->act[i].left -= m;
-                if (pf->act[i].left <= 0.0) { fm1anx_note_off(pf->e, pf->act[i].note); pf->act[i] = pf->act[--pf->nact]; }
-                else i++;
+            /* Dispatch at the current sample. Split only at an event,
+             * carrying fractional samples forward across steps. */
+            for (int i = 0; i < pf->nact; ) {
+                if (pf->act[i].left <= 0.0) {
+                    fm1anx_note_off(pf->e, pf->act[i].note);
+                    pf->act[i] = pf->act[--pf->nact];
+                } else i++;
             }
-            if (pf->running) {
-                pf->step_left -= m;
-                while (pf->step_left <= 0.0) {
-                    double len = step_samples(pf, pf->step);
-                    do_step(pf, len);
-                    pf->step++;
-                    pf->step_left += len;
-                }
+            if (pf->running && pf->step_left <= 0.0) {
+                double len = step_samples(pf, pf->step);
+                do_step(pf, len);
+                pf->step++;
+                pf->step_left += len;
             }
+            double next = pf->running ? pf->step_left : (double)m;
+            for (int i = 0; i < pf->nact; i++)
+                if (pf->act[i].left < next) next = pf->act[i].left;
+            if (next < m) {
+                int whole = (int)next;
+                m = whole + (next > whole);
+                if (m < 1) m = 1;
+            }
+            if (pf->running) pf->step_left -= m;
+            for (int i = 0; i < pf->nact; i++) pf->act[i].left -= m;
             modulate(pf, m);
             if (pf->fx) {                                /* the effects, a block behind, beside the voices */
                 fm1anx_fx_set_var_drywet(pf->fx, pf->e->s.v[AN1X_S_VAR_DRYWET]);
