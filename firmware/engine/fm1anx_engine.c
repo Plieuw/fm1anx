@@ -493,6 +493,8 @@ static inline __attribute__((always_inline)) float osc_tick(fm1anx_osc_t *o, con
         o->phase_m += (uint32_t)sync_inc;
         if (o->phase_m < om) {                         /* the master wrapped: reset */
             float fa = (float)o->phase_m / (float)(uint32_t)sync_inc;   /* fraction of a sample ago */
+            /* Model a 12-bit reset timestamp, keeping master phase intact. */
+            fa = (float)(int)(fa * 4096.f + 0.5f) * (1.f / 4096.f);
             int32_t after = (int32_t)((float)inc * fa), before = inc - after;
             uint32_t pre = old + (uint32_t)before;
             o->phase = (uint32_t)after;
@@ -527,7 +529,9 @@ typedef struct {
 static inline float fm_tap_norm(float nominal_peak) { return 1.f / fmaxf(1.f, nominal_peak); }
 static inline __attribute__((always_inline)) float fm_control(float sample, float norm)
 {
-    return 0.5f * (clampf(sample * norm, -1.f, 1.f) + 1.f);
+    /* Bipolar FM tap on a fixed grid, with an exact zero crossing. */
+    float x = clampf(sample * norm, -1.f, 1.f);
+    return (float)(int)((x + 1.f) * 8192.f + 0.5f) * (1.f / 16384.f);
 }
 /* For downward slave-only sync, scale VCO2 deviation with the slave
  * ratio. Otherwise a high modulator can overwhelm the low carrier and
@@ -603,10 +607,47 @@ typedef struct { float g, k, f, q, hp_mix; } vcf_coef_t;
  * so the 4-pole ladder is -12 dB at the nominal cutoff, as measured on the AN1x */
 static float ladder_g(float fc, float sr)
 {
-    float x = fc / sr, xe = x < 0.272f ? x : 0.272f;
-    float w = 2.f * PI_F * xe, c = cosf(w);
-    float A = 0.245f + 0.6f * c, B = 1.3f * (1.f - c), C = 1.f - c;
-    float g = (-B + sqrtf(B * B + 4.f * A * C)) / (2.f * A);
+    /* Precompute the previous ladder solution at x=i*0.272/256.
+     * Interpolate in normalized frequency, keeping resonance independent. */
+    static const float lut[257] = {
+        0.000000000f, 0.005118214f, 0.010202500f, 0.015253210f, 0.020270690f, 0.025255280f, 0.030207318f, 0.035127135f,
+        0.040015059f, 0.044871414f, 0.049696517f, 0.054490683f, 0.059254223f, 0.063987442f, 0.068690643f, 0.073364123f,
+        0.078008177f, 0.082623094f, 0.087209162f, 0.091766662f, 0.096295873f, 0.100797071f, 0.105270527f, 0.109716509f,
+        0.114135281f, 0.118527105f, 0.122892239f, 0.127230937f, 0.131543450f, 0.135830026f, 0.140090910f, 0.144326343f,
+        0.148536564f, 0.152721809f, 0.156882310f, 0.161018297f, 0.165129996f, 0.169217631f, 0.173281424f, 0.177321592f,
+        0.181338352f, 0.185331916f, 0.189302494f, 0.193250294f, 0.197175521f, 0.201078377f, 0.204959063f, 0.208817776f,
+        0.212654712f, 0.216470062f, 0.220264018f, 0.224036767f, 0.227788496f, 0.231519387f, 0.235229623f, 0.238919381f,
+        0.242588840f, 0.246238174f, 0.249867556f, 0.253477156f, 0.257067143f, 0.260637684f, 0.264188943f, 0.267721083f,
+        0.271234264f, 0.274728646f, 0.278204385f, 0.281661636f, 0.285100554f, 0.288521288f, 0.291923989f, 0.295308805f,
+        0.298675881f, 0.302025363f, 0.305357393f, 0.308672112f, 0.311969660f, 0.315250174f, 0.318513791f, 0.321760645f,
+        0.324990870f, 0.328204597f, 0.331401956f, 0.334583076f, 0.337748083f, 0.340897104f, 0.344030262f, 0.347147680f,
+        0.350249480f, 0.353335782f, 0.356406703f, 0.359462362f, 0.362502875f, 0.365528354f, 0.368538915f, 0.371534669f,
+        0.374515727f, 0.377482198f, 0.380434190f, 0.383371811f, 0.386295165f, 0.389204359f, 0.392099494f, 0.394980674f,
+        0.397848000f, 0.400701570f, 0.403541485f, 0.406367841f, 0.409180737f, 0.411980266f, 0.414766523f, 0.417539602f,
+        0.420299595f, 0.423046594f, 0.425780688f, 0.428501968f, 0.431210520f, 0.433906433f, 0.436589793f, 0.439260684f,
+        0.441919193f, 0.444565401f, 0.447199391f, 0.449821245f, 0.452431044f, 0.455028867f, 0.457614793f, 0.460188900f,
+        0.462751266f, 0.465301965f, 0.467841075f, 0.470368669f, 0.472884821f, 0.475389604f, 0.477883090f, 0.480365350f,
+        0.482836454f, 0.485296473f, 0.487745474f, 0.490183527f, 0.492610699f, 0.495027055f, 0.497432662f, 0.499827585f,
+        0.502211888f, 0.504585635f, 0.506948889f, 0.509301711f, 0.511644163f, 0.513976307f, 0.516298201f, 0.518609906f,
+        0.520911480f, 0.523202981f, 0.525484466f, 0.527755993f, 0.530017616f, 0.532269392f, 0.534511376f, 0.536743620f,
+        0.538966180f, 0.541179107f, 0.543382454f, 0.545576273f, 0.547760615f, 0.549935529f, 0.552101067f, 0.554257276f,
+        0.556404207f, 0.558541906f, 0.560670422f, 0.562789801f, 0.564900090f, 0.567001335f, 0.569093581f, 0.571176872f,
+        0.573251253f, 0.575316768f, 0.577373459f, 0.579421370f, 0.581460542f, 0.583491017f, 0.585512836f, 0.587526040f,
+        0.589530668f, 0.591526760f, 0.593514355f, 0.595493493f, 0.597464210f, 0.599426544f, 0.601380533f, 0.603326213f,
+        0.605263620f, 0.607192791f, 0.609113759f, 0.611026561f, 0.612931230f, 0.614827800f, 0.616716305f, 0.618596777f,
+        0.620469250f, 0.622333754f, 0.624190323f, 0.626038986f, 0.627879776f, 0.629712722f, 0.631537854f, 0.633355202f,
+        0.635164795f, 0.636966661f, 0.638760830f, 0.640547328f, 0.642326184f, 0.644097424f, 0.645861075f, 0.647617164f,
+        0.649365716f, 0.651106758f, 0.652840313f, 0.654566408f, 0.656285066f, 0.657996311f, 0.659700168f, 0.661396658f,
+        0.663085806f, 0.664767634f, 0.666442164f, 0.668109418f, 0.669769417f, 0.671422183f, 0.673067736f, 0.674706097f,
+        0.676337285f, 0.677961321f, 0.679578225f, 0.681188014f, 0.682790708f, 0.684386325f, 0.685974884f, 0.687556402f,
+        0.689130896f, 0.690698383f, 0.692258881f, 0.693812406f, 0.695358973f, 0.696898600f, 0.698431300f, 0.699957090f,
+        0.701475985f, 0.702987998f, 0.704493145f, 0.705991438f, 0.707482893f, 0.708967522f, 0.710445338f, 0.711916355f,
+        0.713380584f,
+    };
+    float x = fc / sr;
+    float pos = clampf(x * (256.f / 0.272f), 0.f, 256.f);
+    int i = pos < 256.f ? (int)pos : 255;
+    float g = lut[i] + (lut[i + 1] - lut[i]) * (pos - (float)i);
     if (x > 0.272f) g += (x - 0.272f) * 1.077f;   /* above ~12 kHz @44.1: extend so the top reaches ~18 kHz */
     return clampf(g, 0.f, 0.87f);
 }
@@ -729,7 +770,10 @@ static void voice_start(fm1anx_engine_t *e, fm1anx_voice_t *v, int note, int vel
         v->rnd = rnd_bip(&e->rng);
         v->lfo_t = 0.f;
         if (e->patch && e->patch->scene[layer < 0 ? (int)(e->morph >= 0.5f) : layer][AN1X_S_LFO_RESET])
+        {
             e->lfo[layer + 1].p1 = 0;
+            e->lfo[layer + 1].valid = 0;
+        }
         v->aeg.stage = 1; v->feg.stage = 1; v->peg = 1.f;
         if (v->aeg.level < 1e-4f) {
             /* Approximate free-running detuned VCOs while idle, without
@@ -1092,12 +1136,23 @@ FM1ANX_HOT static void voice_loop(fm1anx_voice_t *v, const vloop_t *L, float *ou
     if (L->exact) v->aeg = env;
 }
 
-typedef struct { float l1, l2, l2p, l2f; } lfo_values_t;
+typedef fm1anx_lfo_values_t lfo_values_t;
 typedef struct { float sr, isr, glide_k, tune_ratio; lfo_values_t mod[3]; } rctx_t;
 
 static lfo_values_t advance_lfo(fm1anx_engine_t *e, int idx, const block_p_t *b, int n)
 {
     uint32_t old = e->lfo[idx].p1;
+    if (!e->lfo[idx].valid || e->frame % FM1ANX_BLOCK == 0) {
+        uint32_t a = old, d = e->lfo[idx].p2;
+        const float unit = 1.f / 16777216.f;
+        lfo_values_t v;
+        v.l1 = lfo1_shape(b->lfo1_wave, (a >> 8) * unit, e->lfo[idx].hold, e->lfo[idx].smooth);
+        v.l2 = 1.f - 4.f * fabsf((d >> 8) * unit - 0.5f);
+        v.l2p = 1.f - 4.f * fabsf(((d + 0x40000000u) >> 8) * unit - 0.5f);
+        v.l2f = 1.f - 4.f * fabsf(((d << 2) >> 8) * unit - 0.5f);
+        e->lfo[idx].sample = v;
+        e->lfo[idx].valid = 1;
+    }
     uint32_t a = old + b->inc_lfo1 * (uint32_t)n;
     uint32_t d = e->lfo[idx].p2 + b->inc_lfo2 * (uint32_t)n;
     e->lfo[idx].p1 = a;
@@ -1107,13 +1162,7 @@ static lfo_values_t advance_lfo(fm1anx_engine_t *e, int idx, const block_p_t *b,
         float step = (float)b->inc_lfo1 * (4.f / 4294967296.f);
         e->lfo[idx].smooth += (e->lfo[idx].hold - e->lfo[idx].smooth) * (1.f - pow_n(1.f - step, n));
     }
-    const float unit = 1.f / 16777216.f;
-    lfo_values_t v;
-    v.l1 = lfo1_shape(b->lfo1_wave, (a >> 8) * unit, e->lfo[idx].hold, e->lfo[idx].smooth);
-    v.l2 = 1.f - 4.f * fabsf((d >> 8) * unit - 0.5f);
-    v.l2p = 1.f - 4.f * fabsf(((d + 0x40000000u) >> 8) * unit - 0.5f);
-    v.l2f = 1.f - 4.f * fabsf(((d << 2) >> 8) * unit - 0.5f);
-    return v;
+    return e->lfo[idx].sample;
 }
 static block_p_t g_bset[3];
 static block_p_t g_vb[FM1ANX_MAX_VOICES];        /* per voice (matrix key / velocity / random) */
@@ -1185,7 +1234,11 @@ static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *li
         const block_p_t b = *bp;
 
         /* pitch: portamento (log domain), layer detune, bend/tune */
-        v->glide_freq = v->glide_freq > 0.f ? exp2f(log2f(v->glide_freq) + (log2f(v->freq) - log2f(v->glide_freq)) * glide_k) : v->freq;
+        if (glide_k >= 1.f || v->glide_freq <= 0.f) v->glide_freq = v->freq;
+        else if (v->glide_freq != v->freq) {
+            float start = log2f(v->glide_freq);
+            v->glide_freq = exp2f(start + (log2f(v->freq) - start) * glide_k);
+        }
         /* Shared pitch control once per block. Unison detunes only VCO1
          * (including its sync master/slave), never the VCO2 FM source. */
         float base = v->glide_freq * c->tune_ratio;
@@ -1362,37 +1415,29 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
     c.tune_ratio = e->tune_semis == 0.f ? 1.f : semis(e->tune_semis);
     for (int idx = 0; idx < 3; idx++)
         if (!idx || need[idx]) c.mod[idx] = advance_lfo(e, idx, &bset[idx], n);
-    /* the sounding voices, split over the cores: the second core takes the effects (post) too, worth ~2 voices */
+    /* Two balanced banks (5 + 5 at full load), same summation even on
+     * worker refusal. Only the worker bank runs the pipelined FX job. */
     uint8_t list[FM1ANX_MAX_VOICES]; int cnt = 0;
     for (int vi = 0; vi < e->nvoices; vi++) if (e->voice[vi].aeg.stage != 0) list[cnt++] = (uint8_t)vi;
-    int two = 0, n1 = cnt;
-    if (e->run2) {
-        n1 = e->post ? (cnt + 3) / 2 : (cnt + 1) / 2;
-        if (n1 > cnt) n1 = cnt;
-        if (cnt - n1 > 0 || e->post) {
-            job_e = e; job_c = c; job_n = n; job_cnt = cnt - n1;
-            memcpy(job_list, list + n1, (size_t)job_cnt);
-            two = e->run2(voice_job, 0);
-        }
-        if (!two) n1 = cnt;
-    }
+    int n1 = (cnt + 1) / 2;
+    job_cnt = cnt - n1;
+    job_e = e; job_c = c; job_n = n;
+    memcpy(job_list, list + n1, (size_t)job_cnt);
+    int two = e->run2 && (job_cnt || e->post) && e->run2(voice_job, 0);
     render_voices(e, &c, list, n1, outl, outr, n, 1);
-    if (two) {
-        if (e->wait2() != 0) { job_cnt = cnt - n1; voice_job(0); }   /* the second core dropped it: here then */
-        for (int i = 0; i < n; i++) { outl[i] += job_l[i]; outr[i] += job_r[i]; }
-    } else if (e->post) e->post(e->post_ctx);
+    if (!two || e->wait2() != 0) voice_job(0);
     e->frame += (uint32_t)n;
     float g = e->out_gain * 3.f * e->vol;
     for (int i = 0; i < n; i++) {
-        outl[i] = fm1anx_dsp_knee(outl[i] * g, 0.6f, 1.f) * (1.f / 1.1f);
-        outr[i] = fm1anx_dsp_knee(outr[i] * g, 0.6f, 1.f) * (1.f / 1.1f);
+        outl[i] = fm1anx_dsp_knee(fm1anx_bus24(outl[i] * g) + fm1anx_bus24(job_l[i] * g), 0.6f, 1.f) * (1.f / 1.1f);
+        outr[i] = fm1anx_dsp_knee(fm1anx_bus24(outr[i] * g) + fm1anx_bus24(job_r[i] * g), 0.6f, 1.f) * (1.f / 1.1f);
     }
 }
 
 void fm1anx_render_stereo(fm1anx_engine_t *e, float *outl, float *outr, int n)
 {
     while (n > 0) {
-        int m = n < FM1ANX_BLOCK ? n : FM1ANX_BLOCK;
+        int m = fm1anx_control_span(e->frame, n);
         render_block(e, outl, outr, m);
         outl += m; outr += m; n -= m;
     }
@@ -1402,7 +1447,7 @@ void fm1anx_render(fm1anx_engine_t *e, float *out, int n)
 {
     float r[FM1ANX_BLOCK];
     while (n > 0) {
-        int m = n < FM1ANX_BLOCK ? n : FM1ANX_BLOCK;
+        int m = fm1anx_control_span(e->frame, n);
         render_block(e, out, r, m);
         for (int i = 0; i < m; i++) out[i] = 0.5f * (out[i] + r[i]);
         out += m; n -= m;

@@ -201,7 +201,7 @@ static int scale_vel(const fm1anx_perf_t *pf, int v, int played)
 
 static void fe_restart(fm1anx_perf_t *pf)
 {
-    pf->fe_time = pf->fe_pos = 0.0;
+    pf->fe_read = pf->fe_time = pf->fe_pos = 0.0;
     pf->fe_dir = 1; pf->fe_pass = pf->fe_done = pf->fe_wait = 0;
 }
 
@@ -647,7 +647,7 @@ static void apply_target(fm1anx_perf_t *pf, int t, float amount, float *tune, fl
 
 static float fe_value(const fm1anx_perf_t *pf, int t)
 {
-    float fp = (float)pf->fe_pos * 191.f; int i0 = (int)fp; float fr = fp - (float)i0; int i1 = i0 < 191 ? i0 + 1 : 191;
+    float fp = (float)pf->fe_read * 191.f; int i0 = (int)fp; float fr = fp - (float)i0; int i1 = i0 < 191 ? i0 + 1 : 191;
     const uint8_t *tr = pf->p->free_eg + 192 * t;
     return tr[i0] + (tr[i1] - tr[i0]) * fr;
 }
@@ -674,6 +674,7 @@ static void free_eg_advance(fm1anx_perf_t *pf, double delta)
     if (delta <= 0.0) return;
     double span = pf->fe_span;
     pf->fe_time += pf->fe_dir * delta;
+    int edge = pf->fe_time >= span || (pf->fe_dir < 0 && pf->fe_time <= fe_limit(pf));
     if (pf->fe_time >= span) {
         pf->fe_pass = 1;
         switch (pf->fe_loop) {
@@ -685,6 +686,7 @@ static void free_eg_advance(fm1anx_perf_t *pf, double delta)
         pf->fe_time = 2.0 * fe_limit(pf) - pf->fe_time; pf->fe_dir = 1;
     }
     pf->fe_pos = pf->fe_time / span;
+    if (edge) pf->fe_read = pf->fe_pos;
 }
 
 static void modulate(fm1anx_perf_t *pf)
@@ -843,7 +845,8 @@ static void dac_out(fm1anx_perf_t *pf, float *outl, float *outr, int m)
 void fm1anx_perf_mix(fm1anx_perf_t *pf, float *outl, float *outr, int n)
 {
     while (n > 0) {
-        int m = n < FM1ANX_BLOCK ? n : FM1ANX_BLOCK;
+        int m = fm1anx_control_span(pf->e->frame, n);
+        if (pf->e->frame % FM1ANX_BLOCK == 0) pf->fe_read = pf->fe_pos;
         if (pf->p) {
             /* Dispatch at the current sample. Split only at an event,
              * carrying fractional samples forward across steps. */

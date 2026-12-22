@@ -2070,6 +2070,9 @@ void app_splash(void)
     }
     cv_blit(0, 80);
     cv_begin(240, 24, C_BLACK);
+    cv_text(120 - text_w(&FONT_B, "DSP 2.0") / 2, 3, &FONT_B, "DSP 2.0", blue);
+    cv_blit(0, 148);
+    cv_begin(240, 24, C_BLACK);
     int x = 73;
     for (int i = 0; i < 9; i++) {
         for (int y = 0; y < 9; y++)

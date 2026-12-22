@@ -15,6 +15,15 @@
 #endif
 #define FM1ANX_BLOCK 32          /* control-rate block (samples) */
 
+/* Event splits must end on the same clock grid as uninterrupted audio. */
+static inline int fm1anx_control_span(uint32_t frame, int available)
+{
+    int left = FM1ANX_BLOCK - (int)(frame % FM1ANX_BLOCK);
+    return available < left ? available : left;
+}
+
+typedef struct { float l1, l2, l2p, l2f; } fm1anx_lfo_values_t;
+
 typedef struct {
     uint32_t phase, phase_m;     /* 32-bit DSP-style phase accumulators (VCO, sync master) */
     uint32_t previous_phase;     /* align EDGE sine with held polyBLEP output */
@@ -76,7 +85,7 @@ typedef struct {
     const an1x_voice_t *patch;
     float morph;                 /* 0 = scene 1, 1 = scene 2 */
     fm1anx_scene_t s;            /* blended scene, updated per block */
-    struct { uint32_t p1, p2; float hold, smooth; } lfo[3]; /* morph, layer 1, layer 2 */
+    struct { uint32_t p1, p2; float hold, smooth; fm1anx_lfo_values_t sample; int valid; } lfo[3]; /* morph, layer 1, layer 2 */
     uint32_t noise;
     uint32_t age, frame;
     int nvoices;

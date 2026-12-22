@@ -787,7 +787,9 @@ FM1ANX_HOT static void fx_loop(fm1anx_fx_t *fx, const float *inl, const float *i
     float du = 1.f / (float)n;
     for (int i = 0; i < n; i++) {
         float l, r, u = (float)i * du;
-        float xl = inl[i], xr = inr[i];
+        /* Independent transfer into the effects processor. Preserve the
+         * nominal drive level. Only the delay buffers use narrow storage. */
+        float xl = fm1anx_bus24(inl[i]), xr = fm1anx_bus24(inr[i]);
         if (s->var_wet > 0.f) {                       /* stereo drive inserts, shared mid for modulation effects */
             float w = s->var_wet, wl, wr;
             s->var_wet = 1.f; var_process(fx, xl, xr, &wl, &wr, u); s->var_wet = w;
@@ -815,7 +817,7 @@ FM1ANX_HOT static void fx_loop(fm1anx_fx_t *fx, const float *inl, const float *i
                 rl = fx->rev_mid[0]; rr = fx->rev_mid[1];
             } else { rl = fx->rev_out[0]; rr = fx->rev_out[1]; }
         }
-        /* output stage: soft saturation like the engine (DAC headroom) */
+        /* Digital return mix. PCM conversion belongs to the platform output. */
         outl[i] = fm1anx_dsp_knee(l + dl * s->dly_return + rl * s->rev_return * 3.f, 0.75f, 1.09f) * 0.92f;   /* clean below 0.75 */
         outr[i] = fm1anx_dsp_knee(r + dr * s->dly_return + rr * s->rev_return * 3.f, 0.75f, 1.09f) * 0.92f;
     }

@@ -5,6 +5,16 @@
 #define FM1ANX_DSP_H
 #include <stdint.h>
 
+/* Signed 24-bit internal transfer with three guard bits. This is a
+ * model of the digital bus, independent of the final PCM conversion. */
+static inline float fm1anx_bus24(float x)
+{
+    float y = x * 1048576.f;
+    if (y >= 8388607.f) return 8388607.f / 1048576.f;
+    if (y <= -8388608.f) return -8.f;
+    return (float)(int)(y + (y < 0.f ? -0.5f : 0.5f)) / 1048576.f;
+}
+
 static inline __attribute__((always_inline)) float fm1anx_dsp_sat(float x)
 {
     return x < -1.f ? -1.f : x > 1.f ? 1.f : x;

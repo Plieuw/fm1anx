@@ -366,8 +366,38 @@ static void pattern_clock(void)
     CHECK(fabs(PF.fe_pos - 0.25) < 1e-8, "four seconds remains four seconds");
 }
 
+static int mode, posts;
+static int worker(void (*fn)(uint32_t), uint32_t arg)
+{
+    if (mode == 1) fn(arg);
+    return mode != 2;
+}
+static int join_worker(void) { return mode == 3; }
+static void count_post(void *arg) { (void)arg; posts++; }
+
+static void test_banks(void)
+{
+    float ref[2][256], l[256], r[256];
+    CHECK(fm1anx_control_span(13, 32) == 19 && fm1anx_control_span(UINT32_MAX, 8) == 1, "control grid");
+    for (mode = 0; mode < 4; mode++) {
+        base_patch(); setup(); posts = 0;
+        if (mode) { E.run2 = worker; E.wait2 = join_worker; }
+        fm1anx_set_post(&E, count_post, 0);
+        for (int i = 0; i < 10; i++) fm1anx_note_on(&E, 42 + i, 110);
+        fm1anx_render_stereo(&E, l, r, 13);
+        float held = E.lfo[0].sample.l2;
+        fm1anx_render_stereo(&E, l + 13, r + 13, 19);
+        CHECK(E.lfo[0].sample.l2 == held, "gate split holds LFO");
+        fm1anx_render_stereo(&E, l + 32, r + 32, 224);
+        CHECK(posts == 9 && E.frame == 256, "FX job count %d", posts);
+        if (!mode) { memcpy(ref[0], l, sizeof l); memcpy(ref[1], r, sizeof r); }
+        else CHECK(!memcmp(ref[0], l, sizeof l) && !memcmp(ref[1], r, sizeof r), "bank fallback mode %d", mode);
+    }
+}
+
 int main(void)
 {
+    test_banks();
     pattern_clock();
     detuned_phase();
     dual_modulation();
