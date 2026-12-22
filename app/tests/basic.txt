@@ -1,6 +1,12 @@
 # fm1anx in the host simulator: python3 base/tools/build.py app --host, then
 #   app/build/host/fm1anx_host app/tests/basic.txt app/build/host
 wait 800
+# The custom wordmark and signature are separate from Home.
+splashshot startup.png
+expect splash_lit.0.79 0
+expect splash_lit.86.131 >2000
+expect splash_lit.144.191 0
+expect splash_lit.196.213 >200
 # start from INIT (one turn below A001), not the built-in A001
 spin PRESET -1
 wait 400

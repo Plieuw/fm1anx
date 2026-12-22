@@ -10,7 +10,8 @@
 #include "plat.h"
 
 #define APP_NAME "FM1ANX"
-#define APP_SPLASH_RGB RGB(255, 150, 40)
+#define APP_SPLASH
+void app_splash(void);
 #define APP_BLOCK 128u                   /* 2.9 ms at 44.1 kHz */
 #define APP_SR 44100.0f
 #define APP_TOUCH                        /* velocity and pressure from the keys (lib/touch.h) */

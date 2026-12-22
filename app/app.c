@@ -2009,6 +2009,55 @@ static void speak(void)                  /* a screen reader that has just starte
     ann_tick(plat_ms());
 }
 
+/* Hand-lettered FM1ANx. Each stroke is a trapezoid, in local pixel units.
+ * The existing band canvas is reused, no full-screen bitmap or extra font. */
+void app_splash(void)
+{
+    static const uint8_t strokes[][6] = { /* y0,y1, left/right at top and bottom */
+        {0,46, 0,11, 0,11}, {0,9, 10,34, 10,34}, {18,26, 10,30, 10,30},
+        {0,46, 37,47, 37,47}, {0,46, 72,82, 72,82},
+        {0,31, 45,50, 56,64}, {0,31, 69,74, 55,63},
+        {0,46, 99,105, 99,105}, {0,7, 99,101, 88,101}, {7,13, 88,100, 88,89},
+        {0,46, 123,130, 108,114}, {0,46, 127,133, 142,148},
+        {29,34, 116,140, 115,141},
+        {0,46, 152,158, 152,158}, {0,46, 176,182, 176,182},
+        {0,46, 153,159, 175,181},
+        {16,46, 186,193, 206,213}, {16,46, 206,213, 186,193}
+    };
+    static const uint8_t signature[][9] = { /* plieuwski */
+        {0,0,30,17,17,17,30,16,16}, {16,16,16,16,16,16,12}, {16,0,16,16,16,16,16},
+        {0,0,14,17,31,16,14}, {0,0,17,17,17,17,15}, {0,0,17,17,21,21,10},
+        {0,0,15,16,14,1,30}, {16,16,18,20,24,20,18}, {16,0,16,16,16,16,16}
+    };
+    const uint16_t ice = RGB(240,248,255), blue = RGB(87,182,255);
+    lcd_fill(0, 0, 240, 240, C_BLACK);
+    cv_begin(240, 64, C_BLACK);
+    for (unsigned i = 0; i < sizeof strokes / sizeof strokes[0]; i++) {
+        const uint8_t *s = strokes[i];
+        for (int y = s[0]; y < s[1]; y++) {
+            float t = (y + 0.5f - s[0]) / (s[1] - s[0]);
+            float x = 9.f + (46.f - y - 0.5f) * 0.2f;
+            float a = x + s[2] + t * (s[4] - s[2]);
+            float b = x + s[3] + t * (s[5] - s[3]);
+            uint16_t c = i < 7 ? ice : blue;
+            int l = (int)a, r = (int)b;
+            px_mix(l, y + 6, c, l + 1.f - a);
+            if (r > l + 1) cv_rect(l + 1, y + 6, r - l - 1, 1, c);
+            px_mix(r, y + 6, c, b - r);
+        }
+    }
+    cv_blit(0, 80);
+    cv_begin(240, 24, C_BLACK);
+    int x = 73;
+    for (int i = 0; i < 9; i++) {
+        for (int y = 0; y < 9; y++)
+            for (int k = 0; k < 5; k++)
+                if (signature[i][y] & (16 >> k)) cv_rect(x + k * 2, 4 + y * 2, 2, 2, TXT);
+        x += i == 1 ? 8 : i == 2 ? 6 : 13;
+    }
+    cv_blit(0, 192);
+}
+
 void app_ui_init(void)
 {
     touch_on(1);
