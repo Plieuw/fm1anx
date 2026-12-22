@@ -445,6 +445,24 @@ int main(void)
     fm1anx_fx_from_patch(&fx, &P);
     CHECK(fx.dly_tap[3] != fx.dly_tap[2] && fabsf(fx.s.dly_fb - 0.29f) < 1e-6f &&
           fx.dly_lp_k > 0 && fx.dly_hp_k > 0, "LR times, feedback and filters");
+    /* Push the LCR send above unity with EQ, then check that the
+     * internal guard bit retains proportional delayed amplitudes. */
+    fm1anx_fx_init(&fx, 44100.f);
+    fx.s.dly_return = 0.25f;
+    fx.s.dly_fb = fx.s.dly_clevel = 0.f;
+    fx.s.dly_ms[0] = 10.f;
+    fx.s.eq_g[2] = 12.f;
+    fm1anx_fx_apply(&fx);
+    float hot[32] = {0.5f};
+    float first = fx.eq[0][2].b0 * hot[0];
+    CHECK(first > 1.f && first < 2.f, "exercise delay headroom");
+    for (int b = 0; b < 512; b += 32) {
+        fm1anx_fx_process_stereo(&fx, hot, hot, L, R, 32);
+        hot[0] = 0.f;
+        int offset = (int)fx.dly_tap[0] - b;
+        if (offset >= 0 && offset < 32)
+            CHECK(fabsf(L[offset] - first * 0.25f * 0.92f) < 0.001f, "hot delay send");
+    }
     unison_pitch();
     hi_q_reso_attack();
     hi_q_reso();
@@ -578,6 +596,30 @@ int main(void)
     fm1anx_perf_note_off(&PF, 60);
     CHECK(active_voices() == 0, "no held tails above cap");
 
+    /* Simulate an overload callback every 128 frames while a legato
+     * Dual Unison sequence runs. Both sides must survive sustained load. */
+    base_patch();
+    P.common[0x0C] = FM1ANX_LAYER_DUAL_UNISON;
+    P.common[0x0E] = 32;
+    P.common[0x50] = P.common[0x51] = 1;
+    P.scene[0][AN1X_S_VOICE_MODE] = P.scene[1][AN1X_S_VOICE_MODE] = 2;
+    for (int i = 0; i < 16; ++i) {
+        P.seq[6+i] = 36 + (i % 3);
+        P.seq[38+i] = 80;
+    }
+    setup(); fm1anx_perf_note_on(&PF, 60, 100);
+    float energy = 0.f;
+    for (int b = 0; b < 1800; ++b) {
+        if (b % 4 == 3) fm1anx_shed(&E, 5);
+        fm1anx_perf_process(&PF, L, R, 32);
+        if (b >= 1200) for (int i = 0; i < 32; ++i) energy += L[i]*L[i] + R[i]*R[i];
+    }
+    int sides[2] = {0};
+    for (int i = 0; i < E.nvoices; ++i)
+        if (E.voice[i].gate && E.voice[i].aeg.stage && E.voice[i].layer >= 0)
+            sides[E.voice[i].layer]++;
+    CHECK(E.cap == 5 && sides[0] == 2 && sides[1] == 2 && energy > 0.1f,
+          "under load cap %d layers %d/%d energy %g", E.cap, sides[0], sides[1], energy);
     /* 6. dual: scene 1 + scene 2 layers; split: by note */
     base_patch(); P.common[0x0C] = 2; setup();
     fm1anx_perf_note_on(&PF, 60, 100); run(0.02);

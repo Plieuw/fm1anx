@@ -179,3 +179,27 @@ diffusion, a 0.9 impulse gave a decay extrapolated from 100 ms RMS windows
 (−3 to −23 dB relative to the strongest window after 100 ms) of about
 1.44 s before and 2.66 s after accounting for both decay multiplies.
 A sub-LSB deadband at allpass writes prevents a persistent rounding tail.
+
+## Uni-Bass overload and FX sends
+
+Host reproduction with ROM 007, MIDI 60 velocity 100, 44.1 kHz, eight
+seconds, 32-frame slices. Repeatedly call fm1anx_shed with floor 5 once
+per 128 frames to simulate a sustained warning from the audio callback.
+This is a stress test, not a measured device load. Without warnings the
+mono RMS was 0.408 in build 70 and 0.401 in build 71. Under simulated
+warnings build 71 fell to 0.066 with some steps almost silent. The
+first two seconds of left-channel FX input fell from 0.490 to 0.048 RMS.
+
+The allocator now fades only excess voices and counts survivors across
+all slots. It prefers released voices, then the more populated scene.
+A reused slot cannot inherit a pending fade. Under the same stress
+the new mono RMS was 0.199, with two voices per scene on new Dual
+Unison triggers. Normal load still measured 0.401.
+
+Post-EQ levels could exceed the signed delay store even when the synth
+bus itself was in range. Halve delay and reverb sends, restore gain at
+the returns, and keep the dry path, distortion drive, MASTER and DAC
+unchanged. In the first million 16-bit delay-line writes of the normal
+Uni-Bass run, over-range inputs fell from 970 to zero. This trades one
+bit of internal effect resolution for 6 dB of headroom. It is an FM1
+implementation choice, not a measurement of Yamaha's internal bus.

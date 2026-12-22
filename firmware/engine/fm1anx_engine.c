@@ -710,6 +710,9 @@ void fm1anx_set_spread(fm1anx_engine_t *e, float semitones, float width)
 static void voice_start(fm1anx_engine_t *e, fm1anx_voice_t *v, int note, int vel, int retrig,
                         int layer, float detune, float pan)
 {
+    /* A pending overload fade belongs to the previous allocation. A
+     * legato note can also land on a slot that has already faded out. */
+    v->kill = 0;
     v->vb_age = 0;                                   /* its own parameter set: derived at once */
     float target = note_hz((float)note);
     int glide = e->porta_on && e->porta_s > 0.f && e->last_hz > 0.f;
@@ -776,16 +779,36 @@ void fm1anx_set_patch(fm1anx_engine_t *e, const an1x_voice_t *patch)
 void fm1anx_shed(fm1anx_engine_t *e, int floor)
 {
     int cap = e->cap > 0 && e->cap < e->nvoices ? e->cap : e->nvoices;
-    if (cap > floor) e->cap = cap - 1;
-    fm1anx_voice_t *q = 0;                             /* the quietest sounding voice (released first) */
-    for (int i = 0; i < e->nvoices; i++) {
+    if (floor < 1) floor = 1;
+    if (cap > floor) --cap;
+    e->cap = cap;
+
+    /* Count actual work. Repeated CPU warnings used to kill another
+     * voice even after the stack was already below the budget. */
+    int count = 0, balance = 0;
+    for (int i = 0; i < e->nvoices; ++i) {
+        const fm1anx_voice_t *v = &e->voice[i];
+        if (!v->aeg.stage || v->kill) continue;
+        ++count;
+        if (v->gate) balance += v->layer == 0 ? 1 : v->layer == 1 ? -1 : 0;
+    }
+    if (count <= cap) return;
+
+    /* Fade one tail first, then the quietest voice from the larger
+     * scene. The cap limits future allocation, not physical slot IDs. */
+    fm1anx_voice_t *q = 0;
+    int larger = balance > 0 ? 0 : 1;
+    int best = 3;
+    for (int i = 0; i < e->nvoices; ++i) {
         fm1anx_voice_t *v = &e->voice[i];
-        if (v->aeg.stage == 0 || v->kill) continue;
-        if (!q || (!v->gate && q->gate) || (v->gate == q->gate && v->aeg.level < q->aeg.level)) q = v;
+        if (!v->aeg.stage || v->kill) continue;
+        int rank = !v->gate ? 0 : balance && v->layer != larger ? 2 : 1;
+        if (!q || rank < best || (rank == best && v->aeg.level < q->aeg.level)) {
+            q = v;
+            best = rank;
+        }
     }
     if (q) q->kill = 1;
-    for (int i = e->cap; i < e->nvoices; i++)          /* voices above the cap: released, they fade with their R */
-        if (e->voice[i].gate) { e->voice[i].gate = 0; if (e->voice[i].aeg.stage) e->voice[i].aeg.stage = 4; }
 }
 void fm1anx_set_morph(fm1anx_engine_t *e, float m) { e->morph = clampf(m, 0.f, 1.f); }
 
@@ -846,7 +869,11 @@ static stack_t_ note_stack(const fm1anx_engine_t *e, int note, int mono)
     return st;
 }
 
-static void release(fm1anx_voice_t *v) { v->gate = 0; v->aeg.stage = 4; v->feg.stage = 4; }
+static void release(fm1anx_voice_t *v)
+{
+    v->gate = 0;
+    if (v->aeg.stage) v->aeg.stage = v->feg.stage = 4;
+}
 
 /* Alternate and Random move the note as a whole (AN1x manual p.76). */
 static void pan_mode_apply(fm1anx_engine_t *e, stack_t_ *st)
@@ -878,7 +905,7 @@ void fm1anx_note_on(fm1anx_engine_t *e, int note, int vel)
         if (e->nheld < 16) e->held[e->nheld++] = (int8_t)note;
         int k = st.n < e->nvoices ? st.n : e->nvoices;
         for (int i = k; i < e->nvoices; i++) if (e->voice[i].gate) release(&e->voice[i]);
-        for (int i = 0; i < k; i++) voice_start(e, &e->voice[i], note, vel, !legato, st.layer[i], st.det[i], st.pan[i]);
+        for (int i = 0; i < k; i++) voice_start(e, &e->voice[i], note, vel, !legato || !e->voice[i].aeg.stage, st.layer[i], st.det[i], st.pan[i]);
         e->last_hz = note_hz((float)note);
         return;
     }
@@ -889,10 +916,17 @@ void fm1anx_note_on(fm1anx_engine_t *e, int note, int vel)
     for (int k = 0; k < st.n; k++) {
         fm1anx_voice_t *pick = 0;
         int cap = e->cap > 0 && e->cap < e->nvoices ? e->cap : e->nvoices;
-        for (int i = 0; i < cap; i++)                    /* free voice */
-            if (e->voice[i].aeg.stage == 0) { pick = &e->voice[i]; break; }
-        if (!pick) for (int i = 0; i < cap; i++) {      /* steal: released first, then oldest */
+        /* Survivors can occupy high slots after a balanced fade. Limit
+         * simultaneous allocations by count, not by their array index. */
+        int busy = 0;
+        for (int i = 0; i < e->nvoices; i++) {
+            if (e->voice[i].aeg.stage && !e->voice[i].kill) ++busy;
+            else if (!pick) pick = &e->voice[i];
+        }
+        if (busy >= cap) pick = 0;
+        if (!pick) for (int i = 0; i < e->nvoices; i++) {      /* steal: released first, then oldest */
             fm1anx_voice_t *v = &e->voice[i];
+            if (!v->aeg.stage || v->kill) continue;
             if (v->age == stack_age && v->gate) continue;   /* never steal from this same stack */
             if (!pick || (!v->gate && pick->gate) || (v->gate == pick->gate && v->age < pick->age)) pick = v;
         }

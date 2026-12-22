@@ -795,11 +795,17 @@ FM1ANX_HOT static void fx_loop(fm1anx_fx_t *fx, const float *inl, const float *i
         } else { l = xl; r = xr; }
         for (int b = 0; b < 3; b++) if (fx->eq_on[b]) { l = bq_run(&fx->eq[0][b], l); r = bq_run(&fx->eq[1][b], r); }
         float dl = 0, dr = 0, rl = 0, rr = 0;
-        if (s->dly_return > 0.f) dly_process(fx, l, r, &dl, &dr);
+        /* Leave one guard bit on the 16-bit delay and reverb sends.
+         * Restore their nominal gain at the returns. Keep the dry bus
+         * and the level into drive/amp simulation unchanged. */
+        if (s->dly_return > 0.f) {
+            dly_process(fx, l * 0.5f, r * 0.5f, &dl, &dr);
+            dl *= 2.f; dr *= 2.f;
+        }
         float rin = 0.5f * (l + r);
         if (s->serial) rin += 0.5f * (dl + dr) * s->dly_return;
         if (s->rev_return > 0.f) {                    /* at half rate: two samples in, one step, outputs interpolated */
-            fx->rev_in += rin * 0.25f;
+            fx->rev_in += rin * 0.125f;
             if ((fx->rev_ph ^= 1) == 0) {
                 float nl, nr;
                 rev_process(fx, fx->rev_in, &nl, &nr, u);
@@ -810,8 +816,8 @@ FM1ANX_HOT static void fx_loop(fm1anx_fx_t *fx, const float *inl, const float *i
             } else { rl = fx->rev_out[0]; rr = fx->rev_out[1]; }
         }
         /* output stage: soft saturation like the engine (DAC headroom) */
-        outl[i] = fm1anx_dsp_knee(l + dl * s->dly_return + rl * s->rev_return * 1.5f, 0.75f, 1.09f) * 0.92f;   /* clean below 0.75 */
-        outr[i] = fm1anx_dsp_knee(r + dr * s->dly_return + rr * s->rev_return * 1.5f, 0.75f, 1.09f) * 0.92f;
+        outl[i] = fm1anx_dsp_knee(l + dl * s->dly_return + rl * s->rev_return * 3.f, 0.75f, 1.09f) * 0.92f;   /* clean below 0.75 */
+        outr[i] = fm1anx_dsp_knee(r + dr * s->dly_return + rr * s->rev_return * 3.f, 0.75f, 1.09f) * 0.92f;
     }
 }
 
