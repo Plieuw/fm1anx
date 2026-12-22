@@ -83,6 +83,41 @@ static float silence_peak(double sec)
     return peak;
 }
 
+/* Factory 095 Hi Q Reso, scene 1. Isolate the original FEG sweep and
+ * amplitude settings. A static peak alone could be subsonic at cutoff 0. */
+static void hi_q_reso_attack(void)
+{
+    base_patch();
+    for (int sc = 0; sc < 2; sc++) {
+        uint8_t *s = P.scene[sc];
+        s[AN1X_S_VCO1_LEVEL] = 0;
+        s[AN1X_S_VCF_CUTOFF] = 0;
+        s[AN1X_S_RESONANCE] = 127;
+        s[AN1X_S_FEG_A] = 6; s[AN1X_S_FEG_D] = 54;
+        s[AN1X_S_FEG_S] = 0; s[AN1X_S_FEG_R] = 67;
+        s[AN1X_S_FEG_DEPTH + 1] = 84;
+        s[AN1X_S_AEG_D] = 0; s[AN1X_S_AEG_S] = 94; s[AN1X_S_AEG_R] = 53;
+        s[AN1X_S_VCA_VOLUME] = 127;
+    }
+    for (int sr = 44100; sr <= 48000; sr += 3900) {
+        fm1anx_init(&E, sr, 1);
+        fm1anx_perf_init(&PF, &E, 0, sr);
+        fm1anx_perf_set_patch(&PF, &P);
+        fm1anx_perf_note_on(&PF, 60, 100);
+        int rises = 0;
+        float last = 0.f;
+        for (int b = 0; b < sr / 20 / FM1ANX_BLOCK; b++) {
+            fm1anx_perf_process(&PF, L, R, FM1ANX_BLOCK);
+            for (int i = 0; i < FM1ANX_BLOCK; i++) {
+                if (last < 0.01f && L[i] >= 0.01f) rises++;
+                last = L[i];
+            }
+        }
+        printf("Hi Q Reso 095 attack %d: %d crossings in 50 ms\n", sr, rises);
+        CHECK(rises > 10, "missing audible factory resonance sweep");
+    }
+}
+
 /* Hi Q Reso regression model. No oscillator, ring, noise or VCA feedback.
  * Check sustained output after the attack, not just a startup click. */
 static void hi_q_reso(void)
@@ -208,6 +243,7 @@ int main(void)
         for (int i = 0; i < 32; i++) CHECK(R[i] == 0.f, "drive leaked right");
     }
     unison_pitch();
+    hi_q_reso_attack();
     hi_q_reso();
     silent_seq_retrigger();
     {   /* overload: the quietest voice fades in one block, the cap drops, held notes above it are released */
