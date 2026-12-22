@@ -191,6 +191,21 @@ static void test_hpf_passband(void)
     }
 }
 
+static void test_pitch_mod_depth(void)
+{
+    CHECK(pitch_mod_depth(0.f) == 0.f, "neutral pitch modulation");
+    CHECK(fabsf(pitch_mod_depth(4.f) - 0.04f) < 1e-5f, "fine vibrato");
+    float peak = pitch_mod_depth(15.f);
+    CHECK(peak > 0.24f && peak < 0.27f, "Stakka VCO2 peak %g", peak);
+    for (int i = 1; i <= 127; ++i) {
+        float v = pitch_mod_depth(i);
+        CHECK(v > pitch_mod_depth(i - 1) && pitch_mod_depth(-i) == -v,
+              "signed monotonic Pmod %d", i);
+        if (i >= 64) CHECK(fabsf(v - 96.f * i * i / 16129.f) < 0.00002f,
+                           "wide sweep %d", i);
+    }
+}
+
 static void test_alias_profile(void)
 {
     double saw = coherent_alias(0, 389, 0.5f, 0.f);
@@ -359,6 +374,7 @@ int main(void)
     bl_init();
     test_sync_waves();
     test_hpf_passband();
+    test_pitch_mod_depth();
     test_alias_profile();
     test_fm_edge_tap();
     test_routes();

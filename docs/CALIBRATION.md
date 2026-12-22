@@ -26,7 +26,7 @@ attack 0 / decay 127 / sustain 0 / release 0 for the decay sweeps; the attack sw
 | ring mod (VCO2 +7) | both oscillator fundamentals are as loud as the difference tone: the ring works on unipolar signals, (s1+1)(s2+1); −2.9 dB vs one saw | ring = (s1·s2 + s1 + s2) × 0.47 |
 | FM depth 9 → 63 (VCO2 +12 as modulator) | the strongest component climbs from 264 to 538 Hz before the spectrum turns chaotic: the modulator is unipolar, so depth also raises the carrier pitch; depth 9 barely changes anything | oscillator modulators unipolar (0..1); depth curve cubic (estimate until the value-to-time steps are known) |
 | aliasing (saw C4, narrow pulse, sync) | ~−60 dB alias products on a C4 saw, ~−43 dB on a narrow pulse, ~−12 dB at high sync | BLIT kernel half-width 4 (−61 dB on a C4 saw), naive sync reset |
-| LFO / pmod from Init | Init LFO1 (speed 88) cycles at ~1.7–1.9 Hz; pmod 64 swings several octaves | LFO power curve (88 → 1.9 Hz), pmod ±127 → ±8 octaves quadratic (estimates) |
+| LFO / pmod from Init | Init LFO1 (speed 88) cycles at ~1.7–1.9 Hz; pmod 64 swings several octaves | LFO power curve (88 → 1.9 Hz), pmod ±127 → ±8 octaves with a finer vibrato range (estimates) |
 | saw edge sweep (manual) | harmonic k falls as r^(k-1) (geometric) from saw to a pure sine (2nd harmonic −65 dB); the fundamental rises +8.8 dB towards the sine | closed-form smooth saw (sum r^(k-1) sin kφ / k) where band-limited, else the BLIT wave through 2 one-poles; fundamental gain table; edge 100 = −0.05 dB/harmonic, edge 0 = sine, exponential in between (estimate) |
 | saw + noise 127 | noise ~13 dB louder than the saw, near-Gaussian, peaks at the mixer ceiling, flat to 16 kHz | noise = sum of 4 uniforms, gain 2.9 at 127; mixer ceiling 8 (~14× saw rms) |
 | all of the above | absolute levels: saw −29 dB rms, ceiling ~−6 dB peak | output gain 0.077: renders now sit at the same level as the recordings (saw −29.3 dB, VCA feedback −8.7, self-oscillation ≈ −19 dB) |
@@ -105,3 +105,14 @@ gain moved from 0.58 to 0.95. Both filter state updates still run.
 Ice Pad C4 rose about 0.2 dB RMS and its 16–22 kHz share rose about 1.3 dB.
 These are host comparisons with build 67. The blend weights are estimates
 pending a matching hardware recording, not recovered chip coefficients.
+
+## Stakka 057 pitch modulation
+
+On MIDI 60 with velocity 100, both Dual scenes run independent LFO1
+rates. VCO2 has Pmod +15 and +4 respectively. In a 44.1 kHz host render
+the first oscillator pair is spaced about three semitones apart, outside
+the idle phase continuation window. VCO2 phase increments in scene 1
+gave 241.73–282.18 Hz in build 68 and 257.35–265.05 Hz after the change.
+Scene 2 moved from ±9.52 to ±4 cents. The new low-depth curve is an
+estimate pending a dry hardware reference. It applies to both VCOs in
+all voices. Magnitudes 64 through 127 retain their original excursion.

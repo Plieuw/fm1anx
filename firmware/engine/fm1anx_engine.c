@@ -239,6 +239,19 @@ static inline __attribute__((always_inline)) float rom_sine(uint32_t ph)
     return v * ((ph >> 31) ? -1.f / 32767.f : 1.f / 32767.f);
 }
 
+/* Signed LFO1 peak excursion in semitones. Estimate the fine range
+ * at one cent per step, capped by the previous curve near zero.
+ * Rejoin the wide sweep smoothly at the recorded +64 anchor. */
+static float pitch_mod_depth(float depth)
+{
+    float d = clampf(depth, -127.f, 127.f);
+    float pm = d / 127.f;
+    float wide = (pm < 0.f ? -pm * pm : pm * pm) * 96.f;
+    if (fabsf(d) >= 64.f || fabsf(wide) <= fabsf(d) * 0.01f) return wide;
+    float t = clampf((fabsf(d) - 4.f) / 60.f, 0.f, 1.f);
+    return d * 0.01f + (wide - d * 0.01f) * t * t * (3.f - 2.f * t);
+}
+
 static void vco_params(vco_p_t *p, const float *s, int base, float lvl)
 {
     p->wave      = (int)s[base + AN1X_VCO_WAVE];
@@ -247,8 +260,7 @@ static void vco_params(vco_p_t *p, const float *s, int base, float lvl)
     p->pw        = clampf(s[base + AN1X_VCO_PW] / 128.f, 0.002f, 0.998f); /* 64 = 50 %, extremes ~silent (recorded) */
     p->pwm_depth = bip(s[base + AN1X_VCO_PWM_DEPTH]) * 0.45f;
     p->pwm_src   = (int)s[base + AN1X_VCO_PWM_SRC];
-    float pm     = clampf(w2(s, base + AN1X_VCO_PMOD_MSB) - 128.f, -127.f, 127.f) / 127.f;   /* -127..+127 */
-    p->pmod      = (pm < 0.f ? -pm * pm : pm * pm) * 96.f;      /* +-127 -> +-8 oct (recorded: 64 swings octaves) */
+    p->pmod      = pitch_mod_depth(w2(s, base + AN1X_VCO_PMOD_MSB) - 128.f);
     p->level     = lvl > 0.f ? powf(lvl, fm1anx_lvl_exp) : 0.f;
 }
 
