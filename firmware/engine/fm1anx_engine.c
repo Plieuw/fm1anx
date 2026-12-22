@@ -557,7 +557,7 @@ static inline int32_t hz_inc(float hz, float isr)
  * LPF24 / LPF18: digital Moog ladder after Stilson & Smith (CCRMA, ICMC 1996):
  *   four one-pole sections  y = g(x + 0.3 x[n-1]) + (1 - 1.3 g) y   (pole + zero at -0.3),
  *   global feedback taken from the PREVIOUS output sample (no zero-delay solve),
- *   feedback soft-clipped at the calibrated loop ceiling,
+ *   feedback clamped at the calibrated loop ceiling,
  *   with passband compensation: the AN1x recordings keep the fundamental level at any resonance.
  * LPF12 / BPF / HPF12 / BEF: Chamberlin state-variable filter (1985), 2x oversampled,
  *   band state clipped for the same saturating-DSP edge.
@@ -565,7 +565,7 @@ static inline int32_t hz_inc(float hz, float isr)
 typedef struct { float g, k, f, q; } vcf_coef_t;
 
 /* one-pole g for the Stilson/Smith section y = g(x + 0.3x1) + (1 - 1.3g)y with exactly -3 dB at fc,
- * so the 4-pole ladder is -12 dB (and self-oscillates) at the nominal cutoff, as measured on the AN1x */
+ * so the 4-pole ladder is -12 dB at the nominal cutoff, as measured on the AN1x */
 static float ladder_g(float fc, float sr)
 {
     float x = fc / sr, xe = x < 0.272f ? x : 0.272f;
@@ -576,22 +576,34 @@ static float ladder_g(float fc, float sr)
     return clampf(g, 0.f, 0.87f);
 }
 
+static float ladder_curve(float res)
+{
+    static const float kd[5] = { -12.f, 0.f, 50.f, 90.f, 102.f }, kk[5] = { -0.32f, 0.45f, 2.8f, 3.87f, 4.15f };
+    float d = res * 102.f;
+    int i = 0; while (i < 3 && d > kd[i + 1]) i++;
+    return kk[i] + (kk[i + 1] - kk[i]) * clampf((d - kd[i]) / (kd[i + 1] - kd[i]), 0.f, 1.f);
+}
+
 static vcf_coef_t vcf_coefs(float fc, float res, float sr, int type)
 {
     vcf_coef_t c = {0};
     /* Each filter is its own DSP block. Compute only the active family's
-     * coefficients, leaving the measured transfer functions untouched. */
+     * coefficients. */
     if (type <= 1) {
         /* ladder feedback per displayed resonance (-12..+102), fitted to AN1x LPF24 recordings:
-         * 0 -> slight bump (+0.5 dB), +50 -> +13 dB, +90 -> ~+30 dB, +102 -> self-oscillation,
+         * 0 -> slight bump (+0.5 dB), +50 -> +13 dB, +90 -> ~+30 dB, +102 -> near oscillation,
          * -12 -> negative feedback, -12 dB point ~0.65 oct lower than at 0 */
-        static const float kd[5] = { -12.f, 0.f, 50.f, 90.f, 102.f }, kk[5] = { -0.32f, 0.45f, 2.8f, 3.87f, 4.15f };
-        float d = res * 102.f;
-        int i = 0; while (i < 3 && d > kd[i + 1]) i++;
-        c.k = kk[i] + (kk[i + 1] - kk[i]) * clampf((d - kd[i]) / (kd[i + 1] - kd[i]), 0.f, 1.f);
+        c.k = ladder_curve(res);
         /* resonance pulls the ladder frequency down: on the AN1x the res-0 cutoff sits ~0.8 oct above the
-         * res-102 self-oscillation pitch for the same setting */
+         * res-102 ringing pitch for the same setting */
         c.g = ladder_g(fc * exp2f(0.28f * (1.f - fmaxf(c.k, 0.f) * (1.f / 4.15f))), sr);
+        /* Leave a margin below the four-pole loop's unity-gain boundary.
+         * The extra sample of delay lowers that boundary at high cutoff. */
+        float limit = 3.985f + c.g * (0.45f - 1.16f * c.g);
+        /* Compress only the top of the measured curve. Avoid a dead zone
+         * at +100..102 and keep the original pitch compensation above. */
+        float start = fminf(3.87f, limit - 0.05f);
+        if (c.k > start) c.k = start + (c.k - start) * ((limit - start) / (4.15f - start));
         return c;
     }
     float rp = res > 0.f ? powf(res, 1.3f) : 0.f;
@@ -614,7 +626,7 @@ static inline __attribute__((always_inline)) float ladder_feedback(float x)
 static inline __attribute__((always_inline)) float vcf_tick(fm1anx_vcf_t *f, float x, const vcf_coef_t *c, int type)
 {
     if (type <= 1) {                                       /* ladder */
-        /* compensated; the feedback term saturates at the level that sets the self-oscillation (k 4.15 x 2), so at
+        /* compensated; the feedback term saturates at the old ceiling (k 4.15 x 2), so at
          * low resonance a full-level wave passes clean (the AN1x keeps a sine a sine) */
         float in = fm1anx_dsp_knee(x * (1.f + c->k) - ladder_feedback(c->k * f->y[3]), fm1anx_lad_k, fm1anx_lad_c);
         float a = 1.f - 1.3f * c->g;
@@ -1082,14 +1094,8 @@ static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *li
         float velf = 1.f + b.feg_vel * (vel - 1.f) * (b.feg_vel > 0 ? 1.f : -1.f);
         float oct = b.cutoff_oct + b.feg_oct * fegl * velf
                   + b.keytrk * ((float)v->note - 60.f) / 12.f + b.vcf_mod_oct * l1v;
-        float fc = clampf(exp2f(oct), 8.f, fminf(fm1anx_fc_max, sr * 0.45f));   /* AN1x top: self-osc at ~18 kHz */
+        float fc = clampf(exp2f(oct), 8.f, fminf(fm1anx_fc_max, sr * 0.45f));   /* AN1x top: resonant peak at ~18 kHz */
         vcf_coef_t vc = vcf_coefs(fc, b.res, sr, b.vcf_type);
-        /* A cleared ladder with no mixer input stays at exact zero forever.
-         * Seed only a gated, dormant ladder above the oscillation threshold.
-         * No continuous noise, no old voice state and no extra mixer source. */
-        if (v->gate && vc.k > 4.f && v->vcf.y[3] == 0.f && v->vcf.y[2] == 0.f &&
-            v->vcf.y[1] == 0.f && v->vcf.y[0] == 0.f)
-            v->vcf.y[3] = 0.0001f;
         if (live && v->age >= newest) {                       /* the screen's live values: the newest voice's */
             newest = v->age;
             e->live_age = v->age;
@@ -1137,7 +1143,15 @@ static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *li
             v->kill = 0; v->gate = 0; v->note = -1;
         } else if (!exact) da = (eg_block(&v->aeg, &b.aeg, n) - a) / (float)n;
         v->peg *= pow_n(1.f - b.peg_coef, n);
-        vloop_t L = { pp, b.noise > 0.f, b.ring > 0.f, b.v1.level, b.v2.level, b.feedback, b.ring, b.noise,
+        /* Provisional VCO1 bleed at the top two resonance settings.
+         * Factory 095 has zero mixer levels. Use the actual oscillator,
+         * never an impulse or free-running filter. Fade as other inputs rise. */
+        float drive = b.v1.level;
+        if (b.vcf_type <= 1 && b.res > 100.f / 102.f) {
+            float floor_gain = 0.03f * clampf((b.res * 102.f - 100.f) * 0.5f, 0.f, 1.f);
+            drive = fmaxf(drive, floor_gain - b.v2.level - b.ring - b.noise - b.feedback);
+        }
+        vloop_t L = { pp, b.noise > 0.f, b.ring > 0.f, drive, b.v2.level, b.feedback, b.ring, b.noise,
                       hpf_g, clampf((b.feedback - 0.6f) * 2.5f, 0.f, 1.f), vc, b.vcf_type, vca_gain, b.volume, gl, gr, a, da, fm1anx_mix_k, fm1anx_mix_c, exact, b.aeg };
         FM1ANX_FAR(voice_loop)(v, &L, outl, outr, n);
         if (v->aeg.stage == 0) { v->note = -1; v->gate = 0; }

@@ -106,8 +106,22 @@ static void test_fm_edge_tap(void)
     const float d[] = {-12.f, 0.f, 50.f, 90.f, 102.f};
     const float k[] = {-0.32f, 0.45f, 2.8f, 3.87f, 4.15f};
     for (int i = 0; i < 5; i++)
-        CHECK(fabsf(vcf_coefs(900.f, d[i] / 102.f, 44100.f, 0).k - k[i]) < 1e-5f,
+        CHECK(fabsf(ladder_curve(d[i] / 102.f) - k[i]) < 1e-5f,
               "measured resonance point %d", i);
+    for (int type = 0; type <= 1; type++) {
+        for (int hz = 250; hz <= 16000; hz *= 2) {
+            vcf_coef_t c = vcf_coefs((float)hz, 1.f, 44100.f, type);
+            fm1anx_vcf_t v = {0};
+            CHECK(vcf_tick(&v, 0.f, &c, type) == 0.f, "no autonomous start");
+            float early = 0.f, late = 0.f;
+            for (int i = 0; i < 88200; i++) {
+                float out = fabsf(vcf_tick(&v, i == 0 ? 1.f : 0.f, &c, type));
+                if (i < 1024) early = fmaxf(early, out);
+                if (i >= 87176) late = fmaxf(late, out);
+            }
+            CHECK(early > 0.f && late < early * 0.1f, "ringdown %d Hz %g -> %g", hz, early, late);
+        }
+    }
     CHECK(ladder_feedback(5.f) == 5.f && ladder_feedback(-5.f) == -5.f, "ladder preserves small signals");
     CHECK(ladder_feedback(8.3f) == 8.3f && ladder_feedback(12.f) == 8.3f &&
           ladder_feedback(-12.f) == -8.3f, "original ladder feedback clamp");

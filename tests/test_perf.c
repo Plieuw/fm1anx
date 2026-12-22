@@ -118,7 +118,7 @@ static void hi_q_reso_attack(void)
     }
 }
 
-/* Hi Q Reso regression model. No oscillator, ring, noise or VCA feedback.
+/* Hi Q Reso regression model. All source faders at zero, driven only by VCO1 bleed.
  * Check sustained output after the attack, not just a startup click. */
 static void hi_q_reso(void)
 {
@@ -139,7 +139,7 @@ static void hi_q_reso(void)
             run(0.35);
             float peak = silence_peak(0.1);
             printf("Hi Q Reso model LPF%d %d hit %d peak %.6f\n", type ? 18 : 24, sr, hit, peak);
-            CHECK(peak > 0.03f && peak < 0.2f, "ladder must self-start and stay bounded");
+            CHECK(peak > 0.001f && peak < 0.02f, "weak VCO drive must stay audible and bounded");
             fm1anx_perf_note_off(&PF, 60);
             run(0.6);
             CHECK(silence_peak(0.1) < 3e-5f, "resonance must stop after release");
