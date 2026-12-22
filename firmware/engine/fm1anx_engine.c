@@ -605,16 +605,10 @@ static vcf_coef_t vcf_coefs(float fc, float res, float sr, int type)
     return c;
 }
 
-/* OpenAM describes a unity-slope soft clipper in the VOP3 ladder.
- * Quadratic shoulder approximates its knee without ROM or a per-sample
- * divide. Keep the existing 8.3 feedback ceiling and small-signal gain. */
+/* Original measured ladder curve and feedback ceiling (pre-build 59). */
 static inline __attribute__((always_inline)) float ladder_feedback(float x)
 {
-    float a = fabsf(x);
-    if (a <= 7.3f) return x;
-    float t = a < 9.3f ? 9.3f - a : 0.f;
-    float y = 8.3f - 0.25f * t * t;
-    return x < 0.f ? -y : y;
+    return clampf(x, -8.3f, 8.3f);
 }
 
 static inline __attribute__((always_inline)) float vcf_tick(fm1anx_vcf_t *f, float x, const vcf_coef_t *c, int type)
@@ -1090,6 +1084,12 @@ static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *li
                   + b.keytrk * ((float)v->note - 60.f) / 12.f + b.vcf_mod_oct * l1v;
         float fc = clampf(exp2f(oct), 8.f, fminf(fm1anx_fc_max, sr * 0.45f));   /* AN1x top: self-osc at ~18 kHz */
         vcf_coef_t vc = vcf_coefs(fc, b.res, sr, b.vcf_type);
+        /* A cleared ladder with no mixer input stays at exact zero forever.
+         * Seed only a gated, dormant ladder above the oscillation threshold.
+         * No continuous noise, no old voice state and no extra mixer source. */
+        if (v->gate && vc.k > 4.f && v->vcf.y[3] == 0.f && v->vcf.y[2] == 0.f &&
+            v->vcf.y[1] == 0.f && v->vcf.y[0] == 0.f)
+            v->vcf.y[3] = 0.0001f;
         if (live && v->age >= newest) {                       /* the screen's live values: the newest voice's */
             newest = v->age;
             e->live_age = v->age;

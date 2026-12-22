@@ -83,6 +83,35 @@ static float silence_peak(double sec)
     return peak;
 }
 
+/* Hi Q Reso regression model. No oscillator, ring, noise or VCA feedback.
+ * Check sustained output after the attack, not just a startup click. */
+static void hi_q_reso(void)
+{
+    for (int type = 0; type <= 1; type++) for (int sr = 44100; sr <= 48000; sr += 3900) {
+        base_patch();
+        for (int sc = 0; sc < 2; sc++) {
+            uint8_t *s = P.scene[sc];
+            s[AN1X_S_VCO1_LEVEL] = 0;
+            s[AN1X_S_VCF_TYPE] = type;
+            s[AN1X_S_VCF_CUTOFF] = 80;
+            s[AN1X_S_RESONANCE] = 127;
+        }
+        fm1anx_init(&E, sr, 1);
+        fm1anx_perf_init(&PF, &E, 0, sr);
+        fm1anx_perf_set_patch(&PF, &P);
+        for (int hit = 0; hit < 2; hit++) {
+            fm1anx_perf_note_on(&PF, 60, 100);
+            run(0.35);
+            float peak = silence_peak(0.1);
+            printf("Hi Q Reso model LPF%d %d hit %d peak %.6f\n", type ? 18 : 24, sr, hit, peak);
+            CHECK(peak > 0.03f && peak < 0.2f, "ladder must self-start and stay bounded");
+            fm1anx_perf_note_off(&PF, 60);
+            run(0.6);
+            CHECK(silence_peak(0.1) < 3e-5f, "resonance must stop after release");
+        }
+    }
+}
+
 /* A released filter stops ticking. Reusing the voice must not replay its
  * stale state when a muted sequencer note starts. Test single and mono
  * unison stacks; the only allowed residual is the existing DAC hiss. */
@@ -179,6 +208,7 @@ int main(void)
         for (int i = 0; i < 32; i++) CHECK(R[i] == 0.f, "drive leaked right");
     }
     unison_pitch();
+    hi_q_reso();
     silent_seq_retrigger();
     {   /* overload: the quietest voice fades in one block, the cap drops, held notes above it are released */
         an1x_voice_init(&P); setup();
