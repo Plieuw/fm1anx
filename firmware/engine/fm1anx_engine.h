@@ -51,6 +51,7 @@ typedef struct {
     uint32_t age;
     float    freq, glide_freq;   /* target pitch, current (portamento) pitch */
     int8_t   layer;              /* -1 follows the morph, 0 = scene 1, 1 = scene 2 (dual / split) */
+    float    stack_trim, stack_target;  /* post-feedback gain for reduced Dual Unison */
     float    vco1_ratio, pan;    /* cached VCO1 multiplier, normalized stereo position */
     float    detune_pos;         /* fraction of total VCO1 spread (-0.5..0.5) */
     float    rnd;                /* per-note random value -1..1 (matrix "key random") */

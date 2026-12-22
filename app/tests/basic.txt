@@ -5,7 +5,10 @@ wait 800
 splashshot startup.png
 expect splash_lit.0.79 0
 expect splash_lit.86.131 >2000
-expect splash_lit.144.191 0
+# DSP version occupies rows 148..171, leaving space above the signature.
+expect splash_lit.144.147 0
+expect splash_lit.148.171 >250
+expect splash_lit.172.191 0
 expect splash_lit.196.213 >200
 # start from INIT (one turn below A001), not the built-in A001
 spin PRESET -1

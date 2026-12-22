@@ -748,11 +748,21 @@ void fm1anx_set_spread(fm1anx_engine_t *e, float semitones, float width)
         if (e->voice[i].aeg.stage) tune_stack_voice(&e->voice[i], semitones);
 }
 
+static int mode_of(const fm1anx_engine_t *e);
+
 static void voice_start(fm1anx_engine_t *e, fm1anx_voice_t *v, int note, int vel, int retrig,
                         int layer, float detune, float pan)
 {
     /* A pending overload fade belongs to the previous allocation. A
      * legato note can also land on a slot that has already faded out. */
+    /* Approximate equal power when overload forces both mono banks
+     * below five voices. Cap at +4 dB even for a single survivor. */
+    static const float power[6] = {1.f, 1.581139f, 1.581139f, 1.290994f, 1.118034f, 1.f};
+    v->stack_target = 1.f;
+    if (e->layer_mode == FM1ANX_LAYER_DUAL_UNISON && e->layer_only < 0 &&
+        e->cap >= 2 && e->cap < e->nvoices && e->cap < 10 && mode_of(e) != 0)
+        v->stack_target = power[e->cap / 2];
+    if (!v->aeg.stage) v->stack_trim = v->stack_target;
     v->kill = 0;
     v->vb_age = 0;                                   /* its own parameter set: derived at once */
     float target = note_hz((float)note);
@@ -1286,6 +1296,9 @@ static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *li
         float amp_vel = 1.f - (b.aeg_vel > 0 ? b.aeg_vel * (1.f - vel) : 0.f);
         float vca_gain = amp_vel * am_gain(b.vca_mod, l1v);
         float th = (clampf(v->pan * e->layer_pan + e->pan_s, -1.f, 1.f) + 1.f) * (PI_F * 0.25f);
+        /* Slew level changes over about 5 ms, outside the feedback path. */
+        if (v->stack_trim != v->stack_target)
+            v->stack_trim += clampf(v->stack_target - v->stack_trim, -200.f * n * isr, 200.f * n * isr);
         float gl = cosf(th) * 1.41421356f, gr = sinf(th) * 1.41421356f;
 
         wave_desc_t w1 = wave_desc(b.v1.wave, pw1), w2 = wave_desc(b.v2.wave, pw2);
@@ -1342,7 +1355,7 @@ static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *li
             drive = fmaxf(drive, floor_gain - b.v2.level - b.ring - b.noise - b.feedback);
         }
         vloop_t L = { pp, b.noise > 0.f, b.ring > 0.f, drive, b.v2.level, b.feedback, b.ring, b.noise,
-                      hpf_g, clampf((b.feedback - 0.6f) * 2.5f, 0.f, 1.f), vc, b.vcf_type, vca_gain, b.volume, gl, gr, a, da, fm1anx_mix_k, fm1anx_mix_c, exact, b.aeg };
+                      hpf_g, clampf((b.feedback - 0.6f) * 2.5f, 0.f, 1.f), vc, b.vcf_type, vca_gain, b.volume * v->stack_trim, gl, gr, a, da, fm1anx_mix_k, fm1anx_mix_c, exact, b.aeg };
         FM1ANX_FAR(voice_loop)(v, &L, outl, outr, n);
         if (v->aeg.stage == 0) { v->note = -1; v->gate = 0; }
         /* denormal guard (see fm1anx_fx.c) */

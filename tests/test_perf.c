@@ -609,6 +609,7 @@ int main(void)
     base_patch(); P.common[0x0C] = 3; P.scene[0][AN1X_S_VOICE_MODE] = P.scene[1][AN1X_S_VOICE_MODE] = 1; setup();
     fm1anx_perf_note_on(&PF, 60, 100); run(0.05);
     CHECK(active_voices() == 10, "mono dual unison voices %d", active_voices());
+    CHECK(E.voice[0].stack_trim == 1.f, "full stack unity gain");
 
     for (int cap = 9; cap >= 5; cap--) {
         E.cap = cap;
@@ -650,6 +651,8 @@ int main(void)
             sides[E.voice[i].layer]++;
     CHECK(E.cap == 5 && sides[0] == 2 && sides[1] == 2 && energy > 0.1f,
           "under load cap %d layers %d/%d energy %g", E.cap, sides[0], sides[1], energy);
+    CHECK(E.voice[0].stack_trim > 1.57f && E.voice[0].stack_trim < 1.59f &&
+          E.voice[0].stack_trim == E.voice[3].stack_trim, "balanced reduced-stack power");
     /* 6. dual: scene 1 + scene 2 layers; split: by note */
     base_patch(); P.common[0x0C] = 2; setup();
     fm1anx_perf_note_on(&PF, 60, 100); run(0.02);
