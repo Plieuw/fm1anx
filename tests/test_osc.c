@@ -314,8 +314,29 @@ static void test_routes(void)
     }
 }
 
+static void test_edge_phase(void)
+{
+    pair_p_t p = {0};
+    fm1anx_osc_t a = {0}, b = {0};
+    uint32_t sub = 0, old_a = 0, old_b = 0;
+    p.w1 = p.w2 = wave_desc(0, 0.5f);
+    p.ed1.lp = p.ed2.lp = p.ed1.sg = p.ed2.sg = p.ed1.sw = p.ed2.sw = 1.f;
+    p.sync = 1; p.incm = 0x12000000;
+    for (int i = 0; i < 100; i++) {
+        float x, z;
+        p.inc1 = 0x20000000 + i * 8192; p.inc2 = 0x10000000 - i * 8192;
+        p.inv1 = 1.f / p.inc1; p.inv2 = 1.f / p.inc2;
+        uint32_t pa = a.phase, pb = b.phase;
+        osc_pair(&p, &a, &b, &sub, &x, &z);
+        CHECK(fabsf(x - rom_sine(old_a)) < 1e-6f && fabsf(z - rom_sine(old_b)) < 1e-6f,
+              "EDGE must use the held phase at sample %d", i);
+        old_a = pa; old_b = pb;
+    }
+}
+
 int main(void)
 {
+    test_edge_phase();
     bl_init();
     test_sync_waves();
     test_alias_profile();

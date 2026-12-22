@@ -259,8 +259,36 @@ static void dual_modulation(void)
     CHECK(PF.dac.rng != rng, "DAC only runs at final output");
 }
 
+static void detuned_phase(void)
+{
+    base_patch();
+    P.scene[0][AN1X_S_VCO2+AN1X_VCO_FINE] = 67;
+    P.scene[0][AN1X_S_VCO2_LEVEL] = 100;
+    P.scene[0][AN1X_S_AEG_R] = 0;
+    fm1anx_init(&E, 44100.f, 1); fm1anx_perf_init(&PF, &E, 0, 44100.f);
+    fm1anx_perf_set_patch(&PF, &P);
+    fm1anx_perf_note_on(&PF, 69, 100);
+    run(0.1);
+    fm1anx_perf_note_off(&PF, 69);
+    run(0.2);
+    fm1anx_voice_t *v = &E.voice[0];
+    CHECK(!v->aeg.stage && v->last_inc1 && v->last_inc2, "detuned voice entered idle");
+    uint32_t elapsed = E.frame - v->end_frame + 32u;
+    uint32_t a = v->o1.phase + elapsed * v->last_inc1;
+    uint32_t b = v->o2.phase + elapsed * v->last_inc2;
+    fm1anx_perf_note_on(&PF, 69, 100);
+    fm1anx_perf_mix(&PF, L, R, 32);
+    CHECK(v->o1.phase == a && v->o2.phase == b && a != b, "idle detuned pair keeps its beat");
+    P.scene[0][AN1X_S_FEG_DEPTH] = 0;
+    P.scene[0][AN1X_S_FEG_DEPTH+1] = 127;
+    fm1anx_perf_mix(&PF, L, R, 32);
+    float depth = E.s.v[AN1X_S_FEG_DEPTH]*128.f + E.s.v[AN1X_S_FEG_DEPTH+1];
+    CHECK(fabsf(depth - 127.7f) < 0.001f, "smooth two-byte FEG across 128/127");
+}
+
 int main(void)
 {
+    detuned_phase();
     dual_modulation();
     /* At 44.1 kHz a sixteenth takes 5512.5 frames. Neither the next
      * trigger nor the current gate may fire a render block early. */

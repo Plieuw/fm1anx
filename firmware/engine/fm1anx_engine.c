@@ -526,10 +526,15 @@ static inline void fm_route(pair_p_t *p, int alg)
 
 static inline __attribute__((always_inline)) void osc_pair(const pair_p_t *p, fm1anx_osc_t *o1, fm1anx_osc_t *o2, uint32_t *subph, float *s1o, float *s2o)
 {
+    /* Read the phase that produced p2, including past sync wraps and FM.
+     * Subtracting twice the current increment would only work at fixed pitch. */
+    uint32_t ph1 = o1->previous_phase, ph2 = o2->previous_phase;
+    o1->previous_phase = o1->phase;
+    o2->previous_phase = o2->phase;
     float s2 = osc_tick(o2, &p->w2, p->inc2, p->inv2, 0);
     if (p->ed2.lp < 1.f) { o2->lp += (s2 - o2->lp) * p->ed2.lp; o2->lp2 += (o2->lp - o2->lp2) * p->ed2.lp; s2 = o2->lp2; }
     s2 *= p->ed2.g;
-    if (p->ed2.sw > 0.f) s2 += (rom_sine(o2->phase + p->ed2.ph) * p->ed2.sg - s2) * p->ed2.sw;
+    if (p->ed2.sw > 0.f) s2 += (rom_sine(ph2 + p->ed2.ph) * p->ed2.sg - s2) * p->ed2.sw;
     /* FM modulator (source 2): VCO2, VCO1 (self), VCO1 sub-octave, or a slow source. Oscillator modulators are
      * unipolar (0..1) on the AN1x: FM depth also raises the carrier pitch (recorded: 264 -> 538 Hz over a sweep) */
     float fmod;
@@ -552,7 +557,7 @@ static inline __attribute__((always_inline)) void osc_pair(const pair_p_t *p, fm
     float s1 = osc_tick(o1, &p->w1, i1, in1, p->sync ? im : 0);
     if (p->ed1.lp < 1.f) { o1->lp += (s1 - o1->lp) * p->ed1.lp; o1->lp2 += (o1->lp - o1->lp2) * p->ed1.lp; s1 = o1->lp2; }
     s1 *= p->ed1.g;
-    if (p->ed1.sw > 0.f) s1 += (rom_sine(o1->phase + p->ed1.ph) * p->ed1.sg - s1) * p->ed1.sw;
+    if (p->ed1.sw > 0.f) s1 += (rom_sine(ph1 + p->ed1.ph) * p->ed1.sg - s1) * p->ed1.sw;
     o2->last = s2; o1->prior = o1->last; o1->last = s1;
     *s1o = s1; *s2o = s2;
 }
@@ -699,6 +704,13 @@ static void voice_start(fm1anx_engine_t *e, fm1anx_voice_t *v, int note, int vel
             e->lfo[layer + 1].p1 = 0;
         v->aeg.stage = 1; v->feg.stage = 1; v->peg = 1.f;
         if (v->aeg.level < 1e-4f) {
+            /* Approximate free-running detuned VCOs while idle, without
+             * rendering a silent voice. Carry only phase, never audio state. */
+            if (!v->o1.fresh) {
+                uint32_t idle = e->frame - v->end_frame;
+                v->coast1 = v->o1.phase + idle * v->last_inc1;
+                v->coast2 = v->o2.phase + idle * v->last_inc2;
+            }
             memset(&v->o1, 0, sizeof v->o1); memset(&v->o2, 0, sizeof v->o2);
             v->subph = 0u;   /* VCO1s starts with VCO1 on a cold attack */
             v->o1.fresh = v->o2.fresh = 1; v->cz1 = v->cz2 = 0.f; v->vb_age = 0;   /* the held sample from the wave at the phase */
@@ -729,7 +741,12 @@ void fm1anx_init(fm1anx_engine_t *e, float sample_rate, int voices)
     e->layer_only = -1;
 }
 
-void fm1anx_set_patch(fm1anx_engine_t *e, const an1x_voice_t *patch) { e->patch = patch; e->cap = e->nvoices; }
+void fm1anx_set_patch(fm1anx_engine_t *e, const an1x_voice_t *patch)
+{
+    e->patch = patch; e->cap = e->nvoices;
+    for (int i = 0; i < e->nvoices; i++)
+        e->voice[i].last_inc1 = e->voice[i].last_inc2 = 0;
+}
 
 void fm1anx_shed(fm1anx_engine_t *e, int floor)
 {
@@ -909,6 +926,15 @@ static void slew(fm1anx_engine_t *e, int set, float *v, float k)
 {
     float *sm = e->sm[set];
     if (!e->sm_on[set]) { for (int i = 0; i < SCN_USED; i++) sm[i] = v[i]; e->sm_on[set] = 1; return; }
+    /* Treat each two-byte continuous target as one number. The low
+     * byte can include a signed matrix offset. Preserve that carry. */
+    for (unsigned j = 0; j < sizeof k_lsb2; j++) {
+        int i = k_lsb2[j];
+        float from = w2(sm, i - 1), to = w2(v, i - 1);
+        if (to == from) continue;
+        float value = fabsf(to - from) < 0.0001f ? to : from + (to - from) * k;
+        v[i] = value - v[i - 1] * 128.f;
+    }
     for (int i = 0; i < SCN_USED; i++)
         if (k_slew[i]) { sm[i] += (v[i] - sm[i]) * k; v[i] = sm[i]; } else sm[i] = v[i];
 }
@@ -1154,6 +1180,17 @@ static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *li
         int32_t inc1 = hz_inc(f1 * sync_mul, isr), inc2 = hz_inc(f2, isr), incm = hz_inc(fm_master, isr);
         float fm_k = fm_amt * (float)(b.fm_src2 == 0 ? inc2 : inc1);   /* DX-style index: dev = I * f_mod */
         float sub_inc = (float)inc1 * 0.5f;
+        /* Leave synced, FM and phase-locked pairs on their original start.
+         * Unsigned multiplication wraps exactly like the phase accumulators. */
+        int drift = !b.alg && b.fm_depth == 0.f && inc1 != inc2 &&
+                    fabsf(f1 - f2) < 0.1f * f1;
+        if (v->o1.fresh && drift && v->last_inc1 && v->last_inc2) {
+            v->o1.previous_phase = v->o1.phase = v->coast1;
+            v->o2.previous_phase = v->o2.phase = v->coast2;
+        }
+        v->last_inc1 = drift ? (uint32_t)inc1 : 0;
+        v->last_inc2 = drift ? (uint32_t)inc2 : 0;
+        v->end_frame = e->frame + (uint32_t)n;
         if (ed1.sw > 0.f) ed1.sg *= wave_fund(&w1);      /* the sine end at this wave's own fundamental */
         if (ed2.sw > 0.f) ed2.sg *= wave_fund(&w2);
         if (v->o1.fresh) { v->o1.prev = v->o1.p2 = wave_value(&w1, v->o1.phase); v->o1.nxt = 0.f; v->o1.fresh = 0; }
@@ -1284,6 +1321,7 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
         if (e->wait2() != 0) { job_cnt = cnt - n1; voice_job(0); }   /* the second core dropped it: here then */
         for (int i = 0; i < n; i++) { outl[i] += job_l[i]; outr[i] += job_r[i]; }
     } else if (e->post) e->post(e->post_ctx);
+    e->frame += (uint32_t)n;
     float g = e->out_gain * 3.f * e->vol;
     for (int i = 0; i < n; i++) {
         outl[i] = fm1anx_dsp_knee(outl[i] * g, 0.6f, 1.f) * (1.f / 1.1f);

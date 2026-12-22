@@ -17,6 +17,7 @@
 
 typedef struct {
     uint32_t phase, phase_m;     /* 32-bit DSP-style phase accumulators (VCO, sync master) */
+    uint32_t previous_phase;     /* align EDGE sine with held polyBLEP output */
     float prev, p2, nxt;         /* polyBLEP (4 point, cubic B-spline): the two samples before (two samples delay),
                                     the correction waiting for the next one */
     float lp, lp2;               /* edge filter state (2 one-poles) */
@@ -45,6 +46,7 @@ typedef struct {
     float    detune_pos;         /* fraction of total VCO1 spread (-0.5..0.5) */
     float    rnd;                /* per-note random value -1..1 (matrix "key random") */
     float    lfo_t;              /* seconds since note-on (LFO1 delay) */
+    uint32_t end_frame, coast1, coast2, last_inc1, last_inc2;
     uint32_t subph;              /* VCO1 sub-octave phase (FM source "VCO1-sub") */
     float    peg;                /* pitch EG level (1 -> 0) */
     fm1anx_osc_t o1, o2;
@@ -76,7 +78,7 @@ typedef struct {
     fm1anx_scene_t s;            /* blended scene, updated per block */
     struct { uint32_t p1, p2; float hold, smooth; } lfo[3]; /* morph, layer 1, layer 2 */
     uint32_t noise;
-    uint32_t age;
+    uint32_t age, frame;
     int nvoices;
     int cap;                     /* voices new notes may take (an overload lowers it; the rest fade out) */
     fm1anx_voice_t voice[FM1ANX_MAX_VOICES];

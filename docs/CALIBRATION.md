@@ -60,3 +60,31 @@ The [AN1x service manual](https://analogpolyphonic.com/public/files/yamaha-an1x-
 - Sync VCO1 codes 2/3/4 select Inner 1/2/3. Their new PW response moves the internal edge about its old centre position. The shapes remain estimates. An old FM1-specific sync code 4 now means Inner 3. No sample or patch-name switch is used.
 - Synthetic A4, Detune 10, VCO2 Fine +3 cents at 44.1 kHz: VCO1 438.098 and 441.910 Hz, VCO2 440.763 Hz in both voices. Plain Dual with identical scenes gives 440 and 440.763 Hz in each scene. The same test runs at 48 kHz. At max MASTER the 128-preset test has 12810 channel samples above the output knee vs 7357 before, with unchanged bounded peak 0.987577. Reese is 2.7 dB louder in the test. No global gain change.
 - User references (44.1 kHz mono). Acid2 C3 over 0–5 s has peaks near 127.5 and 132.2 Hz and near 256.6, 261.3 and 265.9 Hz. Alan (multiple C notes) has peaks near 93.4, 98 and 102.3 Hz over 14–20 s. These repeated spacings may include modulation or effects. We All Die, Chemical and Plastik also contain moving spectral peaks. None establishes a universal beat frequency, chip bit depth, or fixed drift amount. Confirm with isolated dry VCO pairs and repeat notes before changing these.
+
+## Demo comparison and timing (builds 65–66)
+
+Local test material only. Match the four mono recordings to the 1.04 ROM demo
+events, extra voices and user patterns with tools/an1x_extract.py. Use
+tests/song.c at 384 ticks/s and 44.1 kHz. Capture floats after the output
+model and average L/R before WAV quantization. No Yamaha data is included.
+
+For each recording and render, start at the first magnitude over 0.002
+(recording) or 0.0047 (render), then compare a span of the recording's
+duration minus two seconds. Use Welch PSD (8192-sample Hann, half overlap),
+split at 150, 500, 2000, 6000, 12000 and 17000 Hz. Convert each band's
+fraction of total power to dB and average absolute differences. This measures
+spectral balance only. It cannot identify oscillator start phase, absolute
+gain, stereo image or timing accuracy. Three recordings reach a ceiling
+near -6 dBFS. Do not copy that ceiling into the synth.
+
+| Recording | Build 64 | Build 66 |
+|---|---:|---:|
+| Slapper | 8.07 dB | 2.95 dB |
+| Hardcore | 2.26 dB | 2.21 dB |
+| sprinklr (Splinklr) | 12.62 dB | 4.11 dB |
+| Wonder | 1.56 dB | 1.70 dB |
+
+- OpenAM-AN1x src/hw/Vop3Dsp.cpp runSample advances LFO phase by a ten-bit rate shifted left 12 at 44100 Hz. FM1 advances the same grid in batches. The panel curve remains an estimate. Control values are evaluated per slice, audio FM and sync per sample.
+- Each active Dual/Split scene has its own LFO and matrix. Negative PEG decay moves toward the specified pitch (AN1x manual p.55). CC13 uses a centred ribbon for modulation. Direct control remains absolute.
+- Digital mix and effects precede MASTER, followed by the DAC reconstruction model and the FM-1 PCM guard. The two-sample EDGE sine delay follows the same phase history as the oscillator correction.
+- Idle phase continuation is a hypothesis for slightly detuned pairs (under 10 percent apart) without sync or FM. Reuse advances the last increments modulo 2^32. No random phase, gain boost or per-demo preset changes. Compare repeated dry notes on hardware to refine it.
