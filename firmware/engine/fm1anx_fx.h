@@ -52,13 +52,13 @@ typedef struct {
     /* variation */
     int16_t var_mem[2][FM1ANX_FX_VAR_LEN];
     fx_line_t var_l, var_r;
-    float env, ap[2][16], ap_fb[2], wah_low, wah_band, pitch_ph, ex_lp, pre_hp, dist_lp, comp_gain;
+    float env, ap[2][16], ap_fb[2], wah_low, wah_band, pitch_ph, ex_lp, pre_hp[2], dist_lp[2], comp_gain;
     uint32_t lfo_ph;                 /* 32-bit LFO phase, read through a 256-entry sine ROM table */
     /* derived from var_p by fm1anx_fx_apply (XG tables) */
     float v_rate, v_depth, v_fb, v_dly, v_drive, v_edge, v_out, v_lpf_k, v_hpf_k, v_thr, v_ratio,
           v_att, v_rel, v_mix, v_semis, v_pratio, v_q, v_cut, v_offset;
     int   v_dir, v_amp, v_stages, v_eq_on;
-    fx_biquad_t v_eq[2][2], v_deq[2], ex_hp;
+    fx_biquad_t v_eq[2][2], v_deq[2][2], ex_hp;
     float bpm;                             /* the voice tempo (tempo delay) */
     float v_ex_drv, v_ex_norm;             /* exciter: harmonics drive, its level trim */
     float v_makeup, wet_dc[2][2];    /* compressor make-up, DC cut (AC coupling) after nonlinear types */

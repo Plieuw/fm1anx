@@ -56,6 +56,7 @@ typedef struct {
     int   keys_down;
 
     /* clock */
+    uint8_t step_note, step_flash;       /* actual generated pitch and trigger flag for the LED snapshot */
     double step_left;                  /* samples until next step */
     int   step, running;
     struct { int8_t note; double left; } act[FM1ANX_MAX_ACTIVE]; int nact;

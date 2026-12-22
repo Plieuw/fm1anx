@@ -163,6 +163,21 @@ int main(void)
         if (frame == 4410 || frame == 4411) CHECK(active_voices() == (frame == 4410), "gate at %d", frame);
         CHECK(PF.step == 1 + (frame > 5513) + (frame > 11025), "ARP timing at %d", frame);
     }
+    /* Drive inserts retain stereo placement. Also check the +/-12 dB
+     * gain bytes and a standard mid-band frequency. */
+    static fm1anx_fx_t fx;
+    for (int type = FX_VAR_DIST; type <= FX_VAR_AMPSIM; type++) {
+        an1x_voice_init(&P);
+        P.common[0x1A] = (uint8_t)type;
+        P.common[0x29] = 52; P.common[0x2B] = 70; P.common[0x2E] = 76; P.common[0x2A] = 34;
+        fm1anx_fx_init(&fx, SR); fm1anx_fx_from_patch(&fx, &P);
+        CHECK(fx.s.eq_g[0] == -12.f && fx.s.eq_g[1] == 6.f && fx.s.eq_g[2] == 12.f && fx.s.eq_f[1] == 1000.f, "EQ bytes");
+        fx.s.var_wet = 1.f; fx.s.dly_return = fx.s.rev_return = 0.f;
+        float impulse[32] = {0.25f}, quiet[32] = {0};
+        fm1anx_fx_process_stereo(&fx, impulse, quiet, L, R, 32);
+        CHECK(fabsf(L[0]) > 1e-5f, "drive left");
+        for (int i = 0; i < 32; i++) CHECK(R[i] == 0.f, "drive leaked right");
+    }
     unison_pitch();
     silent_seq_retrigger();
     {   /* overload: the quietest voice fades in one block, the cap drops, held notes above it are released */
@@ -190,6 +205,11 @@ int main(void)
     run(0.3);
     CHECK(active_voices() == 0, "arp stops on release");
 
+    base_patch(); P.common[0x50] = 1; setup();
+    fm1anx_perf_note_on(&PF, 60, 100); run(.02);
+    CHECK(PF.running && PF.step_flash && PF.step_note == 60, "arp LED pitch");
+    P.common[0x50] = 0; fm1anx_perf_refresh(&PF);
+    CHECK(!PF.running && !PF.step_flash && !PF.nact && !active_voices(), "PLAY off clears note gates");
     /* 2. arp Down Oct2 with hold: latched after release */
     base_patch(); P.common[0x50] = 1; P.common[0x52] = 4; P.common[0x54] = 1; setup();
     nlog = 0;

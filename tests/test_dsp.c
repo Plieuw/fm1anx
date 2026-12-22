@@ -86,6 +86,16 @@ static void feedback_test(void)
 
 int main(void)
 {
+    eg_coef_t c = {0.25f, 0.05f, 0.2f, 0.1f};
+    fm1anx_env_t sample = {0}, block = {0};
+    sample.stage = block.stage = 1;
+    for (int i = 0; i < 32; i++) eg_tick(&sample, &c);
+    eg_block(&block, &c, 32);
+    CHECK(sample.stage == 2 && sample.level < 1.f && fabsf(sample.level-block.level) < 0.00001f, "attack crosses target into decay");
+    sample.stage = block.stage = 4;
+    for (int i = 0; i < 96; i++) eg_tick(&sample, &c);
+    eg_block(&block, &c, 96);
+    CHECK(sample.stage == 0 && block.stage == 0, "release ends on both envelope paths");
     output_test();
     filter_test();
     feedback_test();

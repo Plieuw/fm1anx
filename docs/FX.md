@@ -4,7 +4,7 @@ Code: `firmware/engine/fm1anx_fx.[ch]`, written from scratch.
 The chain follows the AN1x's four blocks:
 
 ```
-engine (mono) ─► Variation (insertion, D:W per scene) ─► 3-band EQ ─┬──────────────► out L/R
+engine (stereo) ─► Variation (insertion, D:W per scene) ─► 3-band EQ ─┬──────────────► out L/R
                                                                     ├─► Delay  ─ return ─┤
                                                                     └─► Reverb ─ return ─┘
                                                   (delay → reverb when serial)
@@ -64,7 +64,7 @@ Test: all 17 types on a saw (no NaN, levels −7 to +5 dB, tails die out); all 1
 | scene 0x42 | **Variation dry/wet** (1 dry, 64 D=W, 127 wet), morphs with the scene | sure: Init Normal 1, Strings/EP 64, Organ 127 |
 | common 0x1A | Variation type (list above, 0-based) | sure: Init Organ = 6 = Rotary |
 | 0x1C… 2-byte pairs | Variation P1–P6 in XG order, low byte = XG data (see table above) | likely, matches XG order for all types in the backup |
-| 0x28–0x2E | EQ: low freq, low gain, mid freq, mid gain, mid Q, high freq, high gain (freq index → 20·10^(i/20) Hz, gain 64 = 0, ±12 dB) | likely: Init Strings/Brass boost low/high |
+| 0x28–0x2E | EQ: low freq, low gain, mid freq, mid gain, mid Q, high freq, high gain (rounded 20 Hz–20 kHz selectors, gain 52–76 = −12 to +12 dB in 1 dB steps) | likely: Init Strings/Brass boost low/high |
 | 0x2F | Dly-Rev connection: 0 serial, 1 parallel | sure (Data List) |
 | 0x30 / 0x31 | Delay type / return | sure (types 0–4 in use, return varies) |
 | 0x32… 7×14-bit | Delay params per type: LCR = L, R, C (0.1 ms), FB delay, FB level, C level; LR = L, R, FB1, FB2, FB level; Echo/Cross = L dly, L FB, R dly, R FB; Tempo = note value, FB | times sure (Init Sync 250/500 ms), levels estimated, FB clamped at 85% |
@@ -80,3 +80,9 @@ Test: all 17 types on a saw (no NaN, levels −7 to +5 dB, tails die out); all 1
 
 ## Memory
 ~270 KB at 48 kHz (delay 2 × 0.75 s, reverb 60k samples, variation 2 × 4096, all 16-bit). Can be reduced with `FM1ANX_FX_*_LEN`.
+
+### Stereo drive and synthesis reference
+
+[OpenAM-AN1x](https://github.com/alanmarcero/OpenAM-AN1x/tree/005a31608b5695e97099f0e8ddda224f6521b94c/src/hw) informs the EQ decoding and independent left/right drive paths. Distortion, Overdrive and Amp Sim now retain stereo through their input, clipping, cabinet and EQ stages. Overdrive adds asymmetric shaping and a 4.2 kHz roll-off. The AN1x manual (p. 79) places delay and reverb after EQ, so FM1 retains that order.
+
+The ladder feedback shoulder approximates VOP3 soft saturation with the existing FM1 ceiling. Fast amplitude envelope segments advance per sample to a crossing target. Filter modulation uses the average of the two envelope endpoints per control interval. Segment times come from the project's previous recordings. These are models, not ROM-derived coefficients.

@@ -185,6 +185,8 @@ static void play(fm1anx_perf_t *pf, int note, int vel, double len)
         if (pf->act[i].note == note) { fm1anx_note_off(pf->e, note); pf->act[i] = pf->act[--pf->nact]; break; }
     if (pf->nact >= FM1ANX_MAX_ACTIVE) { fm1anx_note_off(pf->e, pf->act[0].note); pf->act[0] = pf->act[--pf->nact]; }
     fm1anx_note_on(pf->e, note, vel);
+    pf->step_note = (uint8_t)note;
+    pf->step_flash = 1;
     if (pf->fe_trig == 2) { pf->fe_pos = 0.0; pf->fe_dir = 1; pf->fe_pass = 0; pf->fe_done = 0; }
     pf->act[pf->nact].note = (int8_t)note; pf->act[pf->nact].left = len; pf->nact++;
 }
@@ -194,7 +196,7 @@ static void cc_input(fm1anx_perf_t *pf, int cc, int value);
 static void stop_all_steps(fm1anx_perf_t *pf)
 {
     for (int i = 0; i < pf->nact; i++) fm1anx_note_off(pf->e, pf->act[i].note);
-    pf->nact = 0;
+    pf->nact = 0; pf->step_flash = 0;
 }
 
 /* --- one arp / seq step ----------------------------------------------------------- */
@@ -379,7 +381,13 @@ void fm1anx_perf_set_user_patterns(fm1anx_perf_t *pf, const uint8_t *pats) { pf-
 
 void fm1anx_perf_refresh(fm1anx_perf_t *pf)
 {
-    if (pf->p) decode_patch(pf, pf->p, 1);
+    if (pf->p) {
+        decode_patch(pf, pf->p, 1);
+        if (!pf->arp_on && pf->running) {
+            stop_all_steps(pf);
+            pf->running = 0; pf->nchord = 0;
+        }
+    }
 }
 
 /* --- input --------------------------------------------------------------------------- */

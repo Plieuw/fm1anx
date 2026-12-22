@@ -57,6 +57,33 @@ typedef struct { uint8_t t; uint8_t a; int16_t b; float f; } ev_t;
 #define EVQ 64u
 static ev_t evq[EVQ];
 static volatile uint32_t wheel_live;
+#define PLAYING_KEYS (1u << 31)
+static volatile uint32_t generated_keys; /* one atomic snapshot for the main loop */
+
+static uint32_t pitch_key(int note)
+{
+    int key = note - (53 + 12 * set.octave);
+    while (key < 0) key += 12;
+    while (key >= NKEYS) key -= 12;
+    return 1u << key;
+}
+
+static void publish_keys(uint32_t n)
+{
+    static uint32_t flash;
+    uint32_t mask = 0;
+    if (pf.running && pf.arp_on) {
+        mask = PLAYING_KEYS;
+        for (int i = 0; i < pf.nact; i++) mask |= pitch_key(pf.act[i].note);
+        if (pf.step_flash) flash = (uint32_t)(APP_SR * 0.024f);
+        if (flash) {
+            mask |= pitch_key(pf.step_note);
+            flash = flash > n ? flash - n : 0;
+        }
+    } else flash = 0;
+    pf.step_flash = 0;
+    generated_keys = mask;
+}
 static volatile uint32_t ev_w, ev_r, ev_done;   /* ev_done: events the render has taken (patch handover) */
 
 static void post(uint8_t t, int a, int b, float f)      /* main loop only */
@@ -158,6 +185,7 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     }
     if (n > APP_BLOCK) n = APP_BLOCK;
     fm1anx_perf_process(&pf, blk_l, blk_r, (int)n);
+    publish_keys(n);
     for (uint32_t i = 0; i < n; i++) {
         gain_now += (gain - gain_now) * 0.004f;
 #ifdef PLAT_HOST
@@ -811,7 +839,7 @@ static void fd_sysex_poll(uint32_t now)
 }
 
 /* step SEQ: the first 16 keys are the 16 steps (as the AN1x's Knob Event view): a step with a note lit by its velocity
- * (loud bright, soft mid), a rest dim, past the pattern's length dark; the step playing flashes */
+ * (loud bright, soft mid), a rest dim, past the pattern's length dark. Playback takes priority */
 static void seq_lights(uint32_t *bright, uint32_t *mid, uint32_t *dim)
 {
     const uint8_t *q = pf.cur_pat ? pf.cur_pat : vbuf[vcur].seq;
@@ -821,33 +849,12 @@ static void seq_lights(uint32_t *bright, uint32_t *mid, uint32_t *dim)
         int vel = q[22 + i];
         if (vel >= 90) *bright |= b; else if (vel > 0) *mid |= b; else *dim |= b;
     }
-    if (pf.running && pf.t_now - pf.seq_at < 0.09) {   /* the step playing: a flash (dark if lit, bright if not) */
-        uint32_t b = 1u << (pf.seq_cur & 15);
-        if (*bright & b) *bright &= ~b; else *bright |= b;
-    }
     *mid &= ~*bright; *dim &= ~(*bright | *mid);
 }
 
-/* the notes the arp / sequencer plays (the sounding voices) on the key lights, brighter with velocity; a note off
- * the 27 keys folds in by octaves and dims an octave a step: in range bright to mid, an octave off mid, further dim */
-static void arp_lights(uint32_t *bright, uint32_t *mid, uint32_t *dim)
-{
-    int base = 53 + 12 * set.octave + pf.transpose;
-    for (int i = 0; i < eng.nvoices; i++) {
-        const fm1anx_voice_t *v = &eng.voice[i];
-        if (!v->gate || v->note < 0) continue;
-        int pos = v->note - base, d = 0;
-        while (pos < 0) { pos += 12; d++; }
-        while (pos >= NKEYS) { pos -= 12; d++; }
-        float sc = v->velocity / 127.f - 0.4f * (float)d;
-        uint32_t b = 1u << pos;
-        if (sc > 0.62f) *bright |= b;
-        else if (sc > 0.3f) *mid |= b;
-        else *dim |= b;
-    }
-    *mid &= ~*bright; *dim &= ~(*bright | *mid);
-}
-
+#ifdef PLAT_HOST
+static uint32_t lit_notes;
+#endif
 static void input(void)
 {
     uint32_t keys, btn = plat_buttons(), k, now = plat_ms();
@@ -983,9 +990,15 @@ static void input(void)
         if (vbuf[vcur].common[0x51] & 1u) lit |= 1u << B_SEQ;
         if (vbuf[vcur].common[0x54]) lit |= 1u << B_REC;
         uint32_t kb = keys, km = 0, kd = 0;
-        if (key_meter(now, &kb, &km, &kd)) kb |= keys;    /* a knob just turned: its value on the keys (played keys stay lit) */
+        uint32_t playing = generated_keys;
+        if (playing & PLAYING_KEYS) {
+            kb = playing & ~PLAYING_KEYS;    /* rests go dark, held trigger keys stay dim */
+            kd = keys & ~kb;
+        } else if (key_meter(now, &kb, &km, &kd)) kb |= keys;    /* a knob just turned: its value on the keys (played keys stay lit) */
         else if ((vbuf[vcur].common[0x50] & 1u) && (vbuf[vcur].common[0x51] & 1u)) seq_lights(&kb, &km, &kd);   /* step SEQ */
-        else if (vbuf[vcur].common[0x50] & 1u) arp_lights(&kb, &km, &kd);   /* arp on: the notes it plays */
+#ifdef PLAT_HOST
+        lit_notes = kb;
+#endif
         plat_lights(lit, kb, ~lit & ((1u << NB) - 1u), kd, 1);
         plat_lights_mid(0, km & ~kb);
     }
@@ -2161,7 +2174,8 @@ void app_file_changed(uint32_t obj)
 #ifdef PLAT_HOST
 int app_expect(const char *what, int *got)
 {
-    if (!strcmp(what, "octave")) *got = set.octave;
+    if (!strcmp(what, "lit_notes")) *got = (int)lit_notes;
+    else if (!strcmp(what, "octave")) *got = set.octave;
     else if (!strcmp(what, "voice")) *got = set.voice;
     else if (!strcmp(what, "vdirty")) *got = ui.vdirty;
     else if (!strcmp(what, "view")) *got = ui.view;

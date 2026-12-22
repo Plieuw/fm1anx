@@ -88,7 +88,7 @@ static eg_coef_t eg_coefs(const float *s, int a, float sr)
     return c;
 }
 
-static inline float eg_tick(fm1anx_env_t *g, const eg_coef_t *c)
+static inline __attribute__((always_inline)) float eg_tick(fm1anx_env_t *g, const eg_coef_t *c)
 {
     switch (g->stage) {
     case 1: g->level += (1.25f - g->level) * c->ca;
@@ -99,7 +99,7 @@ static inline float eg_tick(fm1anx_env_t *g, const eg_coef_t *c)
             break;
     case 3: g->level = c->sus; break;
     case 4: g->level -= g->level * c->cr;
-            if (g->level < 1e-5f) { g->level = 0.f; g->stage = 0; }
+            if (g->level < 1e-3f) { g->level = 0.f; g->stage = 0; }
             break;
     default: break;
     }
@@ -550,7 +550,7 @@ static inline int32_t hz_inc(float hz, float isr)
  * LPF24 / LPF18: digital Moog ladder after Stilson & Smith (CCRMA, ICMC 1996):
  *   four one-pole sections  y = g(x + 0.3 x[n-1]) + (1 - 1.3 g) y   (pole + zero at -0.3),
  *   global feedback taken from the PREVIOUS output sample (no zero-delay solve),
- *   feedback hard-clipped like a saturating fixed-point accumulator,
+ *   feedback soft-clipped at the calibrated loop ceiling,
  *   with passband compensation: the AN1x recordings keep the fundamental level at any resonance.
  * LPF12 / BPF / HPF12 / BEF: Chamberlin state-variable filter (1985), 2x oversampled,
  *   band state clipped for the same saturating-DSP edge.
@@ -598,12 +598,24 @@ static vcf_coef_t vcf_coefs(float fc, float res, float sr, int type)
     return c;
 }
 
+/* OpenAM describes a unity-slope soft clipper in the VOP3 ladder.
+ * Quadratic shoulder approximates its knee without ROM or a per-sample
+ * divide. Keep the existing 8.3 feedback ceiling and small-signal gain. */
+static inline __attribute__((always_inline)) float ladder_feedback(float x)
+{
+    float a = fabsf(x);
+    if (a <= 7.3f) return x;
+    float t = a < 9.3f ? 9.3f - a : 0.f;
+    float y = 8.3f - 0.25f * t * t;
+    return x < 0.f ? -y : y;
+}
+
 static inline __attribute__((always_inline)) float vcf_tick(fm1anx_vcf_t *f, float x, const vcf_coef_t *c, int type)
 {
     if (type <= 1) {                                       /* ladder */
         /* compensated; the feedback term saturates at the level that sets the self-oscillation (k 4.15 x 2), so at
          * low resonance a full-level wave passes clean (the AN1x keeps a sine a sine) */
-        float in = fm1anx_dsp_knee(x * (1.f + c->k) - clampf(c->k * f->y[3], -8.3f, 8.3f), fm1anx_lad_k, fm1anx_lad_c);
+        float in = fm1anx_dsp_knee(x * (1.f + c->k) - ladder_feedback(c->k * f->y[3]), fm1anx_lad_k, fm1anx_lad_c);
         float a = 1.f - 1.3f * c->g;
         for (int i = 0; i < 4; i++) {
             float y = c->g * (in + 0.3f * f->x[i]) + a * f->y[i];
@@ -921,12 +933,12 @@ typedef struct {
     pair_p_t pp; int noisy, ringy;
     float lv1, lv2, fbk, ring, noise, hpf_g, fb_drive; vcf_coef_t vc; int vcf_type;
     float amp, gl, gr, a0, da, mk, mc;
-    int att; float ca, a1;                       /* a fast attack this block: per sample, then to a1 */
+    int exact; eg_coef_t aeg;   /* sample-rate target crossing on fast segments */
 } vloop_t;
 FM1ANX_HOT static void voice_loop(fm1anx_voice_t *v, const vloop_t *L, float *outl, float *outr, int n)
 {
     float a = L->a0, da = L->da;
-    int att = L->att;
+    fm1anx_env_t env = v->aeg;
     for (int i = 0; i < n; i++) {
         float s1, s2;
         osc_pair(&L->pp, &v->o1, &v->o2, &v->subph, &s1, &s2);
@@ -953,15 +965,14 @@ FM1ANX_HOT static void voice_loop(fm1anx_voice_t *v, const vloop_t *L, float *ou
 
         float y = vcf_feedback_tick(&v->vcf, mix, &L->vc, L->vcf_type, L->fb_drive);
 
-        if (att) {                                     /* the attack's own curve, sample by sample */
-            a += (1.25f - a) * L->ca;
-            if (a >= 1.f) { a = 1.f; att = 0; da = n - 1 - i > 0 ? (L->a1 - 1.f) / (float)(n - 1 - i) : 0.f; }
-        } else a += da;
+        if (L->exact) a = eg_tick(&env, &L->aeg);
+        else a += da;
 
         float o = y * a * L->amp;
         v->fb = y * a;                                  /* VCA output (before volume) back into the mixer */
         outl[i] += o * L->gl; outr[i] += o * L->gr;
     }
+    if (L->exact) v->aeg = env;
 }
 
 typedef struct { float sr, isr, l1, l2, l2p, l2f, glide_k, tune_ratio; } rctx_t;
@@ -1036,7 +1047,10 @@ static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *li
         /* Shared pitch control once per block. Unison detunes only VCO1
          * (including its sync master/slave), never the VCO2 FM source. */
         float base = v->glide_freq * c->tune_ratio;
-        float fegl = v->feg.level;
+        /* Centre the filter and FM control value in this render interval.
+         * Fast attacks used to wait one entire block before opening. */
+        float f0 = v->feg.level;
+        float fegl = 0.5f * (f0 + eg_block(&v->feg, &b.feg, n));
         v->lfo_t += (float)n * isr;
         float l1v = l1 * (b.lfo1_delay_s > 0.f ? clampf(v->lfo_t / b.lfo1_delay_s, 0.f, 1.f) : 1.f);   /* LFO1 delay */
         float pegs = b.peg_depth * v->peg;
@@ -1097,16 +1111,20 @@ static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *li
         pair_p_t pp = { w1, w2, ed1, ed2, inc1, inc2, incm, inv1, inv2, fm_k, fm_slow, sub_inc, fm_norm,
                         b.fm_src2, fm_to_slave, fm_to_master, b.alg >= 1 };
 
-        /* envelopes at control rate: AEG ramps linearly across the block, FEG and PEG step once a block (the cutoff
-         * and pitch are block-rate anyway) */
-        int att = v->aeg.stage == 1 && b.aeg.ca > 0.02f;       /* a fast attack (under ~1 ms): sample-exact */
-        float a0 = v->aeg.level, a1 = eg_block(&v->aeg, &b.aeg, n), da, a = a0;
-        if (v->kill) { a1 = 0.f; att = 0; v->aeg.level = 0.f; v->aeg.stage = 0; v->kill = 0; v->gate = 0; v->note = -1; }
-        da = (a1 - a0) / (float)n;
-        eg_block(&v->feg, &b.feg, n);
+        /* VOP3-style approach to an aim with a separate crossing target.
+         * Preserve measured times. Fast A/D/R segments advance per sample,
+         * including decay on the sample immediately after the attack peak. */
+        int stage = v->aeg.stage;
+        int exact = (stage == 1 && (b.aeg.ca > 0.002f || b.aeg.cd > 0.002f)) ||
+                    (stage == 2 && b.aeg.cd > 0.002f) || (stage == 4 && b.aeg.cr > 0.002f);
+        float a = v->aeg.level, da = 0.f;
+        if (v->kill) {
+            da = -a / (float)n; exact = 0; v->aeg.level = 0.f; v->aeg.stage = 0;
+            v->kill = 0; v->gate = 0; v->note = -1;
+        } else if (!exact) da = (eg_block(&v->aeg, &b.aeg, n) - a) / (float)n;
         v->peg *= pow_n(1.f - b.peg_coef, n);
         vloop_t L = { pp, b.noise > 0.f, b.ring > 0.f, b.v1.level, b.v2.level, b.feedback, b.ring, b.noise,
-                      hpf_g, clampf((b.feedback - 0.6f) * 2.5f, 0.f, 1.f), vc, b.vcf_type, amp, gl, gr, a, da, fm1anx_mix_k, fm1anx_mix_c, att, b.aeg.ca, a1 };
+                      hpf_g, clampf((b.feedback - 0.6f) * 2.5f, 0.f, 1.f), vc, b.vcf_type, amp, gl, gr, a, da, fm1anx_mix_k, fm1anx_mix_c, exact, b.aeg };
         FM1ANX_FAR(voice_loop)(v, &L, outl, outr, n);
         if (v->aeg.stage == 0) { v->note = -1; v->gate = 0; }
         /* denormal guard (see fm1anx_fx.c) */

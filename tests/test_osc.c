@@ -103,6 +103,9 @@ static double coherent_alias(int wave, int k, float pw, float ratio)
  * boost, but the control signal must remain a smooth unipolar sine. */
 static void test_fm_edge_tap(void)
 {
+    CHECK(ladder_feedback(5.f) == 5.f && ladder_feedback(-5.f) == -5.f, "ladder preserves small signals");
+    CHECK(ladder_feedback(8.3f) < 8.3f && ladder_feedback(12.f) == 8.3f &&
+          ladder_feedback(-12.f) == -8.3f, "soft feedback knee with fixed ceiling");
     edge_init();
     double err = 0.;
     for (unsigned j = 0; j < 65536; j++) {

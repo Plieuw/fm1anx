@@ -93,6 +93,29 @@ shot quick.png
 tap PLAY
 wait 30
 expect arp 1
+# Generated C4 wins over the QUICK meter, even with no physical key held.
+midi 90 3C 64
+wait 40
+expect lit_notes 128
+midi 80 3C 00
+wait 50
+# SEQ step 1 plays E4 while C4 is held. Step 2 is a rest.
+sysex F0 43 10 5C 10 0E 06 40 F7
+wait 40
+sysex F0 43 10 5C 10 0E 16 64 F7
+wait 40
+sysex F0 43 10 5C 10 0E 26 30 F7
+wait 40
+tap SEQ
+wait 50
+midi 90 3C 64
+wait 40
+expect lit_notes 2048
+wait 125
+expect lit_notes 0
+midi 80 3C 00
+wait 40
+tap SEQ
 tap PLAY
 wait 30
 expect arp 0

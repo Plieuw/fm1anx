@@ -99,3 +99,7 @@ come faster the screen says `SYSEX TOO FAST`. SysEx works over USB, Bluetooth MI
 
 MIDI in on every channel: notes, pitch bend, aftertouch, the AN1x's CCs, clock, start and stop. Tempo 39 in a voice
 follows MIDI clock.
+
+## Keyboard lights during playback
+
+While the arpeggiator or sequencer runs, bright keys show the generated pitches. Held trigger keys stay dim unless they are sounding. Pitches outside the 27-key range fold in by octaves. Even a very short gate lights for about 24 ms. While stopped, the sequencer shows the step overview again and the knob meter works as usual.

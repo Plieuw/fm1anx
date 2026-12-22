@@ -72,7 +72,16 @@ static inline float bq_run(fx_biquad_t *b, float x)
 }
 
 /* XG-style tables (approximations of the published curves) */
-static float xg_freq(int idx)   { return 20.f * powf(10.f, (float)idx / 20.f); }             /* EQ / HPF / LPF index */
+static float xg_freq(int idx)
+{
+    /* AN1x EQ frequency selector, rounded panel values. */
+    static const uint16_t hz[61] = {
+        20,22,25,28,32,36,40,45,50,56,63,70,80,90,100,110,125,140,160,180,
+        200,225,250,280,315,355,400,450,500,560,630,700,800,900,1000,1100,1200,1400,1600,1800,
+        2000,2200,2500,2800,3200,3600,4000,4500,5000,5600,6300,7000,8000,9000,10000,11000,12000,14000,16000,18000,20000
+    };
+    return hz[idx < 0 ? 0 : idx > 60 ? 60 : idx];
+}
 float fm1anx_fx_xg_freq(int idx) { return xg_freq(idx); }
 static float xg_revtime(int idx){ return 0.3f * powf(100.f, clampf((float)idx, 0.f, 69.f) / 69.f); }
 
@@ -295,18 +304,21 @@ static inline float xg_clip(float x, float edge)
 }
 
 float fm1anx_dist_trim = 0.18f;              /* distortion output vs the dry level (calibration) */
-static float dist_block(fm1anx_fx_t *fx, float x)
+static float dist_block(fm1anx_fx_t *fx, float x, int ch)
 {
-    fx->pre_hp += (x - fx->pre_hp) * fx->v_hpf_k; x -= fx->pre_hp;      /* DC / rumble cut */
+    fx->pre_hp[ch] += (x - fx->pre_hp[ch]) * fx->v_hpf_k;
+    x -= fx->pre_hp[ch];
+    if (fx->s.var_type == FX_VAR_OVERDRIVE) x += 0.08f * x * x;
     float y = xg_clip(fx->v_drive * x, fx->v_edge);
-    fx->dist_lp += (y - fx->dist_lp) * fx->v_lpf_k;                     /* speaker / cabinet roll-off */
-    y = bq_run(&fx->v_deq[1], bq_run(&fx->v_deq[0], fx->dist_lp));      /* mid + high EQ (P2-P5) */
+    fx->dist_lp[ch] += (y - fx->dist_lp[ch]) * fx->v_lpf_k;
+    y = bq_run(&fx->v_deq[ch][1], bq_run(&fx->v_deq[ch][0], fx->dist_lp[ch]));
     return y * fx->v_out;
 }
 
-static void var_process(fm1anx_fx_t *fx, float x, float *ol, float *or_, float u)
+static void var_process(fm1anx_fx_t *fx, float xl, float xr, float *ol, float *or_, float u)
 {
     fm1anx_fx_settings_t *s = &fx->s;
+    float x = 0.5f * (xl + xr);
     float sr = fx->sr, l = x, r = x;
     int t = s->var_type;
     float s0 = fx->bl_s0[0] + (fx->bl_s0[1] - fx->bl_s0[0]) * u;      /* LFO sine */
@@ -364,10 +376,10 @@ static void var_process(fm1anx_fx_t *fx, float x, float *ol, float *or_, float u
         break; }
     case FX_VAR_ROTARY: case FX_VAR_DIST_ROT: {
         /* XG rotary speaker (single rotor): P1 LFO freq = rotation, P2 depth; Doppler (PM) + AM */
-        float in = t == FX_VAR_DIST_ROT ? dist_block(fx, x) : x;
+        float in = t == FX_VAR_DIST_ROT ? dist_block(fx, x, 0) : x;
         if (t == FX_VAR_ROTARY) {
-            if (fx->v_hpf_k > 0.f) { fx->pre_hp += (in - fx->pre_hp) * fx->v_hpf_k; in -= fx->pre_hp; }
-            fx->dist_lp += (in - fx->dist_lp) * fx->v_lpf_k; in = fx->dist_lp;
+            if (fx->v_hpf_k > 0.f) { fx->pre_hp[0] += (in - fx->pre_hp[0]) * fx->v_hpf_k; in -= fx->pre_hp[0]; }
+            fx->dist_lp[0] += (in - fx->dist_lp[0]) * fx->v_lpf_k; in = fx->dist_lp[0];
         }
         ln_write(&fx->var_l, in);
         float dep = fx->v_depth * 0.0012f * sr, base = dep + 0.002f * sr;
@@ -404,7 +416,7 @@ static void var_process(fm1anx_fx_t *fx, float x, float *ol, float *or_, float u
         if (fx->env > fx->v_thr) g = powf(fx->env / fx->v_thr, 1.f / fx->v_ratio - 1.f);
         fx->comp_gain += (g - fx->comp_gain) * 0.01f;
         float y = x * fx->comp_gain * fx->v_makeup * fx->v_out;
-        if (t == FX_VAR_COMP_DIST) y = dist_block(fx, y);
+        if (t == FX_VAR_COMP_DIST) y = dist_block(fx, y, 0);
         l = r = y;
         break; }
     case FX_VAR_WAH: case FX_VAR_WAH_DIST: {
@@ -416,11 +428,11 @@ static void var_process(fm1anx_fx_t *fx, float x, float *ol, float *or_, float u
             fx->wah_band = fm1anx_dsp_sat(fx->wah_band + f * hp);
         }
         float y = fx->wah_band;
-        if (t == FX_VAR_WAH_DIST) y = dist_block(fx, y);
+        if (t == FX_VAR_WAH_DIST) y = dist_block(fx, y, 0);
         l = r = y;
         break; }
     case FX_VAR_DIST: case FX_VAR_OVERDRIVE: case FX_VAR_AMPSIM:
-        l = r = dist_block(fx, x);
+        l = dist_block(fx, xl, 0); r = dist_block(fx, xr, 1);
         break;
     default: break;
     }
@@ -461,8 +473,8 @@ static void var_apply(fm1anx_fx_t *fx)
     fx->v_drive = 1.f; fx->v_edge = 0.6f; fx->v_out = 1.f;
     fx->v_hpf_k = 1.f - expf(-2.f * PI_F * 90.f / sr);
     fx->v_lpf_k = 1.f; fx->v_makeup = 1.f;
-    bq_set(&fx->v_deq[0], 1, 1000.f, 0.f, 0.707f, sr);                  /* flat until a type sets it */
-    bq_set(&fx->v_deq[1], 2, 6000.f, 0.f, 0.707f, sr);
+    for (int ch = 0; ch < 2; ch++) bq_set(&fx->v_deq[ch][0], 1, 1000.f, 0.f, 0.707f, sr);                  /* flat until a type sets it */
+    for (int ch = 0; ch < 2; ch++) bq_set(&fx->v_deq[ch][1], 2, 6000.f, 0.f, 0.707f, sr);
     switch (t) {
     case FX_VAR_CHORUS1: case FX_VAR_CHORUS2:
         fx->v_dly = clampf(p[3] * 0.1f, 0.f, 50.f) * 0.001f * sr;          /* 0.1 ms steps */
@@ -527,9 +539,9 @@ static void var_apply(fm1anx_fx_t *fx)
         fx->v_edge = t == FX_VAR_OVERDRIVE ? 0.2f : 0.7f;
         float mf = p[1] ? xg_freq(p[1]) : 1000.f, mg = p[2] ? (p[2] - 64) * (12.f / 64.f) : 0.f;   /* mid EQ */
         float hf = p[3] ? xg_freq(p[3]) : 6000.f, hg = p[4] ? (p[4] - 64) * (12.f / 64.f) : 0.f;   /* high EQ */
-        bq_set(&fx->v_deq[0], 1, clampf(mf, 100.f, 10000.f), mg, 1.0f, sr);
-        bq_set(&fx->v_deq[1], 2, clampf(hf, 500.f, 16000.f), hg, 0.707f, sr);
-        fx->v_lpf_k = 1.f - expf(-2.f * PI_F * (t == FX_VAR_AMPSIM ? 4000.f : 9000.f) / sr);
+        for (int ch = 0; ch < 2; ch++) bq_set(&fx->v_deq[ch][0], 1, clampf(mf, 100.f, 10000.f), mg, 1.0f, sr);
+        for (int ch = 0; ch < 2; ch++) bq_set(&fx->v_deq[ch][1], 2, clampf(hf, 500.f, 16000.f), hg, 0.707f, sr);
+        fx->v_lpf_k = 1.f - expf(-2.f * PI_F * (t == FX_VAR_AMPSIM ? 4000.f : t == FX_VAR_OVERDRIVE ? 4200.f : 9000.f) / sr);
         fx->v_out = clampf((p[5] ? p[5] : 64) / 100.f, 0.f, 1.27f) * 0.9f * fm1anx_dist_trim;
         if (t == FX_VAR_AMPSIM) fx->v_amp = 1;
         if (t == FX_VAR_DIST_ROT) { fx->v_rate = k_xg_lfo[40]; fx->v_depth = 0.8f; }
@@ -621,10 +633,10 @@ void fm1anx_fx_from_patch(fm1anx_fx_t *fx, const an1x_voice_t *patch)
     memset(s->var_p, 0, sizeof s->var_p);
     for (int i = 0; i < 6; i++) { int v = (c[0x1C + 2 * i] << 7) | c[0x1D + 2 * i]; s->var_p[i] = (uint8_t)(v > 255 ? 255 : v); }
     /* EQ 0x28..0x2E: low f/g, mid f/g, mid Q, high f/g */
-    s->eq_f[0] = xg_freq(c[0x28]); s->eq_g[0] = (c[0x29] - 64) * (12.f / 64.f);
-    s->eq_f[1] = xg_freq(c[0x2A]); s->eq_g[1] = (c[0x2B] - 64) * (12.f / 64.f);
+    s->eq_f[0] = xg_freq(c[0x28]); s->eq_g[0] = clampf((float)c[0x29] - 64.f, -12.f, 12.f);
+    s->eq_f[1] = xg_freq(c[0x2A]); s->eq_g[1] = clampf((float)c[0x2B] - 64.f, -12.f, 12.f);
     s->eq_q    = clampf(c[0x2C] / 10.f, 0.5f, 12.f);
-    s->eq_f[2] = xg_freq(c[0x2D]); s->eq_g[2] = (c[0x2E] - 64) * (12.f / 64.f);
+    s->eq_f[2] = xg_freq(c[0x2D]); s->eq_g[2] = clampf((float)c[0x2E] - 64.f, -12.f, 12.f);
     s->serial  = c[0x2F] == 0;                            /* Dly-Rev connection: 0 serial, 1 parallel */
     /* delay: type 0x30, return 0x31, P1..P4 14-bit at 0x32.., P5..P7 at 0x3A.. */
     s->dly_type = c[0x30];
@@ -703,9 +715,9 @@ static inline void dn(float *x, int n) { for (int i = 0; i < n; i++) if (fabsf(x
 static void flush_denormals(fm1anx_fx_t *fx)
 {
     dn(&fx->ap[0][0], 32); dn(fx->ap_fb, 2); dn(&fx->wah_low, 1); dn(&fx->wah_band, 1); dn(&fx->env, 1);
-    dn(&fx->ex_lp, 1); dn(&fx->ex_hp.z1, 2); dn(&fx->pre_hp, 1); dn(&fx->dist_lp, 1); dn(&fx->wet_dc[0][0], 4);
+    dn(&fx->ex_lp, 1); dn(&fx->ex_hp.z1, 2); dn(fx->pre_hp, 2); dn(fx->dist_lp, 2); dn(&fx->wet_dc[0][0], 4);
     for (int c = 0; c < 2; c++) for (int k = 0; k < 2; k++) { dn(&fx->v_eq[c][k].z1, 1); dn(&fx->v_eq[c][k].z2, 1); }
-    for (int k = 0; k < 2; k++) { dn(&fx->v_deq[k].z1, 1); dn(&fx->v_deq[k].z2, 1); }
+    for (int c = 0; c < 2; c++) for (int k = 0; k < 2; k++) { dn(&fx->v_deq[c][k].z1, 1); dn(&fx->v_deq[c][k].z2, 1); }
     for (int c = 0; c < 2; c++) for (int k = 0; k < 3; k++) { dn(&fx->eq[c][k].z1, 1); dn(&fx->eq[c][k].z2, 1); }
     dn(fx->dly_lp, 2); dn(&fx->rev_bw, 1); dn(fx->rev_damp_st, 2); dn(fx->rev_tank_fb, 2);
     dn(fx->rev_hp, 2); dn(fx->rev_lp, 2);
@@ -719,9 +731,9 @@ FM1ANX_HOT static void fx_loop(fm1anx_fx_t *fx, const float *inl, const float *i
     for (int i = 0; i < n; i++) {
         float l, r, u = (float)i * du;
         float xl = inl[i], xr = inr[i];
-        if (s->var_wet > 0.f) {                       /* variation on the mid signal, dry keeps its stereo */
+        if (s->var_wet > 0.f) {                       /* stereo drive inserts, shared mid for modulation effects */
             float w = s->var_wet, wl, wr;
-            s->var_wet = 1.f; var_process(fx, 0.5f * (xl + xr), &wl, &wr, u); s->var_wet = w;
+            s->var_wet = 1.f; var_process(fx, xl, xr, &wl, &wr, u); s->var_wet = w;
             l = xl * (1.f - w) + wl * w; r = xr * (1.f - w) + wr * w;
         } else { l = xl; r = xr; }
         for (int b = 0; b < 3; b++) if (fx->eq_on[b]) { l = bq_run(&fx->eq[0][b], l); r = bq_run(&fx->eq[1][b], r); }
