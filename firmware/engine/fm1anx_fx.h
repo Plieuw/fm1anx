@@ -90,6 +90,7 @@ void fm1anx_fx_init(fm1anx_fx_t *fx, float sample_rate);
 void fm1anx_fx_from_patch(fm1anx_fx_t *fx, const an1x_voice_t *patch);
 void fm1anx_fx_apply(fm1anx_fx_t *fx);                 /* after editing fx->s by hand */
 /* variation dry/wet from scene byte 0x42 (1 dry, 64 D=W, 127 wet); call per block */
+void fm1anx_fx_variation_control(fm1anx_fx_t *fx, float raw);
 void fm1anx_fx_set_var_drywet(fm1anx_fx_t *fx, float raw);
 /* mono in -> stereo out (in may alias outl) */
 void fm1anx_fx_process(fm1anx_fx_t *fx, const float *in, float *outl, float *outr, int n);

@@ -400,8 +400,60 @@ static void test_banks(void)
     }
 }
 
+static void home_and_patterns(void)
+{
+    base_patch();
+    uint8_t *m = P.scene[0] + AN1X_S_MATRIX;
+    m[0] = FM1ANX_SRC_KNOB1; m[1] = 29; /* FEG attack */
+    m[3] = 41; m[4] = 35; m[5] = 84;
+    P.scene[0][AN1X_S_FEG_A] = 59;
+    P.common[0x14] = 48; P.common[0x15] = 4; P.common[0x31] = 28;
+    setup();
+    CHECK(!strcmp(fm1anx_perf_quick_name(&PF, 1), "FEG Attack") &&
+          fm1anx_perf_knob_start(&PF, 1) == 59, "HOME scene pickup");
+    CHECK(!strcmp(fm1anx_perf_quick_name(&PF, 8), "Dly Return") &&
+          fm1anx_perf_knob_start(&PF, 8) == 28, "HOME common CC pickup");
+    fm1anx_perf_cc(&PF, 41, 127); run(.002);
+    CHECK(E.over[AN1X_S_FEG_A] == 127 && E.over[AN1X_S_VCF_CUTOFF] < 0 &&
+          E.mod[AN1X_S_RESONANCE] == 40.f, "all mapped routes, no fallback");
+    fm1anx_perf_cc(&PF, 43, 82); run(.002);
+    CHECK(E.over[AN1X_S_FEG_DEPTH] == 1 && E.over[AN1X_S_FEG_DEPTH+1] == 36, "two-byte fallback");
+    fm1anx_perf_cc(&PF, 45, 127); run(.002);
+    CHECK(E.over[AN1X_S_ALGORITHM] == 3, "algorithm range");
+    fm1anx_perf_cc(&PF, 74, 64); fm1anx_perf_cc(&PF, 93, 93);
+    fm1anx_perf_cc(&PF, 11, 0); run(.002);
+    CHECK(E.vol == 0.f && E.mod[AN1X_S_VCF_CUTOFF] == 0 && E.over[AN1X_S_VAR_DRYWET] == 93, "expression, neutral cutoff and variation");
+    fm1anx_perf_cc(&PF, 74, 53); run(.002);
+    CHECK(E.mod[AN1X_S_VCF_CUTOFF] == -11, "CC74 relative cutoff");
+    fm1anx_perf_set_patch(&PF,&P); run(.002);
+    CHECK(E.over[AN1X_S_FEG_A] < 0 && E.mod[AN1X_S_RESONANCE] == 0.f, "no macro carryover");
+    fm1anx_perf_set_morph(&PF, 1.f);
+    CHECK(!strcmp(fm1anx_perf_quick_name(&PF,1),"VCF Cutoff"), "scene two fallback");
+    for (int seq = 0; seq <= 1; ++seq) for (int mode = 0; mode < (seq ? 4 : 2); ++mode) {
+        base_patch(); P.common[0x50] = 1; P.common[0x51] = seq; P.common[0x53] = mode;
+        P.seq[6] = 50; P.seq[7] = 51; setup();
+        fm1anx_perf_note_on(&PF, 60, 100);
+        CHECK(active_voices() == 0, "direct input leaked %d/%d",seq,mode);
+        run(.02);
+        int step = PF.step; double left = PF.step_left; uint32_t age = E.age;
+        fm1anx_perf_note_on(&PF, 67, 100);
+        CHECK(PF.step == step && PF.step_left == left && E.age == age, "extra key restarted or doubled");
+        fm1anx_perf_note_off(&PF,60);
+        run(.115);
+        int expect = seq ? 51 + 67 - (mode == 1 ? 48 : 60) : 67;
+        CHECK(PF.step_note == expect, "shift %d/%d got %d expected %d",seq,mode,PF.step_note,expect);
+        fm1anx_perf_note_off(&PF,67);
+        CHECK(!PF.running && !active_voices(), "pattern gate stuck");
+    }
+    base_patch(); P.common[0x50] = 1; P.common[0x55] = 2; P.common[0x0C] = FM1ANX_LAYER_DUAL;
+    setup(); fm1anx_perf_note_on(&PF,60,100);
+    CHECK(!active_voices(), "dual dry key");
+    run(.01); CHECK(active_voices() == 1 && PF.nact == 1, "dual pattern only");
+}
+
 int main(void)
 {
+    home_and_patterns();
     test_banks();
     pattern_clock();
     detuned_phase();
@@ -585,15 +637,17 @@ int main(void)
     nlog = 0; fm1anx_perf_note_on(&PF, 36, 100); run(0.3);   /* C1 = voice pattern */
     int voice_note = nlog ? log_notes[0] : -1;
     fm1anx_perf_note_off(&PF, 36); run(0.2);
-    fm1anx_perf_note_on(&PF, 64, 100); run(0.01);          /* right of the split: plays normally */
-    int normal_note = -1;
-    for (int i = 0; i < E.nvoices; i++) if (E.voice[i].gate && E.voice[i].note == 64) normal_note = 64;
+    nlog = 0;
+    fm1anx_perf_note_on(&PF, 64, 100);
+    CHECK(!active_voices(), "selector mode does not double the input");
+    run(0.01);
+    int normal_note = nlog == 1 ? log_notes[0] : -1;
     fm1anx_perf_note_off(&PF, 64);
     P.common[0x53] = 3; fm1anx_perf_set_patch(&PF, &P);
     nlog = 0; fm1anx_perf_note_on(&PF, 37, 100); fm1anx_perf_note_on(&PF, 74, 100); run(0.3);   /* C#1 + D4 */
     int shift_note = nlog ? log_notes[nlog - 1] : -1;
     printf("pattern select: D1 -> %d, C1 -> %d, E3 -> %d, sel&shift C#1+D4 -> %d\n", sel_note, voice_note, normal_note, shift_note);
-    CHECK(sel_note == 50 && voice_note == 70 && normal_note == 64 && shift_note == 63, "pattern select / shift");
+    CHECK(sel_note == 50 && voice_note == 70 && normal_note == 74 && shift_note == 63, "pattern select / shift");
 
     /* 5. unison (poly): 2 voices per note, detuned and spread, as the AN1x */
     base_patch(); P.common[0x0C] = 1; setup();

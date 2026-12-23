@@ -54,6 +54,7 @@ static void cc_map_init(void)
 {
     static int done; if (done) return; done = 1;
     for (int i = 0; i < 128; i++) k_cc[i] = T_OFF;
+    k_cc[93] = AN1X_S_VAR_DRYWET;
     k_cc[5] = 0x07;                                        /* portamento time */
     k_cc[71] = 0x34; k_cc[72] = 0x3D; k_cc[73] = 0x3A; k_cc[74] = 0x33; k_cc[75] = 0x3B;
     k_cc[9] = 0x00; k_cc[14] = 0x08; k_cc[15] = 0x09; k_cc[16] = T2(0x0B); k_cc[17] = T2(0x0E);
@@ -134,33 +135,20 @@ static void layer_note(fm1anx_engine_t *e, int layer, int note, int vel)
 static int playmode_active(const fm1anx_perf_t *pf)
 {
     if (!pf->arp_on) return 0;
+    if (pf->e->layer_only < 0) return 1; /* local and omni input always control the pattern */
     int layer = pattern_layer(pf);
     if (layer >= 0) return pf->e->layer_only < 0 || pf->e->layer_only == layer;
     int scene = pf->morph < 0.5f ? 1 : 2;
     return (pf->arp_scene & scene) != 0;
 }
 
-/* which notes go to the arp/seq, which are played normally (keyboard modes) */
-/* Step-SEQ keyboard modes (owner's manual):
- *   0 norm        any key triggers the voice pattern at its own pitch
- *   1 shift&norm  keys left of the split shift the pattern (base C2 = 48), keys right play normally
- *   2 sel&norm    keys left of the split select: C1 = voice pattern, C#1.. = user patterns from "C#1 assign";
- *                 keys right play normally
- *   3 sel&shift   left of the split select as above, right of the split shift the pattern (base C3 = 60) */
-#define SEQ_SHIFT_BASE_1 48   /* recordings, key C3 (60): Uni-Bass sounds +12, Terraform as stored */
-#define SEQ_SHIFT_BASE_3 60
-static int routes_to_playmode(const fm1anx_perf_t *pf, int note)
+/* FM1 performance override. Keep the pattern selector keys and the
+ * C2 shift reference of Shift&Norm. All other keys shift around C3. */
+static int selects_pattern(const fm1anx_perf_t *pf, int note)
 {
-    if (!pf->arp_seq) return 1;                                  /* arp: chord (and chord&normal) */
-    if (pf->kbd_mode == 1 || pf->kbd_mode == 2) return note < pf->split_note;
-    return 1;                                                    /* 0: all keys; 3: select + shift */
+    return pf->kbd_mode >= 2 && note < pf->split_note;
 }
-static int plays_normally(const fm1anx_perf_t *pf, int note)
-{
-    if (!pf->arp_seq) return pf->kbd_mode == 1;                  /* arp chord&normal: also sounds */
-    if (pf->kbd_mode == 1 || pf->kbd_mode == 2) return note >= pf->split_note;
-    return 0;
-}
+static int shift_base(const fm1anx_perf_t *pf) { return pf->kbd_mode == 1 ? 48 : 60; }
 
 static void apply_pattern(fm1anx_perf_t *pf, const uint8_t *q)
 {
@@ -256,8 +244,7 @@ static void do_step(fm1anx_perf_t *pf, double len)
             else cc_input(pf, pf->seq_cc, q[54 + i]);
         }
         if (vel > 0) {
-            int shift = pf->kbd_mode == 1 ? pf->shift_key - SEQ_SHIFT_BASE_1
-                      : pf->kbd_mode == 3 ? pf->shift_key - SEQ_SHIFT_BASE_3 : 0;
+            int shift = pf->shift_key - shift_base(pf);
             int note = q[6 + i] + shift + pf->transpose;
             float gate = (q[38 + i] / 64.f) * pf->gate_pct;       /* step gate (64 ~ one step) x play gate */
             play(pf, note, scale_vel(pf, vel, pf->chord_vel[pf->nchord - 1]), len * clampf(gate, 0.02f, 4.f));
@@ -401,11 +388,15 @@ void fm1anx_perf_set_patch(fm1anx_perf_t *pf, const an1x_voice_t *patch)
     fm1anx_set_patch(e, patch);
     decode_patch(pf, patch, 0);
     for (int i = 0; i < AN1X_SCENE_SIZE; i++) e->over[i] = -1;
+    for (int q = 0; q < 8; ++q) {
+        pf->cc_val[41 + q] = 0;
+        pf->src[FM1ANX_SRC_KNOB1 + q - FM1ANX_SRC_AT] = 0.f;
+    }
     memset(pf->layer_knob, 0xff, sizeof pf->layer_knob);
     memset(pf->moved, 0, sizeof pf->moved); memset(pf->direct_over, 0, sizeof pf->direct_over);
     pf->nchord = pf->nheld = pf->nsus = 0; pf->keys_down = 0; pf->step = 0; pf->running = 0; pf->seq_pos = 0;
     pf->pend_pat = 0;
-    pf->shift_key = pf->kbd_mode == 3 ? SEQ_SHIFT_BASE_3 : SEQ_SHIFT_BASE_1;
+    pf->shift_key = shift_base(pf);
 }
 
 void fm1anx_perf_set_user_patterns(fm1anx_perf_t *pf, const uint8_t *pats) { pf->user_pat = pats; }
@@ -413,7 +404,9 @@ void fm1anx_perf_set_user_patterns(fm1anx_perf_t *pf, const uint8_t *pats) { pf-
 void fm1anx_perf_refresh(fm1anx_perf_t *pf)
 {
     if (pf->p) {
+        int was_on = pf->arp_on;
         decode_patch(pf, pf->p, 1);
+        if (!was_on && pf->arp_on) { fm1anx_all_off(pf->e); pf->nheld = pf->nsus = 0; }
         if (!pf->arp_on && pf->running) {
             stop_all_steps(pf);
             pf->running = 0; pf->nchord = 0;
@@ -430,28 +423,24 @@ void fm1anx_perf_note_on(fm1anx_perf_t *pf, int note, int vel)
     add_sorted(pf->held, pf->held_vel, &pf->nheld, note, vel);
     /* Free EG trigger (AN1x): free = the first key after the voice was selected starts it, then it runs on;
      * kbd = every note on (keyboard / MIDI) restarts it; all = also every arp / step SEQ note (play()) */
-    (void)first;
-    if (pf->fe_trig != 0 || pf->fe_wait) fe_restart(pf);
+
+    if (pf->fe_wait || (pf->fe_trig != 0 && !pf->running)) fe_restart(pf);
     if (playmode_active(pf)) {
-        int to_pm = routes_to_playmode(pf, note), normal = plays_normally(pf, note);
-        if (to_pm && pf->arp_seq && pf->kbd_mode >= 1) {
-            int left = note < pf->split_note;
-            if (pf->kbd_mode >= 2 && left) {                       /* select a pattern */
+        if (first && pf->hold) pf->nchord = 0;
+        if (pf->arp_seq) {
+            if (selects_pattern(pf, note)) {
                 const uint8_t *q = select_pattern(pf, note);
-                if (pf->running && pf->hold && pf->hold_mode2) pf->pend_pat = q;
-                else { apply_pattern(pf, q); pf->seq_pos = 0; pf->step = 0; pf->step_left = 0.0; }
-            } else pf->shift_key = note;                           /* mode 1 left / mode 3 right: shift */
+                if (pf->running && pf->hold_mode2) pf->pend_pat = q;
+                else apply_pattern(pf, q);
+                if (!pf->running) pf->shift_key = shift_base(pf);
+            } else pf->shift_key = note;
         }
-        if (to_pm) {
-            int none = pf->nchord == 0 || (first && pf->hold);
-            if (first && pf->hold) pf->nchord = 0;               /* a new chord replaces the latched one */
-            add_sorted(pf->chord, pf->chord_vel, &pf->nchord, note, vel);
-            pf->last_key = note;
-            if (!pf->running || none) { pf->running = 1; pf->step = 0; pf->seq_pos = 0; pf->step_left = pf->beat_units = 0.0; pf->beat_ph = 0.f; pf->paused = 0; }
+        add_sorted(pf->chord, pf->chord_vel, &pf->nchord, note, vel);
+        pf->last_key = note;
+        if (!pf->running) {
+            pf->running = 1; pf->step = 0; pf->seq_pos = 0;
+            pf->step_left = pf->beat_units = 0.0; pf->beat_ph = 0.f; pf->paused = 0;
         }
-        if (normal) fm1anx_note_on(pf->e, note, vel);
-        else if (pattern_layer(pf) >= 0 && pf->e->layer_only < 0)
-            layer_note(pf->e, 1 - pattern_layer(pf), note, vel);
         return;
     }
     fm1anx_note_on(pf->e, note, vel);
@@ -463,14 +452,15 @@ void fm1anx_perf_note_off(fm1anx_perf_t *pf, int note)
     int layer = pf->e->layer_only;
     int route = pattern_layer(pf);
     if (playmode_active(pf) || (pf->running && (layer < 0 || route < 0 || route == layer))) {
-        if (routes_to_playmode(pf, note)) {
-            if (!pf->hold) remove_note(pf->chord, pf->chord_vel, &pf->nchord, note);
-            if (pf->nchord == 0) { pf->running = 0; stop_all_steps(pf); }
+        if (!pf->hold) {
+            remove_note(pf->chord, pf->chord_vel, &pf->nchord, note);
+            if (!pf->nchord) { pf->running = 0; stop_all_steps(pf); }
+            else if (pf->arp_seq && pf->shift_key == note) {
+                int key = pf->chord[pf->nchord - 1];
+                pf->shift_key = selects_pattern(pf, key) ? shift_base(pf) : key;
+            }
         }
-        if (!plays_normally(pf, note)) {
-            if (route < 0 || layer >= 0) return;
-            layer = 1 - route;
-        }
+        return;
     }
     if (pf->sustain) { if (pf->nsus < 32) { pf->sus_layer[pf->nsus] = (int8_t)layer; pf->sus_notes[pf->nsus++] = (int8_t)note; } return; }
     layer_note(pf->e, layer, note, 0);
@@ -486,7 +476,7 @@ static void set_target_abs(fm1anx_perf_t *pf, int t, int value)
 
 static void cc_input(fm1anx_perf_t *pf, int cc, int value)
 {
-    if (cc < 0 || cc > 127) return;
+    if (cc < 0 || cc > 127 || value < 0 || value > 127) return;
     pf->cc_val[cc] = (uint8_t)value; pf->moved[cc] = 1;
     if (cc == 1) pf->moved[FM1ANX_SRC_MW] = 1;
     if (cc == 4) pf->moved[FM1ANX_SRC_FC] = 1;
@@ -509,10 +499,13 @@ static void cc_input(fm1anx_perf_t *pf, int cc, int value)
     }
     switch (cc) {
     case 1:  pf->src[FM1ANX_SRC_MW - FM1ANX_SRC_AT] = v; return;
+    case 3:  fm1anx_perf_set_morph(pf, v); return;
+    case 8:  pf->e->layer_mode = value * 6 / 128; return;
+    case 71: case 72: case 73: case 74: return;  /* offsets in modulate */
     case 4:  pf->src[FM1ANX_SRC_FC - FM1ANX_SRC_AT] = v; return;
     case 7:  pf->src[FM1ANX_SRC_FV - FM1ANX_SRC_AT] = v; return;
     case 10: return; /* combine CC10 with the matrix in each block */
-    case 11: pf->e->vol = v; return;
+    case 11: return; /* expression applied each block */
     case 12: pf->src[FM1ANX_SRC_RBNZ - FM1ANX_SRC_AT] = v; return;
     case 13: pf->src[FM1ANX_SRC_RBNX - FM1ANX_SRC_AT] = v; return;
     case 64:
@@ -520,7 +513,11 @@ static void cc_input(fm1anx_perf_t *pf, int cc, int value)
         if (!pf->sustain) { for (int i = 0; i < pf->nsus; i++) layer_note(pf->e, pf->sus_layer[i], pf->sus_notes[i], 0); pf->nsus = 0; }
         return;
     case 65: pf->e->porta_on = value >= 64; return;
-    case 90: pf->arp_on = value >= 64; if (!pf->arp_on) { stop_all_steps(pf); pf->running = 0; } return;
+    case 90:
+        if (!pf->arp_on && value >= 64) { fm1anx_all_off(pf->e); pf->nsus = pf->nheld = 0; }
+        pf->arp_on = value >= 64;
+        if (!pf->arp_on) { stop_all_steps(pf); pf->running = pf->nchord = 0; pf->pend_pat = 0; }
+        return;
     case 91: if (pf->fx) pf->fx_base_rev = v; return;
     case 94: if (pf->fx) pf->fx_base_dly = v; return;
     case 120: case 123: stop_all_steps(pf); fm1anx_all_off(pf->e); pf->nheld = pf->nchord = 0; pf->running = 0; return;
@@ -548,8 +545,10 @@ void fm1anx_perf_set_morph(fm1anx_perf_t *pf, float m)
 void fm1anx_perf_set_source(fm1anx_perf_t *pf, int src, float v)
 {
     if (src == FM1ANX_SRC_MW) { cc_input(pf, 1, (int)(clampf(v, 0.f, 1.f) * 127.f + 0.5f)); return; }
-    if (src >= FM1ANX_SRC_KNOB1 && src <= FM1ANX_SRC_KNOB8)
-        for (int j = 0; j < 2; j++) pf->layer_knob[j][src - FM1ANX_SRC_KNOB1] = (int16_t)(clampf(v, 0.f, 1.f) * 127.f + 0.5f);
+    if (src >= FM1ANX_SRC_KNOB1 && src <= FM1ANX_SRC_KNOB8) {
+        cc_input(pf, 41 + src - FM1ANX_SRC_KNOB1, (int)(clampf(v, 0.f, 1.f) * 127.f + 0.5f));
+        return;
+    }
     if (src >= FM1ANX_SRC_AT && src < FM1ANX_SRC_END) { pf->src[src - FM1ANX_SRC_AT] = v; pf->moved[src] = 1; }
 }
 
@@ -570,20 +569,69 @@ int fm1anx_perf_fe_offset(int d)
     return (t & 0x80) ? tgt_off(t) - 1 : t;
 }
 
-int fm1anx_perf_knob_info(const fm1anx_perf_t *pf, int knob, int *param, int *depth, const char **name)
+static int knob_at(const fm1anx_perf_t *pf, int sc, int knob, int *param, int *depth, const char **name)
 {
-    int src = FM1ANX_SRC_KNOB1 + knob - 1, sc = pf->morph < 0.5f ? 0 : 1;
+    int src = FM1ANX_SRC_KNOB1 + knob - 1;
     *param = 0; *depth = 0; *name = "--";
     if (!pf->p || knob < 1 || knob > 8) return 0;
     for (int k = 0; k < 16; k++)
-        if (pf->mx[sc][k].src == src && pf->mx[sc][k].dest > 0 && pf->mx[sc][k].dest < 52) {
+        if ((pf->mx[sc][k].src == src || pf->mx[sc][k].src == 40 + knob) &&
+            pf->mx[sc][k].dest < 52 && k_mx_dest[pf->mx[sc][k].dest] != T_OFF) {
             *param = pf->mx[sc][k].dest; *depth = (int)pf->mx[sc][k].depth; *name = k_mx_name[*param]; return 1;
         }
     for (int k = 0; k < 2; k++)
-        if (pf->cmx[k].src == src && pf->cmx[k].dest > 0 && pf->cmx[k].dest < 6) {
+        if ((pf->cmx[k].src == src || pf->cmx[k].src == 40 + knob) && pf->cmx[k].dest > 0 && pf->cmx[k].dest < 6) {
             *param = 46 + pf->cmx[k].dest; *depth = (int)pf->cmx[k].depth; *name = k_mx_name[*param]; return 1;
         }
     return 0;
+}
+int fm1anx_perf_knob_info(const fm1anx_perf_t *pf, int knob, int *param, int *depth, const char **name)
+{
+    int sc = pf->morph >= 0.5f;
+    if (knob_at(pf, sc, knob, param, depth, name)) return 1;
+    /* In a stack or during morph the other scene can also be audible. */
+    if (pf->p && (pf->e->layer_mode >= FM1ANX_LAYER_DUAL || (pf->morph > 0.f && pf->morph < 1.f)))
+        return knob_at(pf, 1 - sc, knob, param, depth, name);
+    return 0;
+}
+/* FM1 defaults only occupy gaps. A slot never writes the patch. */
+static const int16_t quick_default[8] = {
+    AN1X_S_VCF_CUTOFF, AN1X_S_RESONANCE, T2(AN1X_S_FEG_DEPTH + 1), AN1X_S_FEG_D,
+    AN1X_S_ALGORITHM, AN1X_S_SYNC_PITCH, AN1X_S_SYNC_DEPTH, AN1X_S_FM_DEPTH
+};
+static const char *const quick_names[8] = {
+    "VCF Cutoff", "Resonance", "FEG Depth", "FEG Decay",
+    "Algorithm", "Sync Pitch", "SyncPitDep", "FM Depth"
+};
+const char *fm1anx_perf_quick_name(const fm1anx_perf_t *pf, int knob)
+{
+    int param, depth;
+    const char *name;
+    if (fm1anx_perf_knob_info(pf, knob, &param, &depth, &name)) return name;
+    return knob >= 1 && knob <= 8 ? quick_names[knob - 1] : "--";
+}
+int fm1anx_perf_knob_start(const fm1anx_perf_t *pf, int knob)
+{
+    int sc = pf->morph >= 0.5f, d, depth;
+    const char *name;
+    if (!pf->p || knob < 1 || knob > 8) return 0;
+    int assigned = fm1anx_perf_knob_info(pf, knob, &d, &depth, &name);
+    if (pf->moved[40 + knob]) return pf->cc_val[40 + knob];
+    if (assigned && !knob_at(pf, sc, knob, &d, &depth, &name)) {
+        sc ^= 1;
+        if (!knob_at(pf, sc, knob, &d, &depth, &name)) return 0;
+    }
+    if (depth) return 0; /* untouched CC is unipolar zero */
+    int t = assigned ? k_mx_dest[d] : quick_default[knob - 1];
+    if (t == AN1X_S_ALGORITHM) return pf->p->scene[sc][t] * 127 / 3;
+    if (t == T_DLY) return pf->p->common[0x31];
+    if (t == T_REV) return pf->p->common[0x41];
+    if (t == T_VARP) return pf->p->common[0x1d];
+    if (t == T_CVOL) return 127;
+    if (t < 0) return 64;
+    const uint8_t *scn = pf->p->scene[sc];
+    int o = tgt_off(t);
+    return t & 128 ? ((scn[o - 1] << 7) | scn[o]) >> 1 : scn[o];
 }
 void fm1anx_perf_set_tempo(fm1anx_perf_t *pf, float bpm) { pf->bpm = clampf(bpm, 20.f, 300.f); }
 
@@ -696,6 +744,16 @@ static void modulate(fm1anx_perf_t *pf)
     e->nvmod = 0;
     e->layered_mod = e->layer_mode >= FM1ANX_LAYER_DUAL;
     for (int i = 0; i < AN1X_SCENE_SIZE; i++) if (pf->direct_over[i]) { e->over[i] = -1; pf->direct_over[i] = 0; }
+    for (int q = 0; q < 8; ++q) if (pf->moved[41 + q]) {
+        int d, depth;
+        const char *name;
+        if (fm1anx_perf_knob_info(pf, q + 1, &d, &depth, &name)) continue;
+        int t = quick_default[q], o = tgt_off(t), value = pf->cc_val[41 + q];
+        if (o <= 0 || o >= AN1X_SCENE_SIZE) continue;
+        set_target_abs(pf, t, t == AN1X_S_ALGORITHM ? value / 32 : value);
+        pf->direct_over[o] = 1;
+        if (t & 128) pf->direct_over[o - 1] = 1;
+    }
     if (e->layered_mod) {
         memset(e->layer_mod, 0, sizeof e->layer_mod);
         for (int j = 0; j < 2; j++) memcpy(e->layer_over[j], e->over, sizeof e->layer_over[j]);
@@ -704,6 +762,7 @@ static void modulate(fm1anx_perf_t *pf)
     float pb = pf->src[FM1ANX_SRC_PB - FM1ANX_SRC_AT];
     float tune = pb * (pb >= 0.f ? (float)(sc[AN1X_S_PB_UP] - 64) : -(float)(sc[AN1X_S_PB_DOWN] - 64));
     float vol = 0.f, pan = 0.f, dly = 0.f, rev = 0.f;
+    float variation = (float)pf->p->common[0x1d] + 128.f * pf->p->common[0x1c];
     float w[2] = { 1.f - pf->morph, pf->morph };
 
     /* Free EG: 4 tracks x 192 steps, 128 = centre: each step the knob's move from its base (the scene's value),
@@ -752,7 +811,9 @@ static void modulate(fm1anx_perf_t *pf)
                     if (t & 0x80) { int x = (int)(v * 254.f); e->over[o - 1] = (int16_t)(x >> 7); e->over[o] = (int16_t)(x & 127);
                                     pf->direct_over[o - 1] = pf->direct_over[o] = 1; }
                     else { e->over[o] = (int16_t)(v * 127.f + 0.5f); pf->direct_over[o] = 1; }
-                } else if (t == T_CVOL) vol += v - 1.f;
+                } else if (t == T_VARP) variation = v * 127.f;
+                else if (t == T_TUNE) tune += 2.f * v - 1.f;
+                else if (t == T_CVOL) vol += v - 1.f;
                 else if (t == T_CPAN) pan += v * 2.f - 1.f;
                 else if (t == T_DLY) dly += v - pf->fx_base_dly;
                 else if (t == T_REV) rev += v - pf->fx_base_rev;
@@ -770,18 +831,28 @@ static void modulate(fm1anx_perf_t *pf)
                 continue;
             }
             float v = by_layer ? pf->layer_knob[sl][knob] / 127.f : src_value(pf, s);
+            if (t == T_VARP) variation += v * amount * weight;
             if (local) e->layer_mod[sl][tgt_off(t)] += v * amount * tgt_scale(t);
             if (v != 0.f) apply_target(pf, t, v * amount * weight, &tune, &vol, &pan, &dly, &rev);
         }
     }
     e->tune_semis = tune;
+    for (int cc = 71; cc <= 74; ++cc) if (pf->moved[cc]) {
+        int o = k_cc[cc];
+        float offset = (int)pf->cc_val[cc] - 64;
+        e->mod[o] += offset;
+        if (e->layered_mod) for (int j = 0; j < 2; ++j) e->layer_mod[j][o] += offset;
+    }
     e->vol = clampf(1.f + vol, 0.f, 1.5f);
+    if (pf->moved[7]) e->vol *= pf->cc_val[7] / 127.f;
+    if (pf->moved[11]) e->vol *= pf->cc_val[11] / 127.f;
     if (pf->moved[10]) {
         int offset = (int)pf->cc_val[10] - 64;
         pan += offset / (offset > 0 ? 63.f : 64.f);
     }
     e->pan = clampf(pan, -1.f, 1.f);
     if (pf->fx) {
+        fm1anx_fx_variation_control(pf->fx, variation);
         pf->fx->s.dly_return = clampf(pf->fx_base_dly + dly, 0.f, 1.f);
         pf->fx->s.rev_return = clampf(pf->fx_base_rev + rev, 0.f, 1.f);
     }

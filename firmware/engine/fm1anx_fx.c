@@ -639,6 +639,19 @@ void fm1anx_fx_apply(fm1anx_fx_t *fx)
     var_apply(fx);
 }
 
+/* Common Vari Param for factory Assign routes. Only change the live
+ * coefficient. Keep effect memories and preset data intact. */
+void fm1anx_fx_variation_control(fm1anx_fx_t *fx, float raw)
+{
+    int t = fx->s.var_type;
+    if (t <= FX_VAR_ROTARY) {
+        int index = (int)clampf(raw + 0.5f, 0.f, 127.f);
+        fx->v_rate = k_xg_lfo[index];
+    } else if (t >= FX_VAR_DIST && t <= FX_VAR_AMPSIM) {
+        fx->v_drive = 1.f + clampf(raw * 0.01f, 0.f, 1.f) * (t == FX_VAR_OVERDRIVE ? 12.f : 40.f);
+    }
+}
+
 void fm1anx_fx_set_var_drywet(fm1anx_fx_t *fx, float raw)
 {
     /* Distortion, Overdrive and Amp Sim have a three-way switch. */

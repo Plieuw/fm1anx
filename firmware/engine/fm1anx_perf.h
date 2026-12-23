@@ -110,6 +110,8 @@ const char *fm1anx_perf_mx_name(int param);      /* matrix param 0..51 (46..51 =
 /* the AN1x CC that sets the scene byte at off (as fm1anx_perf_cc receives it), -1 none: for sending knob moves */
 int fm1anx_perf_cc_of(int off);
 int fm1anx_perf_fe_offset(int d);                 /* Free EG track param 1..56 -> scene offset, -1 = off */
+const char *fm1anx_perf_quick_name(const fm1anx_perf_t *pf, int knob);
+int fm1anx_perf_knob_start(const fm1anx_perf_t *pf, int knob);
 int fm1anx_perf_knob_info(const fm1anx_perf_t *pf, int knob, int *param, int *depth, const char **name);
 
 /* render: arp/seq timing, Free EG, matrix, engine, effects */
