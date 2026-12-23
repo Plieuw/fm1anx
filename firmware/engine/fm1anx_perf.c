@@ -2,6 +2,7 @@
  * plieuwski
  */
 #include "fm1anx_math.h"
+#include "fm1anx_trace.h"
 #include "fm1anx_mem.h"
 #include "fm1anx_perf.h"
 
@@ -1054,6 +1055,7 @@ void fm1anx_perf_mix(fm1anx_perf_t *pf, float *outl, float *outr, int n)
                 float trim = pf->independent_rx && (mode == FM1ANX_LAYER_DUAL ||
                              mode == FM1ANX_LAYER_DUAL_UNISON) ? 0.5f : 1.f;
                 for (int i = 0; i < m; i++) {
+                    trace_pair(PRE_TRIM, outl[i], outr[i]);
                     pf->dry_l[(pf->dry_w + (uint32_t)i) & DRY_MASK] = outl[i] * trim;
                     pf->dry_r[(pf->dry_w + (uint32_t)i) & DRY_MASK] = outr[i] * trim;
                     outl[i] = pf->wet_l[i]; outr[i] = pf->wet_r[i];

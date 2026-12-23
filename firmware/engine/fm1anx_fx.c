@@ -7,6 +7,7 @@
  * plieuwski
  */
 #include "fm1anx_math.h"
+#include "fm1anx_trace.h"
 #include "fm1anx_mem.h"
 #include "fm1anx_fx.h"
 #include "fm1anx_dsp.h"
@@ -20,6 +21,7 @@ static void ln_init(fx_line_t *l, int16_t *mem, uint32_t len) { l->buf = mem; l-
 static inline void ln_write(fx_line_t *l, float x)
 {
     float v = x * 32767.f;
+    trace_store(l, v);
     v = v > 32767.f ? 32767.f : v < -32768.f ? -32768.f : v;      /* saturating 16-bit store */
     l->buf[l->w] = (int16_t)lrintf(v);
     if (++l->w >= l->len) l->w = 0;
@@ -813,29 +815,42 @@ FM1ANX_HOT static void fx_loop(fm1anx_fx_t *fx, const float *inl, const float *i
 {
     fm1anx_fx_settings_t *s = &fx->s;
     float du = 1.f / (float)n;
+#if !defined(FM1ANX_FX_TRACE) || defined(TRACE_EXTRA_HEADROOM)
+    /* 2.5.7 trial. Extra guard bit on sends, reciprocal gain at returns. */
+    const float dsend = .25f, dreturn = 4.f, rsend = .0625f, rreturn = 6.f;
+#else
+    /* Offline 2.5.6 reference. */
+    const float dsend = .5f, dreturn = 2.f, rsend = .125f, rreturn = 3.f;
+#endif
     for (int i = 0; i < n; i++) {
         float l, r, u = (float)i * du;
         /* Independent transfer into the effects processor. Preserve the
          * nominal drive level. Only the delay buffers use narrow storage. */
         float xl = fm1anx_bus24(inl[i]), xr = fm1anx_bus24(inr[i]);
+        trace_pair(INPUT, inl[i], inr[i]);
+        trace_pair(BUS, xl, xr);
         if (s->var_wet > 0.f) {                       /* stereo drive inserts, shared mid for modulation effects */
             float w = s->var_wet, wl, wr;
             s->var_wet = 1.f; var_process(fx, xl, xr, &wl, &wr, u); s->var_wet = w;
             l = xl * (1.f - w) + wl * w; r = xr * (1.f - w) + wr * w;
         } else { l = xl; r = xr; }
-        for (int b = 0; b < 3; b++) if (fx->eq_on[b]) { l = bq_run(&fx->eq[0][b], l); r = bq_run(&fx->eq[1][b], r); }
+        trace_pair(VARIATION, l, r);
+        for (int b = 0; b < 3; b++) {
+            if (fx->eq_on[b]) { l = bq_run(&fx->eq[0][b], l); r = bq_run(&fx->eq[1][b], r); }
+            trace_pair(LOW_EQ + b, l, r);
+        }
         float dl = 0, dr = 0, rl = 0, rr = 0;
-        /* Leave one guard bit on the 16-bit delay and reverb sends.
+        /* Reserve headroom in the 16-bit delay and reverb lines.
          * Restore their nominal gain at the returns. Keep the dry bus
          * and the level into drive/amp simulation unchanged. */
         if (s->dly_return > 0.f) {
-            dly_process(fx, l * 0.5f, r * 0.5f, &dl, &dr);
-            dl *= 2.f; dr *= 2.f;
+            dly_process(fx, l * dsend, r * dsend, &dl, &dr);
+            dl *= dreturn; dr *= dreturn;
         }
         float rin = 0.5f * (l + r);
         if (s->serial) rin += 0.5f * (dl + dr) * s->dly_return;
         if (s->rev_return > 0.f) {                    /* at half rate: two samples in, one step, outputs interpolated */
-            fx->rev_in += rin * 0.125f;
+            fx->rev_in += rin * rsend;
             if ((fx->rev_ph ^= 1) == 0) {
                 float nl, nr;
                 rev_process(fx, fx->rev_in, &nl, &nr, u);
@@ -846,13 +861,20 @@ FM1ANX_HOT static void fx_loop(fm1anx_fx_t *fx, const float *inl, const float *i
             } else { rl = fx->rev_out[0]; rr = fx->rev_out[1]; }
         }
         /* Digital return mix. PCM conversion belongs to the platform output. */
-        outl[i] = fm1anx_dsp_knee(l + dl * s->dly_return + rl * s->rev_return * 3.f, 0.75f, 1.09f) * 0.92f;   /* clean below 0.75 */
-        outr[i] = fm1anx_dsp_knee(r + dr * s->dly_return + rr * s->rev_return * 3.f, 0.75f, 1.09f) * 0.92f;
+        float sum_l = l + dl * s->dly_return + rl * s->rev_return * rreturn;
+        float sum_r = r + dr * s->dly_return + rr * s->rev_return * rreturn;
+        trace_pair(DELAY, dl * s->dly_return, dr * s->dly_return);
+        trace_pair(REVERB, rl * s->rev_return * rreturn, rr * s->rev_return * rreturn);
+        trace_pair(SUM, sum_l, sum_r);
+        outl[i] = fm1anx_dsp_knee(sum_l, 0.75f, 1.09f) * 0.92f;
+        outr[i] = fm1anx_dsp_knee(sum_r, 0.75f, 1.09f) * 0.92f;
+        trace_pair(OUTPUT, outl[i], outr[i]);
     }
 }
 
 void fm1anx_fx_process_stereo(fm1anx_fx_t *fx, const float *inl, const float *inr, float *outl, float *outr, int n)
 {
+    trace_begin(fx);
     flush_denormals(fx);
     block_lfos(fx, n);
     FM1ANX_FAR(fx_loop)(fx, inl, inr, outl, outr, n);

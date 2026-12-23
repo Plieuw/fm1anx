@@ -68,3 +68,10 @@ test-cores: build/test_cores
 build/test_cores: tests/test_cores.c firmware/an1x/an1x_presets.c $(ENGINE_SRC) $(ENGINE_HDR)
 	@mkdir -p build
 	$(CC) $(CFLAGS) -std=c11 -pthread -I firmware/an1x -I firmware/engine tests/test_cores.c firmware/an1x/an1x_presets.c $(ENGINE_SRC) -lm -o $@
+
+build/trace_fx build/trace_song build/trace_guard: tests/trace_fx.c firmware/engine/fm1anx_trace.h $(ENGINE_SRC) $(ENGINE_HDR)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -DFM1ANX_FX_TRACE -I firmware/an1x -I firmware/engine tests/trace_fx.c $(if $(filter build/trace_song,$@),-DTRACE_SONG tests/song.c,firmware/an1x/an1x_presets.c) $(ENGINE_SRC) -lm -o $@
+build/trace_song: tests/song.c
+build/trace_guard: CFLAGS += -DTRACE_EXTRA_HEADROOM
+build/trace_fx build/trace_guard: firmware/an1x/an1x_presets.c
