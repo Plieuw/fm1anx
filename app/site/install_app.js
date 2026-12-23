@@ -9,7 +9,7 @@
     const body = "Optional voice import (.syx, .mid or one .vanixpreset with AN1x SysEx). "
       + "User voices replace the numbered slots in the active bank. Back up your voices first.<br><br>"
       + '<input type="file" id="anxfile" accept=".syx,.mid,.midi,.vanixpreset"> <span id="anxinfo"></span>';
-    const asking = ui.ask("AN1x voices", body, [["go", "Continue"]]);
+    const asking = ui.ask("FM1ANX DSP 2.0 · AN1x voices", body, [["go", "Continue"]]);
     const inp = document.getElementById("anxfile");
     const info = document.getElementById("anxinfo");
     inp.addEventListener("change", () => {
