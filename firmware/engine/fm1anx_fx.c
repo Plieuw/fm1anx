@@ -745,13 +745,13 @@ static void block_lfos(fm1anx_fx_t *fx, int n)
     uint32_t inc = (uint32_t)(fx->v_rate / fx->sr * 4294967296.f) * (uint32_t)n;
     fx->bl_s0[0] = rom_sin(fx->lfo_ph); fx->bl_c0[0] = rom_sin(fx->lfo_ph + 0x40000000u);
     fx->bl_saw[0] = (float)(int32_t)fx->lfo_ph * (1.f / 2147483648.f);
-    fx->bl_rev[0] = sinf(2.f * PI_F * fx->rev_lfo);
+    fx->bl_rev[0] = rom_sin((uint32_t)(fx->rev_lfo * 4294967296.f));
     fx->lfo_ph += inc;
     fx->rev_lfo += (float)n / fx->sr; fx->rev_lfo -= floorf(fx->rev_lfo);
     fx->bl_s0[1] = rom_sin(fx->lfo_ph); fx->bl_c0[1] = rom_sin(fx->lfo_ph + 0x40000000u);
     fx->bl_saw[1] = (float)(int32_t)fx->lfo_ph * (1.f / 2147483648.f);
     if (fx->bl_saw[1] < fx->bl_saw[0] - 1.f) fx->bl_saw[0] = fx->bl_saw[1];      /* no ramp across the wrap */
-    fx->bl_rev[1] = sinf(2.f * PI_F * fx->rev_lfo);
+    fx->bl_rev[1] = rom_sin((uint32_t)(fx->rev_lfo * 4294967296.f));
     if (s->var_type == FX_VAR_PHASER) {                  /* stereo phaser: L and R 90 deg apart */
         for (int ch = 0; ch < 2; ch++) {
             float m = ch ? fx->bl_c0[0] : fx->bl_s0[0];

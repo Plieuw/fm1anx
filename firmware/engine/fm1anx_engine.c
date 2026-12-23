@@ -20,13 +20,49 @@ float fm1anx_mix_k = 6.f, fm1anx_mix_c = 10.f;   /* mixer: clean up to 6 (~10x a
 static inline float bip(float v)  { return (v - 64.f) * (1.f / 64.f); }   /* 64-centred -> -1..1 */
 static inline float uni(float v)  { return v * (1.f / 127.f); }
 static inline float semis(float s) { return exp2f(s * (1.f / 12.f)); }
+/* Factor the octave ROM into two 6-bit addresses. Generate from
+ * 2^(i/64) and 2^(i/4096), retaining precision for slow beating. */
+static const float pitch_hi[] = {
+    1.000000000f, 1.010889286f, 1.021897149f, 1.033024879f, 1.044273782f, 1.055645178f,
+    1.067140401f, 1.078760798f, 1.090507733f, 1.102382583f, 1.114386743f, 1.126521619f,
+    1.138788635f, 1.151189230f, 1.163724859f, 1.176396992f, 1.189207115f, 1.202156731f,
+    1.215247360f, 1.228480536f, 1.241857812f, 1.255380757f, 1.269050957f, 1.282870016f,
+    1.296839555f, 1.310961212f, 1.325236643f, 1.339667524f, 1.354255547f, 1.369002423f,
+    1.383909882f, 1.398979673f, 1.414213562f, 1.429613338f, 1.445180807f, 1.460917794f,
+    1.476826146f, 1.492907728f, 1.509164428f, 1.525598151f, 1.542210825f, 1.559004400f,
+    1.575980845f, 1.593142151f, 1.610490332f, 1.628027422f, 1.645755478f, 1.663676580f,
+    1.681792831f, 1.700106354f, 1.718619298f, 1.737333835f, 1.756252160f, 1.775376493f,
+    1.794709075f, 1.814252176f, 1.834008086f, 1.853979125f, 1.874167634f, 1.894575982f,
+    1.915206561f, 1.936061793f, 1.957144124f, 1.978456026f,
+};
+static const float pitch_lo[] = {
+    1.000000000f, 1.000169240f, 1.000338508f, 1.000507805f, 1.000677131f, 1.000846485f,
+    1.001015868f, 1.001185280f, 1.001354720f, 1.001524189f, 1.001693687f, 1.001863213f,
+    1.002032768f, 1.002202352f, 1.002371964f, 1.002541605f, 1.002711275f, 1.002880974f,
+    1.003050701f, 1.003220457f, 1.003390242f, 1.003560055f, 1.003729897f, 1.003899768f,
+    1.004069668f, 1.004239596f, 1.004409554f, 1.004579540f, 1.004749554f, 1.004919598f,
+    1.005089670f, 1.005259771f, 1.005429901f, 1.005600060f, 1.005770247f, 1.005940463f,
+    1.006110709f, 1.006280982f, 1.006451285f, 1.006621617f, 1.006791977f, 1.006962366f,
+    1.007132784f, 1.007303231f, 1.007473707f, 1.007644211f, 1.007814745f, 1.007985307f,
+    1.008155898f, 1.008326518f, 1.008497167f, 1.008667845f, 1.008838551f, 1.009009287f,
+    1.009180051f, 1.009350845f, 1.009521667f, 1.009692518f, 1.009863398f, 1.010034307f,
+    1.010205245f, 1.010376212f, 1.010547208f, 1.010718232f,
+};
+static inline float pitch_ratio(int steps)
+{
+    unsigned addr = (unsigned)steps & 4095u;
+    int oct = (steps - (int)addr) / 4096;
+    if (oct < -24 || oct > 24) return exp2f((float)steps / 4096.f);
+    float scale = oct < 0 ? 1.f / (float)(1u << -oct) : (float)(1u << oct);
+    return scale * pitch_hi[addr >> 6] * pitch_lo[addr & 63u];
+}
 /* VOP3 pitch target model: 4096 units/octave. Quantize the key once,
  * before glide, not the FM increment, tuning controls or phase. */
 static inline float note_hz(float n)
 {
     float target = (n - 69.f) * (4096.f / 12.f);
     int steps = (int)(target + (target < 0.f ? -0.5f : 0.5f));
-    return 440.f * exp2f((float)steps * (1.f / 4096.f));
+    return 440.f * pitch_ratio(steps);
 }
 
 /* DSP 2.5. Independently reconstructed transfer functions from H8 v1.04.
@@ -36,7 +72,7 @@ static inline float osc_ratio(float pitch, float fine)
 {
     int pc = grid((pitch - 64.f) * (4096.f / 12.f));
     int fc = grid(clampf(fine - 64.f, -50.f, 50.f) * (4096.f / 1200.f));
-    return exp2f((float)(pc + fc) * (1.f / 4096.f));
+    return pitch_ratio(pc + fc);
 }
 static inline float sync_pitch(float raw)
 {
@@ -51,9 +87,20 @@ static inline float fm_index(float raw)
 }
 /* H8 5225E/5378x. The panel only uses rates 13..254.
  * This closed form matches every integer entry at 0xCF03E. */
+static const uint8_t panel_rate[] = {
+    13, 21, 26, 31, 34, 38, 41, 45, 48, 51, 54, 56, 59, 62, 64, 67,
+    70, 72, 74, 77, 79, 81, 84, 86, 88, 90, 92, 95, 97, 99, 101, 103,
+    105, 107, 109, 111, 113, 115, 117, 118, 120, 122, 124, 126, 128, 130, 131, 133,
+    135, 137, 138, 140, 142, 144, 145, 147, 149, 151, 152, 154, 156, 157, 159, 161,
+    162, 164, 165, 167, 169, 170, 172, 173, 175, 177, 178, 180, 181, 183, 184, 186,
+    187, 189, 190, 192, 193, 195, 196, 198, 199, 201, 202, 204, 205, 207, 208, 210,
+    211, 213, 214, 215, 217, 218, 220, 221, 223, 224, 225, 227, 228, 230, 231, 232,
+    234, 235, 236, 238, 239, 241, 242, 243, 245, 246, 247, 249, 250, 251, 253, 254,
+};
 static inline int env_code(float x)
 {
     x = clampf(x, 0.f, 127.f);
+    if (x == (float)(int)x) return panel_rate[(int)x];
     return x > 0.f ? grid(13.f + 241.f * powf(x / 127.f, 0.7f)) : 13;
 }
 /* VOP3 rate fit measured on the FS1R. Time to cover 2/3 of the
@@ -487,8 +534,8 @@ static float wave_fund(const wave_desc_t *w)
 {
     float re = 0.f, im = 0.f;
     for (int i = 0; i < w->n; i++) {
-        float ph = 2.f * PI_F * (float)w->pos[i] * (1.f / 4294967296.f);
-        re += w->jump[i] * cosf(ph); im -= w->jump[i] * sinf(ph);
+        uint32_t ph = w->pos[i];
+        re += w->jump[i] * rom_sine(ph + 0x40000000u); im -= w->jump[i] * rom_sine(ph);
     }
     return sqrtf(re * re + im * im) * 0.5f;
 }
@@ -603,6 +650,7 @@ typedef struct {
     wave_desc_t w1, w2; edge_t ed1, ed2;
     int32_t inc1, inc2, incm; float inv1, inv2, fm_k, fm_slow, sub_inc, fm_norm;
     int fm_src2, fm_to_slave, fm_to_master, sync;
+    float wide_sync; /* unclamped slave distance, zero on ordinary path */
 } pair_p_t;
 /* Edge is a loudness/shape control, not a second FM depth control. Keep the
  * audio tap untouched; use the bounded oscillator control tap for FM. */
@@ -621,11 +669,45 @@ static inline float slave_fm_scale(int alg, int source, float sync_mul)
     return alg == 3 && source == 0 && sync_mul < 1.f ? sync_mul : 1.f;
 }
 
+/* For extreme FM, keep the full phase distance until AFTER sync.
+ * At these rates sample the raw wave, letting partials fold. Drain the
+ * pending two-sample residual. The exact chip boundary is unknown. */
+static inline uint32_t wrap_distance(float distance)
+{
+    float cycles = distance * (1.f / 4294967296.f);
+    float frac = cycles - (float)(int)cycles;
+    if (frac < 0.f) return 0u - (uint32_t)(-frac * 4294967296.f);
+    return (uint32_t)(frac * 4294967296.f);
+}
+static inline float overrate_tick(fm1anx_osc_t *o, const wave_desc_t *w, float distance, int32_t master)
+{
+    uint32_t start = o->phase;
+    if (master > 0) {
+        o->phase_m += (uint32_t)master;
+        if (o->phase_m < (uint32_t)master) {
+            float frac = (float)o->phase_m / (float)master;
+            distance *= (float)grid(frac * 4096.f) / 4096.f;
+            start = 0;
+        }
+    }
+    o->phase = start + wrap_distance(distance);
+    float cur = wave_value(w, o->phase) + o->nxt;
+    o->nxt = 0.f;
+    return pb_out(o, cur);
+}
+
 static inline void fm_route(pair_p_t *p, int alg)
 {
     p->sync = alg != 0;
     p->fm_to_master = alg == 1 || alg == 2;
     p->fm_to_slave = alg == 0 || alg == 1 || alg == 3;
+}
+
+/* Experimental direct 12-bit voice lookup. Keep all phase bits in
+ * the accumulator, including those below the table address. */
+static inline float voice_sine(uint32_t phase)
+{
+    return rom_sine(phase & 0xfff00000u);
 }
 
 static inline __attribute__((always_inline)) void osc_pair(const pair_p_t *p, fm1anx_osc_t *o1, fm1anx_osc_t *o2, uint32_t *subph, float *s1o, float *s2o)
@@ -638,7 +720,7 @@ static inline __attribute__((always_inline)) void osc_pair(const pair_p_t *p, fm
     float s2 = osc_tick(o2, &p->w2, p->inc2, p->inv2, 0);
     if (p->ed2.lp < 1.f) { o2->lp += (s2 - o2->lp) * p->ed2.lp; o2->lp2 += (o2->lp - o2->lp2) * p->ed2.lp; s2 = o2->lp2; }
     s2 *= p->ed2.g;
-    if (p->ed2.sw > 0.f) s2 += (rom_sine(ph2 + p->ed2.ph) * p->ed2.sg - s2) * p->ed2.sw;
+    if (p->ed2.sw > 0.f) s2 += (voice_sine(ph2 + p->ed2.ph) * p->ed2.sg - s2) * p->ed2.sw;
     /* FM modulator (source 2): VCO2, VCO1 (self), VCO1 sub-octave, or a slow source. Oscillator modulators are
      * unipolar (0..1) on the AN1x: FM depth also raises the carrier pitch (recorded: 264 -> 538 Hz over a sweep) */
     float fmod;
@@ -647,21 +729,26 @@ static inline __attribute__((always_inline)) void osc_pair(const pair_p_t *p, fm
     case 1:  /* Model the self-FM feedback filter with two delayed samples.
               * Unity at DC and a zero at Nyquist. No filtering of VCO2. */
         fmod = fm_control(0.5f * (o1->last + o1->prior), p->fm_norm); break;
-    case 2:  *subph += (uint32_t)(int32_t)p->sub_inc; fmod = (*subph & 0x80000000u) ? 0.f : 1.f; break;
+    case 2:  *subph += wrap_distance(p->sub_inc); fmod = (*subph & 0x80000000u) ? 0.f : 1.f; break;
     default: fmod = p->fm_slow; break;
     }
     /* VCO1: linear FM on the integer phase increment (can go through zero) */
     int32_t i1 = p->inc1, im = p->incm;
+    float wide = p->wide_sync;
     if (p->fm_k != 0.f) {
         float d = p->fm_k * fmod;
-        if (p->fm_to_slave) i1 = (int32_t)clampf((float)p->inc1 + d, -1932735283.f, 1932735283.f);   /* |inc| < 0.45 */
+        if (p->fm_to_slave) {
+            float distance = (wide != 0.f ? wide : (float)p->inc1) + d;
+            if (fabsf(distance) >= 2147483648.f) wide = distance;
+            else { i1 = (int32_t)distance; wide = 0.f; }
+        }
         if (p->fm_to_master) im = (int32_t)clampf((float)p->incm + d, 1.f, 1932735283.f);
     }
     float in1 = i1 == p->inc1 ? p->inv1 : (i1 ? 1.f / fabsf((float)i1) : 0.f);   /* FM moves the increment */
-    float s1 = osc_tick(o1, &p->w1, i1, in1, p->sync ? im : 0);
+    float s1 = wide != 0.f ? overrate_tick(o1, &p->w1, wide, p->sync ? im : 0) : osc_tick(o1, &p->w1, i1, in1, p->sync ? im : 0);
     if (p->ed1.lp < 1.f) { o1->lp += (s1 - o1->lp) * p->ed1.lp; o1->lp2 += (o1->lp - o1->lp2) * p->ed1.lp; s1 = o1->lp2; }
     s1 *= p->ed1.g;
-    if (p->ed1.sw > 0.f) s1 += (rom_sine(ph1 + p->ed1.ph) * p->ed1.sg - s1) * p->ed1.sw;
+    if (p->ed1.sw > 0.f) s1 += (voice_sine(ph1 + p->ed1.ph) * p->ed1.sg - s1) * p->ed1.sw;
     o2->last = s2; o1->prior = o1->last; o1->last = s1;
     *s1o = s1; *s2o = s2;
 }
@@ -1398,9 +1485,16 @@ static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *li
 
         wave_desc_t w1 = wave_desc(b.v1.wave, pw1), w2 = wave_desc(b.v2.wave, pw2);
         int32_t inc1 = hz_inc(f1 * sync_mul, isr), inc2 = hz_inc(f2, isr), incm = hz_inc(fm_master, isr);
-        float fm_k = fm_amt * (float)(b.fm_src2 == 0 ? inc2 : inc1);   /* DX-style index: dev = I * f_mod */
+        float wide_sync = 0.f;
+        if (b.alg && f1 * sync_mul * isr > 0.45f) {
+            float distance = f1 * sync_mul * isr * 4294967296.f;
+            if (distance >= 2147483648.f) wide_sync = distance;
+            else inc1 = (int32_t)distance;
+        }
+        float slave = wide_sync != 0.f ? wide_sync : (float)inc1;
+        float fm_k = fm_amt * (b.fm_src2 == 0 ? (float)inc2 : slave);   /* DX-style index: dev = I * f_mod */
         fm_k *= slave_fm_scale(b.alg, b.fm_src2, sync_mul);
-        float sub_inc = (float)inc1 * 0.5f;
+        float sub_inc = slave * 0.5f;
         /* Leave synced, FM and phase-locked pairs on their original start.
          * Unsigned multiplication wraps exactly like the phase accumulators. */
         int drift = !b.alg && b.fm_depth == 0.f && inc1 != inc2 &&
@@ -1426,7 +1520,7 @@ static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *li
         float inv1 = inc1 ? 1.f / fabsf((float)inc1) : 0.f, inv2 = inc2 ? 1.f / fabsf((float)inc2) : 0.f;
 
         pair_p_t pp = { w1, w2, ed1, ed2, inc1, inc2, incm, inv1, inv2, fm_k, fm_slow, sub_inc, fm_norm,
-                        b.fm_src2, 0, 0, 0 };
+                        b.fm_src2, 0, 0, 0, wide_sync };
         fm_route(&pp, b.alg);
 
         /* VOP3-style approach to an aim with a separate crossing target.

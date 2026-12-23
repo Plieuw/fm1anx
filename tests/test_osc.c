@@ -367,7 +367,7 @@ static void test_edge_phase(void)
         p.inv1 = 1.f / p.inc1; p.inv2 = 1.f / p.inc2;
         uint32_t pa = a.phase, pb = b.phase;
         osc_pair(&p, &a, &b, &sub, &x, &z);
-        CHECK(fabsf(x - rom_sine(old_a)) < 1e-6f && fabsf(z - rom_sine(old_b)) < 1e-6f,
+        CHECK(fabsf(x - rom_sine(old_a & 0xfff00000u)) < 1e-6f && fabsf(z - rom_sine(old_b & 0xfff00000u)) < 1e-6f,
               "EDGE must use the held phase at sample %d", i);
         old_a = pa; old_b = pb;
     }
@@ -390,7 +390,35 @@ static void test_h8_controls(void)
 
 int main(void)
 {
+    edge_init();
     test_h8_controls();
+    for (int i = -8192; i < 8192; ++i)
+        CHECK(fabsf(pitch_ratio(i) / exp2f(i / 4096.f) - 1.f) < 3e-7f, "pitch table %d", i);
+    for (int i = 0; i < 128; ++i)
+        CHECK(env_code(i) == grid(13.f + 241.f * powf(i / 127.f, 0.7f)), "rate table %d", i);
+    for (int dir = -1; dir <= 1; dir += 2) {
+        fm1anx_osc_t a = {0}, b = {0};
+        pair_p_t p = {0};
+        p.w1 = p.w2 = wave_desc(0, 0.5f);
+        p.fm_src2 = 3; p.fm_slow = 1.f; p.fm_to_slave = 1;
+        p.fm_k = dir * 1.25f * 4294967296.f;
+        uint32_t sub = 0;
+        float x, z;
+        osc_pair(&p, &a, &b, &sub, &x, &z);
+        CHECK(a.phase == dir * 0x40000000u, "multi-cycle FM %d", dir);
+        p.sync = 1; p.incm = 0x10000000;
+        a.phase_m = 0xf8000000u;
+        osc_pair(&p, &a, &b, &sub, &x, &z);
+        CHECK(a.phase == dir * 0xa0000000u, "sync before folding %d", dir);
+        p.wide_sync = 1.25f * 4294967296.f;
+        p.fm_k = 0.f;
+        a.phase_m = 0xf8000000u;
+        osc_pair(&p, &a, &b, &sub, &x, &z);
+        CHECK(a.phase == 0xa0000000u, "unmodulated wide slave");
+        p.fm_k = -1.125f * 4294967296.f;
+        osc_pair(&p, &a, &b, &sub, &x, &z);
+        CHECK(a.phase == 0xc0000000u, "FM returns slave below Nyquist");
+    }
     test_edge_phase();
     bl_init();
     test_sync_waves();
