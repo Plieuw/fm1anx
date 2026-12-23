@@ -915,11 +915,20 @@ static void fx_post(void *ctx)
 {
     fm1anx_perf_t *pf = ctx;
     int m = pf->fx_m;
-    uint32_t r = pf->dry_w - (uint32_t)FM1ANX_BLOCK;
-    float il[FM1ANX_BLOCK], ir[FM1ANX_BLOCK];
+    uint32_t r = (pf->dry_w - (uint32_t)FM1ANX_BLOCK) & DRY_MASK;
+    /* The previous block stays read-only until worker join. Normally
+     * contiguous, including short gate splits. Handle a realigned grid. */
+    const float *il = pf->dry_l + r, *ir = pf->dry_r + r;
+    float wrap_l[FM1ANX_BLOCK], wrap_r[FM1ANX_BLOCK];
+    if (r + (uint32_t)m > DRY_MASK + 1u) {
+        for (int i = 0; i < m; ++i) {
+            wrap_l[i] = pf->dry_l[(r + (uint32_t)i) & DRY_MASK];
+            wrap_r[i] = pf->dry_r[(r + (uint32_t)i) & DRY_MASK];
+        }
+        il = wrap_l; ir = wrap_r;
+    }
     float pk = 0.f;
     for (int i = 0; i < m; i++) {
-        il[i] = pf->dry_l[(r + (uint32_t)i) & DRY_MASK]; ir[i] = pf->dry_r[(r + (uint32_t)i) & DRY_MASK];
         float l = fabsf(il[i]), rpk = fabsf(ir[i]);
         if (l > pf->fx_in_peak) pf->fx_in_peak = l;
         if (rpk > pf->fx_in_peak) pf->fx_in_peak = rpk;

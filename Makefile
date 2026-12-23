@@ -75,3 +75,7 @@ build/trace_fx build/trace_song build/trace_guard: tests/trace_fx.c firmware/eng
 build/trace_song: tests/song.c
 build/trace_guard: CFLAGS += -DTRACE_EXTRA_HEADROOM
 build/trace_fx build/trace_guard: firmware/an1x/an1x_presets.c
+
+build/bench_fx: tests/bench_fx.c firmware/engine/fm1anx_fx.c $(ENGINE_HDR)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -I firmware/an1x -I firmware/engine tests/bench_fx.c firmware/engine/fm1anx_fx.c -lm -o $@

@@ -159,18 +159,17 @@ static inline float ap_run(fx_line_t *l, float x, float g, float d_samples)
 static void rev_process(fm1anx_fx_t *fx, float in, float *ol, float *or_, float u)
 {
     const rev_type_t *t = &k_rev[fx->s.rev_type];
-    float sr = fx->rsr, r = sr / 29761.f * fx->rev_size;   /* half rate */
+
     /* predelay line also feeds the early reflections */
     ln_write(&fx->rl[R_PRE], in);
-    float pre = clampf((fx->s.rev_predelay_ms + t->pre) * 0.001f * sr, 1.f, (float)fx->rl[R_PRE].len - 2.f);
-    float x = ln_readf(&fx->rl[R_PRE], pre);
+    float x = ln_readf(&fx->rl[R_PRE], fx->rev_pre);
     { float q = 1.f - t->bw; fx->rev_bw += (x - fx->rev_bw) * (1.f - q * q); }   /* input bandwidth (2 samples a step) */
     x = fx->rev_bw;
     float gi = fx->rev_diff_in;
     x = ap_run(&fx->rl[R_IN1], x, gi, 0); x = ap_run(&fx->rl[R_IN2], x, gi, 0);
     x = ap_run(&fx->rl[R_IN3], x, gi * 0.83f, 0); x = ap_run(&fx->rl[R_IN4], x, gi * 0.83f, 0);
 
-    float mod = 16.f * r / 1.6f * (fx->bl_rev[0] + (fx->bl_rev[1] - fx->bl_rev[0]) * u);
+    float mod = fx->rev_mod_span * (fx->bl_rev[0] + (fx->bl_rev[1] - fx->bl_rev[0]) * u);
     float dec = fx->rev_decay, gt = fx->rev_diff_tank, dk = fx->rev_damp_k * fx->rev_damp_k;   /* 2 samples a step */
 
     float a = x + dec * fx->rev_tank_fb[1];
@@ -200,11 +199,9 @@ static void rev_process(fm1anx_fx_t *fx, float in, float *ol, float *or_, float 
     /* early reflections from the predelay line (halls, rooms, stages) */
     float el = 0.f, er = 0.f;
     if (fx->rev_er_gain > 0.f) {
-        static const float ms[8] = { 7.f, 11.f, 17.f, 23.f, 31.f, 41.f, 53.f, 67.f };
         static const float g[8]  = { 0.9f, -0.8f, 0.7f, -0.6f, 0.5f, -0.45f, 0.4f, -0.35f };
-        float k = fx->rev_size * 0.001f * sr, mx = (float)fx->rl[R_PRE].len - 2.f;
         for (int i = 0; i < 8; i++) {                   /* whole-sample taps (a 1997 DSP's ERs were too) */
-            float v = ln_tap(&fx->rl[R_PRE], (uint32_t)clampf(pre + ms[i] * k, 1.f, mx)) * g[i];
+            float v = ln_tap(&fx->rl[R_PRE], fx->rev_early[i]) * g[i];
             if (i & 1) er += v; else el += v;
         }
         el *= fx->rev_er_gain; er *= fx->rev_er_gain;
@@ -223,6 +220,12 @@ static void rev_process(fm1anx_fx_t *fx, float in, float *ol, float *or_, float 
 static inline float msamp(const fm1anx_fx_t *fx, float ms)
 {
     return clampf(ms * 0.001f * fx->sr, 1.f, (float)FM1ANX_FX_DLY_LEN - 2.f);
+}
+
+static void tempo_taps(fm1anx_fx_t *fx)
+{
+    fx->dly_tap[0] = (uint32_t)msamp(fx, fx->s.dly_ms[0]);
+    fx->dly_tap[1] = (uint32_t)msamp(fx, fx->s.dly_ms[0] * 0.75f);
 }
 
 static void dly_process(fm1anx_fx_t *fx, float il, float ir, float *ol, float *or_)
@@ -251,31 +254,28 @@ static void dly_process(fm1anx_fx_t *fx, float il, float ir, float *ol, float *o
         ln_write(R, fabsf(r) < (1.f / 32767.f) ? 0.f : r);
         break; }
     case FX_DLY_ECHO: {
-        float tl = ln_read(L, (uint32_t)msamp(fx, s->dly_ms[0]));
-        float tr = ln_read(R, (uint32_t)msamp(fx, s->dly_ms[2]));
+        float tl = ln_read(L, fx->dly_tap[0]);
+        float tr = ln_read(R, fx->dly_tap[2]);
         ln_write(L, il + fb * DAMP(0, tl)); ln_write(R, ir + fb2 * DAMP(1, tr));
-        *ol = ln_read(L, (uint32_t)msamp(fx, s->dly_ms[0]));
-        *or_ = ln_read(R, (uint32_t)msamp(fx, s->dly_ms[2]));
+        *ol = ln_read(L, fx->dly_tap[0]);
+        *or_ = ln_read(R, fx->dly_tap[2]);
         break; }
     case FX_DLY_CROSS: {
-        float tl = ln_read(L, (uint32_t)msamp(fx, s->dly_ms[0])), tr = ln_read(R, (uint32_t)msamp(fx, s->dly_ms[2]));
+        float tl = ln_read(L, fx->dly_tap[0]), tr = ln_read(R, fx->dly_tap[2]);
         ln_write(L, il + fb2 * DAMP(0, tr)); ln_write(R, ir + fb * DAMP(1, tl));
         *ol = tl; *or_ = tr;
         break; }
     case FX_DLY_TEMPO: {
-        float t = ln_read(L, (uint32_t)msamp(fx, s->dly_ms[0]));
+        float t = ln_read(L, fx->dly_tap[0]);
         ln_write(L, 0.5f * (il + ir) + fb * DAMP(0, t));
-        *ol = t; *or_ = ln_read(L, (uint32_t)msamp(fx, s->dly_ms[0] * 0.75f));
+        *ol = t; *or_ = ln_read(L, fx->dly_tap[1]);
         break; }
     default: {                                        /* ER1, ER2, gate, reverse gate: tap patterns */
-        static const float er1[12] = { 3, 7, 11, 13, 19, 23, 29, 31, 37, 43, 47, 53 };
-        static const float er2[12] = { 5, 9, 15, 21, 27, 33, 41, 49, 57, 65, 73, 81 };
         ln_write(L, 0.5f * (il + ir));
-        const float *tp = s->dly_type == FX_DLY_ER1 ? er1 : er2;
-        float span = s->dly_type >= FX_DLY_GATE ? 3.f : 1.f, l = 0, r = 0;
+        float l = 0, r = 0;
         for (int i = 0; i < 12; i++) {
             float g = s->dly_type == FX_DLY_REVERSE ? 0.2f + 0.07f * i : 1.f - 0.07f * i;
-            float v = ln_read(L, (uint32_t)msamp(fx, tp[i] * span)) * g * 0.35f;
+            float v = ln_read(L, fx->dly_tap[i]) * g * 0.35f;
             if (i & 1) r += v; else l += v;
         }
         *ol = l; *or_ = r;
@@ -489,9 +489,9 @@ static void var_process(fm1anx_fx_t *fx, float xl, float xr, float *ol, float *o
         l = bq_run(&fx->v_eq[0][1], bq_run(&fx->v_eq[0][0], l));
         r = bq_run(&fx->v_eq[1][1], bq_run(&fx->v_eq[1][0], r));
     }
-    float w = s->var_wet;
-    *ol = x * (1.f - w) + l * w;
-    *or_ = x * (1.f - w) + r * w;
+    /* Wet only. The caller mixes the original stereo channels once. */
+    *ol = l;
+    *or_ = r;
 }
 
 float fm1anx_fx_lfo_hz(int idx) { return k_xg_lfo[idx & 127]; }
@@ -623,6 +623,18 @@ void fm1anx_fx_apply(fm1anx_fx_t *fx)
          * Keep nominal times in the settings and round once per edit. */
         for (int i = 0; i < 4; i++)
             fx->dly_tap[i] = (uint32_t)(msamp(fx, s->dly_ms[i] * 1.00045f + 0.11f) + 0.5f);
+    } else if (s->dly_type == FX_DLY_TEMPO) {
+        tempo_taps(fx);
+    } else if (s->dly_type == FX_DLY_ECHO || s->dly_type == FX_DLY_CROSS) {
+        fx->dly_tap[0] = (uint32_t)msamp(fx, s->dly_ms[0]);
+        fx->dly_tap[2] = (uint32_t)msamp(fx, s->dly_ms[2]);
+    } else {
+        static const float er1[12] = { 3, 7, 11, 13, 19, 23, 29, 31, 37, 43, 47, 53 };
+        static const float er2[12] = { 5, 9, 15, 21, 27, 33, 41, 49, 57, 65, 73, 81 };
+        const float *tp = s->dly_type == FX_DLY_ER1 ? er1 : er2;
+        float span = s->dly_type >= FX_DLY_GATE ? 3.f : 1.f;
+        for (int i = 0; i < 12; ++i)
+            fx->dly_tap[i] = (uint32_t)msamp(fx, tp[i] * span);
     }
     if (fx->rev_built_type != s->rev_type || fx->rev_built_sr != fx->rsr) rev_build(fx);
     const rev_type_t *t = &k_rev[s->rev_type];
@@ -635,6 +647,13 @@ void fm1anx_fx_apply(fm1anx_fx_t *fx)
     fx->rev_diff_in = 0.5f + 0.25f * s->rev_diffusion;
     fx->rev_diff_tank = 0.5f + 0.2f * s->rev_diffusion;
     float sr = fx->rsr;
+    /* Refresh predelay on every parameter edit, including same-type changes. */
+    static const float ms[8] = { 7.f, 11.f, 17.f, 23.f, 31.f, 41.f, 53.f, 67.f };
+    float k = fx->rev_size * 0.001f * sr, mx = (float)fx->rl[R_PRE].len - 2.f;
+    fx->rev_pre = clampf((fx->s.rev_predelay_ms + t->pre) * 0.001f * sr, 1.f, (float)fx->rl[R_PRE].len - 2.f);
+    fx->rev_mod_span = 16.f * (sr / 29761.f * fx->rev_size) / 1.6f;
+    for (int i = 0; i < 8; ++i)
+        fx->rev_early[i] = (uint16_t)clampf(fx->rev_pre + ms[i] * k, 1.f, mx);
     fx->k_rev_hg = 1.f - expf(-2.f * PI_F * s->rev_hpf_hz / sr);
     fx->k_rev_lg = 1.f - expf(-2.f * PI_F * clampf(s->rev_lpf_hz, 20.f, 0.45f * sr) / sr);
     for (int b = 0; b < 3; b++) fx->eq_on[b] = s->eq_g[b] > 0.05f || s->eq_g[b] < -0.05f;
@@ -698,7 +717,10 @@ void fm1anx_fx_set_tempo(fm1anx_fx_t *fx, float bpm)
 {
     if (bpm == fx->bpm) return;
     fx->bpm = bpm;
-    if (fx->s.dly_type == FX_DLY_TEMPO) fx->s.dly_ms[0] = tempo_ms(fx->s.dly_note, bpm);
+    if (fx->s.dly_type == FX_DLY_TEMPO) {
+        fx->s.dly_ms[0] = tempo_ms(fx->s.dly_note, bpm);
+        tempo_taps(fx);
+    }
 }
 
 static inline int w14(const uint8_t *c, int o) { return (c[o] << 7) | c[o + 1]; }
@@ -831,7 +853,7 @@ FM1ANX_HOT static void fx_loop(fm1anx_fx_t *fx, const float *inl, const float *i
         trace_pair(BUS, xl, xr);
         if (s->var_wet > 0.f) {                       /* stereo drive inserts, shared mid for modulation effects */
             float w = s->var_wet, wl, wr;
-            s->var_wet = 1.f; var_process(fx, xl, xr, &wl, &wr, u); s->var_wet = w;
+            var_process(fx, xl, xr, &wl, &wr, u);
             l = xl * (1.f - w) + wl * w; r = xr * (1.f - w) + wr * w;
         } else { l = xl; r = xr; }
         trace_pair(VARIATION, l, r);

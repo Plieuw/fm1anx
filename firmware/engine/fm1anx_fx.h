@@ -67,7 +67,7 @@ typedef struct {
     /* delay */
     int16_t dly_mem[2][FM1ANX_FX_DLY_LEN];
     fx_line_t dly_l, dly_r;
-    uint32_t dly_tap[4];
+    uint32_t dly_tap[12];  /* up to 12 early reflections */
     float dly_lp[2], dly_hp[2], dly_hp_k, dly_lp_k;
     /* reverb (Dattorro-style tank) */
     int16_t rev_mem[FM1ANX_FX_REV_LEN];
@@ -75,6 +75,8 @@ typedef struct {
     float rev_bw, rev_damp_st[2], rev_tank_fb[2], rev_lfo, rev_hp[2], rev_lp[2];
     float rsr, rev_in, rev_out[2], rev_mid[2];        /* the reverb at half rate: its rate, input sum, outputs */
     int   rev_ph;
+    float rev_pre, rev_mod_span;
+    uint16_t rev_early[8];
     uint16_t rev_tap[14];                             /* reverb output taps (samples)*/
     uint8_t eq_on[3];                                 /* EQ bands with gain (the flat ones skipped) */
     float rev_size, rev_decay, rev_damp_k, rev_er_gain, rev_diff_in, rev_diff_tank;

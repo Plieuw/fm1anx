@@ -1432,7 +1432,6 @@ static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *li
         } else {
             bp = &g_bset[idx];
         }
-        const block_p_t b = *bp;
 
         /* pitch: portamento (log domain), layer detune, bend/tune */
         if (glide_k >= 1.f || v->glide_freq <= 0.f) v->glide_freq = v->freq;
@@ -1446,68 +1445,68 @@ static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *li
         /* Centre the filter and FM control value in this render interval.
          * Fast attacks used to wait one entire block before opening. */
         float f0 = v->feg.level;
-        float fegl = 0.5f * (f0 + eg_block(&v->feg, &b.feg, n));
+        float fegl = 0.5f * (f0 + eg_block(&v->feg, &bp->feg, n));
         v->lfo_t += (float)n * isr;
-        float l1v = l1 * (b.lfo1_delay_s > 0.f ? clampf(v->lfo_t / b.lfo1_delay_s, 0.f, 1.f) : 1.f);   /* LFO1 delay */
+        float l1v = l1 * (bp->lfo1_delay_s > 0.f ? clampf(v->lfo_t / bp->lfo1_delay_s, 0.f, 1.f) : 1.f);   /* LFO1 delay */
         /* AN1x manual p.55: negative Decay makes Depth the end pitch.
          * The PEG signal also drives sync, PWM and FM. */
-        float peg = b.peg_reverse ? 1.f - v->peg : v->peg;
-        float pegs = b.peg_depth * peg;
-        float pm1 = semis(l1v * b.v1.pmod), pm2 = semis(l1v * b.v2.pmod);
-        float f1n = base * v->vco1_ratio * b.v1.pitch_mul * semis((b.peg_target & 1) ? pegs : 0.f);
-        float f2 = base * b.v2.pitch_mul * pm2 * semis((b.peg_target & 2) ? pegs : 0.f);
+        float peg = bp->peg_reverse ? 1.f - v->peg : v->peg;
+        float pegs = bp->peg_depth * peg;
+        float pm1 = semis(l1v * bp->v1.pmod), pm2 = semis(l1v * bp->v2.pmod);
+        float f1n = base * v->vco1_ratio * bp->v1.pitch_mul * semis((bp->peg_target & 1) ? pegs : 0.f);
+        float f2 = base * bp->v2.pitch_mul * pm2 * semis((bp->peg_target & 2) ? pegs : 0.f);
         float sync_mul = 1.f;
-        if (b.alg >= 1) sync_mul = semis(b.sync_semis + b.sync_depth * mod_src(b.sync_src, peg, fegl, l1v, l2, l2p, l2f));
-        int msw = b.alg >= 1 ? b.sync_modsw : 3;
+        if (bp->alg >= 1) sync_mul = semis(bp->sync_semis + bp->sync_depth * mod_src(bp->sync_src, peg, fegl, l1v, l2, l2p, l2f));
+        int msw = bp->alg >= 1 ? bp->sync_modsw : 3;
         float f1 = f1n * ((msw & 2) ? pm1 : 1.f);                         /* slave (VCO1) */
         float fm_master = f1n * ((msw & 1) ? pm1 : 1.f);                  /* sync master runs at VCO1 pitch */
-        float pw1 = clampf(b.v1.pw + b.v1.pwm_depth * mod_src(b.v1.pwm_src, peg, fegl, l1v, l2, l2p, l2f), 0.002f, 0.998f);
-        float pw2 = clampf(b.v2.pw + b.v2.pwm_depth * mod_src(b.v2.pwm_src, peg, fegl, l1v, l2, l2p, l2f), 0.002f, 0.998f);
+        float pw1 = clampf(bp->v1.pw + bp->v1.pwm_depth * mod_src(bp->v1.pwm_src, peg, fegl, l1v, l2, l2p, l2f), 0.002f, 0.998f);
+        float pw2 = clampf(bp->v2.pw + bp->v2.pwm_depth * mod_src(bp->v2.pwm_src, peg, fegl, l1v, l2, l2p, l2f), 0.002f, 0.998f);
         /* FM: depth x source 1, modulator = source 2 */
-        float fm_amt = b.fm_depth * (b.fm_src1 == 0 ? 1.f : mod_src(b.fm_src1, peg, fegl, l1v, l2, l2p, l2f));
-        float fm_slow = b.fm_src2 >= 3 ? mod_src(b.fm_src2 - 2, peg, fegl, l1v, l2, l2p, l2f) : 0.f;   /* PEG/FEG/LFO1/LFO2 */
-        edge_t ed1 = edge_setup(&b.v1, f1 * sync_mul, sr), ed2 = edge_setup(&b.v2, f2, sr);
-        float hpf_g = b.hpf_hz > 0.f ? 1.f - expf(-2.f * PI_F * b.hpf_hz * isr) : 0.f;
+        float fm_amt = bp->fm_depth * (bp->fm_src1 == 0 ? 1.f : mod_src(bp->fm_src1, peg, fegl, l1v, l2, l2p, l2f));
+        float fm_slow = bp->fm_src2 >= 3 ? mod_src(bp->fm_src2 - 2, peg, fegl, l1v, l2, l2p, l2f) : 0.f;   /* PEG/FEG/LFO1/LFO2 */
+        edge_t ed1 = edge_setup(&bp->v1, f1 * sync_mul, sr), ed2 = edge_setup(&bp->v2, f2, sr);
+        float hpf_g = bp->hpf_hz > 0.f ? 1.f - expf(-2.f * PI_F * bp->hpf_hz * isr) : 0.f;
 
         /* filter cutoff for this block */
-        float velf = 1.f + b.feg_vel * (vel - 1.f) * (b.feg_vel > 0 ? 1.f : -1.f);
-        float oct = b.cutoff_oct + b.feg_oct * fegl * velf
-                  + b.keytrk * ((float)v->note - 60.f) / 12.f + b.vcf_mod_oct * l1v;
+        float velf = 1.f + bp->feg_vel * (vel - 1.f) * (bp->feg_vel > 0 ? 1.f : -1.f);
+        float oct = bp->cutoff_oct + bp->feg_oct * fegl * velf
+                  + bp->keytrk * ((float)v->note - 60.f) / 12.f + bp->vcf_mod_oct * l1v;
         float fc = clampf(exp2f(oct), 8.f, fminf(fm1anx_fc_max, sr * 0.45f));   /* AN1x top: resonant peak at ~18 kHz */
-        vcf_coef_t vc = vcf_coefs(fc, b.res, sr, b.vcf_type);
+        vcf_coef_t vc = vcf_coefs(fc, bp->res, sr, bp->vcf_type);
         if (live && v->age >= newest) {                       /* the screen's live values: the newest voice's */
             newest = v->age;
             e->live_age = v->age;
             e->live_cutoff = clampf(fm1anx_cut_pivot + (oct - 2.92599941f - fm1anx_cut_pivot * (10.5f / 127.f)) * (127.f / fm1anx_cut_range), 0.f, 127.f);   /* cut_hz inverse */
             e->live_pw[0] = clampf(pw1 * 128.f, 0.f, 127.f);
             e->live_pw[1] = clampf(pw2 * 128.f, 0.f, 127.f);
-            e->live_sync = clampf(64.f + (b.alg >= 1 ? log2f(sync_mul) * 12.f : 0.f), 0.f, 127.f);
+            e->live_sync = clampf(64.f + (bp->alg >= 1 ? log2f(sync_mul) * 12.f : 0.f), 0.f, 127.f);
         }
 
-        float level = h8_vca(b.volume, b.aeg_vel, v->velocity);
+        float level = h8_vca(bp->volume, bp->aeg_vel, v->velocity);
         if (idx) level *= e->part_gain[idx - 1];
-        float vca_gain = am_gain(b.vca_mod, l1v);
+        float vca_gain = am_gain(bp->vca_mod, l1v);
         float th = (clampf(v->pan * e->layer_pan + e->pan_s, -1.f, 1.f) + 1.f) * (PI_F * 0.25f);
         /* Slew level changes over about 5 ms, outside the feedback path. */
         if (v->stack_trim != v->stack_target)
             v->stack_trim += clampf(v->stack_target - v->stack_trim, -200.f * n * isr, 200.f * n * isr);
         float gl = cosf(th) * 1.41421356f, gr = sinf(th) * 1.41421356f;
 
-        wave_desc_t w1 = wave_desc(b.v1.wave, pw1), w2 = wave_desc(b.v2.wave, pw2);
+        wave_desc_t w1 = wave_desc(bp->v1.wave, pw1), w2 = wave_desc(bp->v2.wave, pw2);
         int32_t inc1 = hz_inc(f1 * sync_mul, isr), inc2 = hz_inc(f2, isr), incm = hz_inc(fm_master, isr);
         float wide_sync = 0.f;
-        if (b.alg && f1 * sync_mul * isr > 0.45f) {
+        if (bp->alg && f1 * sync_mul * isr > 0.45f) {
             float distance = f1 * sync_mul * isr * 4294967296.f;
             if (distance >= 2147483648.f) wide_sync = distance;
             else inc1 = (int32_t)distance;
         }
         float slave = wide_sync != 0.f ? wide_sync : (float)inc1;
-        float fm_k = fm_amt * (b.fm_src2 == 0 ? (float)inc2 : slave);   /* DX-style index: dev = I * f_mod */
-        fm_k *= slave_fm_scale(b.alg, b.fm_src2, sync_mul);
+        float fm_k = fm_amt * (bp->fm_src2 == 0 ? (float)inc2 : slave);   /* DX-style index: dev = I * f_mod */
+        fm_k *= slave_fm_scale(bp->alg, bp->fm_src2, sync_mul);
         float sub_inc = slave * 0.5f;
         /* Leave synced, FM and phase-locked pairs on their original start.
          * Unsigned multiplication wraps exactly like the phase accumulators. */
-        int drift = !b.alg && b.fm_depth == 0.f && inc1 != inc2 &&
+        int drift = !bp->alg && bp->fm_depth == 0.f && inc1 != inc2 &&
                     fabsf(f1 - f2) < 0.1f * f1;
         if (v->o1.fresh && drift && v->last_inc1 && v->last_inc2) {
             v->o1.previous_phase = v->o1.phase = v->coast1;
@@ -1523,38 +1522,38 @@ static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *li
         /* The sine at Edge 0 is boosted on the audio path. Normalize the FM
          * tap by its nominal boosted fundamental, without changing its DC offset. */
         float fm_norm = 1.f;
-        if (b.fm_src2 <= 1 && fm_k != 0.f) {
-            float peak = b.fm_src2 == 0 ? ed2.sg : ed1.sg;
+        if (bp->fm_src2 <= 1 && fm_k != 0.f) {
+            float peak = bp->fm_src2 == 0 ? ed2.sg : ed1.sg;
             fm_norm = fm_tap_norm(peak);
         }
         float inv1 = inc1 ? 1.f / fabsf((float)inc1) : 0.f, inv2 = inc2 ? 1.f / fabsf((float)inc2) : 0.f;
 
         pair_p_t pp = { w1, w2, ed1, ed2, inc1, inc2, incm, inv1, inv2, fm_k, fm_slow, sub_inc, fm_norm,
-                        b.fm_src2, 0, 0, 0, wide_sync };
-        fm_route(&pp, b.alg);
+                        bp->fm_src2, 0, 0, 0, wide_sync };
+        fm_route(&pp, bp->alg);
 
         /* VOP3-style approach to an aim with a separate crossing target.
          * Preserve measured times. Fast A/D/R segments advance per sample,
          * including decay on the sample immediately after the attack peak. */
         int stage = v->aeg.stage;
-        int exact = (stage == 1 && (b.aeg.ca > 0.002f || b.aeg.cd > 0.002f)) ||
-                    (stage == 2 && b.aeg.cd > 0.002f) || (stage == 4 && b.aeg.cr > 0.002f);
+        int exact = (stage == 1 && (bp->aeg.ca > 0.002f || bp->aeg.cd > 0.002f)) ||
+                    (stage == 2 && bp->aeg.cd > 0.002f) || (stage == 4 && bp->aeg.cr > 0.002f);
         float a = v->aeg.level, da = 0.f;
         if (v->kill) {
             da = -a / (float)n; exact = 0; v->aeg.level = 0.f; v->aeg.stage = 0;
             v->kill = 0; v->gate = 0; v->note = -1;
-        } else if (!exact) da = (eg_block(&v->aeg, &b.aeg, n) - a) / (float)n;
-        v->peg *= eg_remaining(b.peg_coef, n);
+        } else if (!exact) da = (eg_block(&v->aeg, &bp->aeg, n) - a) / (float)n;
+        v->peg *= eg_remaining(bp->peg_coef, n);
         /* Provisional VCO1 bleed at the top two resonance settings.
          * Factory 095 has zero mixer levels. Use the actual oscillator,
          * never an impulse or free-running filter. Fade as other inputs rise. */
-        float drive = b.v1.level;
-        if (b.vcf_type <= 1 && b.res > 100.f / 102.f) {
-            float floor_gain = 0.05f * clampf((b.res * 102.f - 100.f) * 0.5f, 0.f, 1.f);
-            drive = fmaxf(drive, floor_gain - b.v2.level - b.ring - b.noise - b.feedback);
+        float drive = bp->v1.level;
+        if (bp->vcf_type <= 1 && bp->res > 100.f / 102.f) {
+            float floor_gain = 0.05f * clampf((bp->res * 102.f - 100.f) * 0.5f, 0.f, 1.f);
+            drive = fmaxf(drive, floor_gain - bp->v2.level - bp->ring - bp->noise - bp->feedback);
         }
-        vloop_t L = { pp, b.noise > 0.f, b.ring > 0.f, drive, b.v2.level, b.feedback, b.ring, b.noise,
-                      hpf_g, clampf((b.feedback - 0.6f) * 2.5f, 0.f, 1.f), vc, b.vcf_type, vca_gain, level * v->stack_trim, gl, gr, a, da, fm1anx_mix_k, fm1anx_mix_c, exact, b.aeg };
+        vloop_t L = { pp, bp->noise > 0.f, bp->ring > 0.f, drive, bp->v2.level, bp->feedback, bp->ring, bp->noise,
+                      hpf_g, clampf((bp->feedback - 0.6f) * 2.5f, 0.f, 1.f), vc, bp->vcf_type, vca_gain, level * v->stack_trim, gl, gr, a, da, fm1anx_mix_k, fm1anx_mix_c, exact, bp->aeg };
         FM1ANX_FAR(voice_loop)(v, &L, outl, outr, n);
         if (v->aeg.stage == 0) { v->note = -1; v->gate = 0; }
         /* denormal guard (see fm1anx_fx.c) */
