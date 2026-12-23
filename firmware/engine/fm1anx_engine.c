@@ -999,6 +999,7 @@ void fm1anx_init(fm1anx_engine_t *e, float sample_rate, int voices)
     e->nvoices = voices < 1 ? 1 : voices > FM1ANX_MAX_VOICES ? FM1ANX_MAX_VOICES : voices;
     e->noise = 0x12345678u; e->rng = 0x9E3779B9u;
     for (int i = 0; i < FM1ANX_MAX_VOICES; i++) e->voice[i].noise = 0x12345678u + 0x9E3779B9u * (uint32_t)i;
+    e->part_gain[0] = e->part_gain[1] = 1.f;
     e->out_gain = 0.077f; e->vol = 1.f;   /* AN1x gain staging: saw peak ~0.12, mixer ceiling ~1.0 (recordings) */
     e->split_note = 60;
     for (int i = 0; i < AN1X_SCENE_SIZE; i++) e->over[i] = -1;
@@ -1485,6 +1486,7 @@ static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *li
         }
 
         float level = h8_vca(b.volume, b.aeg_vel, v->velocity);
+        if (idx) level *= e->part_gain[idx - 1];
         float vca_gain = am_gain(b.vca_mod, l1v);
         float th = (clampf(v->pan * e->layer_pan + e->pan_s, -1.f, 1.f) + 1.f) * (PI_F * 0.25f);
         /* Slew level changes over about 5 ms, outside the feedback path. */

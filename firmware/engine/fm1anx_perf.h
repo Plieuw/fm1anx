@@ -35,6 +35,8 @@ typedef struct {
     float fe_len_bars;
     struct { uint8_t src, dest; float depth; } mx[2][16], cmx[2];
     uint8_t cc_val[128];
+    int independent_rx; /* configured receive channels differ */
+    int8_t layer_cc[2][96]; /* -1 until received, raw matrix sources */
     int16_t layer_knob[2][8]; /* -1 until moved on this receive channel */
     uint8_t moved[128];                                  /* source touched since patch load (direct control pickup) */
     uint8_t direct_over[AN1X_SCENE_SIZE];                /* scene bytes currently set by direct control */

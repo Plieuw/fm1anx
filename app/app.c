@@ -159,11 +159,13 @@ static void midi_in(void)                /* render: every packet that came in (S
 {
     uint32_t pkt;
     int port;
+    uint8_t r0 = rcv_ch[0], r1 = rcv_ch[1];
+    pf.independent_rx = r0 != r1 && r0 <= 15u && r1 <= 15u;
     while (plat_midi_in(&pkt, &port)) {
         uint32_t st = (pkt >> 8) & 0xFFu, d1 = (pkt >> 16) & 0x7Fu, d2 = (pkt >> 24) & 0x7Fu;
         if (st < 0xF0u) {
-            uint8_t ch = (uint8_t)(st & 15u), r0 = rcv_ch[0], r1 = rcv_ch[1];
-            eng.layer_only = (int8_t)(r0 == r1 || r0 > 15u || r1 > 15u ? -1 : ch == r0 ? 0 : ch == r1 ? 1 : -1);
+            uint8_t ch = (uint8_t)(st & 15u);
+            eng.layer_only = (int8_t)(!pf.independent_rx ? -1 : ch == r0 ? 0 : ch == r1 ? 1 : -1);
         }
         switch (st & 0xF0u) {            /* omni */
         case 0x90: if (d2) { fm1anx_perf_note_on(&pf, (int)d1, (int)d2); break; } /* fall through */
@@ -2075,7 +2077,7 @@ void app_splash(void)
     }
     cv_blit(0, 80);
     cv_begin(240, 24, C_BLACK);
-    cv_text(120 - text_w(&FONT_B, "DSP 2.5.4") / 2, 3, &FONT_B, "DSP 2.5.4", blue);
+    cv_text(120 - text_w(&FONT_B, "DSP 2.5.5") / 2, 3, &FONT_B, "DSP 2.5.5", blue);
     cv_blit(0, 148);
     cv_begin(240, 24, C_BLACK);
     int x = 73;

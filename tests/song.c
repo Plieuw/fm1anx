@@ -117,6 +117,8 @@ int main(int argc, char **argv)
             else if (st == 0xE0) fm1anx_perf_pitchbend(&pf, e->b[1] | e->b[2] << 7);
             ei++;
         }
+        pf.independent_rx = rcv[0] != rcv[1] && rcv[0] < 16 && rcv[1] < 16;
+        pf.e->layer_only = -1; /* End packet routing before sequencer playback. */
         fm1anx_perf_process(&pf, l, r, FM1ANX_BLOCK);
         if (getenv("VDBG")) { static double nxt = 0; if (t_now >= nxt) { nxt += 0.5; fprintf(stderr, "%5.1f", t_now);
             for (int k = 0; k < eng.nvoices; k++) { fm1anx_voice_t *v = &eng.voice[k]; if (v->note >= 0) fprintf(stderr, " n%d/L%d g%d a%.2f f%.2f", v->note, v->layer, v->gate, (double)v->aeg.level, (double)v->feg.level); }

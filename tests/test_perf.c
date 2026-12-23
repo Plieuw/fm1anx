@@ -212,6 +212,47 @@ static void unison_pitch(void)
     }
 }
 
+static void independent_levels(void)
+{
+    base_patch();
+    P.common[0x0C] = FM1ANX_LAYER_DUAL;
+    for (int j = 0; j < 2; ++j) {
+        uint8_t *m = P.scene[j] + AN1X_S_MATRIX;
+        m[0] = 40; m[1] = 43; m[2] = 84;
+    }
+    setup(); PF.independent_rx = 1;
+    E.layer_only = 0;
+    fm1anx_perf_cc(&PF,40,127); fm1anx_perf_cc(&PF,11,0);
+    E.layer_only = 1;
+    fm1anx_perf_cc(&PF,74,103); fm1anx_perf_cc(&PF,7,64);
+    E.layer_only = -1;
+    run(.01);
+    CHECK(E.layer_mod[0][AN1X_S_VCF_CUTOFF] == 0.f && E.layer_mod[1][AN1X_S_VCF_CUTOFF] == 39.f, "CC74 leaked between parts");
+    CHECK(E.layer_mod[0][AN1X_S_VCA_VOLUME] == 40.f && E.layer_mod[1][AN1X_S_VCA_VOLUME] == 0.f, "CC40 leaked between parts");
+    CHECK(E.part_gain[0] == 0.f && E.part_gain[1] == 64.f/127.f, "channel volume/expression");
+    fm1anx_perf_cc(&PF,74,64); fm1anx_perf_cc(&PF,11,127);
+    run(.01);
+    CHECK(E.layer_mod[1][AN1X_S_VCF_CUTOFF] == 0 && E.part_gain[0] == 1.f, "omni reset");
+    fm1anx_perf_set_patch(&PF,&P); run(.01);
+    CHECK(E.part_gain[1] == 1.f && E.layer_mod[0][AN1X_S_VCA_VOLUME] == 0.f, "patch recall");
+    static fm1anx_fx_t fx;
+    float normal[32];
+    for (int i = 0; i < 2; ++i) {
+        setup(); fm1anx_fx_init(&fx,SR); PF.fx = &fx; PF.independent_rx = i;
+        fm1anx_perf_note_on(&PF,60,100);
+        for (int b = 0; b < 24; ++b) fm1anx_perf_mix(&PF,L,R,32);
+        if (!i) memcpy(normal,PF.dry_l,sizeof normal);
+        else {
+            float peak = 0;
+            for (int k = 0; k < 32; ++k) {
+                peak = fmaxf(peak,fabsf(normal[k]));
+                CHECK(PF.dry_l[k] == normal[k] * .5f, "Dual FX input trim %d",k);
+            }
+            CHECK(peak > .0001f, "empty Dual measurement");
+        }
+    }
+}
+
 static void dual_modulation(void)
 {
     base_patch();
@@ -457,6 +498,7 @@ static void home_and_patterns(void)
 int main(void)
 {
     home_and_patterns();
+    independent_levels();
     test_banks();
     pattern_clock();
     detuned_phase();

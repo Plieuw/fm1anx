@@ -114,6 +114,7 @@ typedef struct {
     float live_cutoff, live_pw[2], live_sync;
     /* dual / split with the AN1x's two receive channels: notes of one channel play one layer only (-1 = both) */
     int8_t layer_only;
+    float part_gain[2]; /* volume and expression per receiving part */
     /* control smoothing: continuous scene settings slew over a few ms (the global set and the 2 layer sets),
      * pan too: stepped CCs and knob moves do not zipper */
     float sm[3][AN1X_SCENE_SIZE];

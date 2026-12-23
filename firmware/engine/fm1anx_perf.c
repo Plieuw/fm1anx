@@ -392,6 +392,7 @@ void fm1anx_perf_set_patch(fm1anx_perf_t *pf, const an1x_voice_t *patch)
         pf->cc_val[41 + q] = 0;
         pf->src[FM1ANX_SRC_KNOB1 + q - FM1ANX_SRC_AT] = 0.f;
     }
+    memset(pf->layer_cc, 0xff, sizeof pf->layer_cc);
     memset(pf->layer_knob, 0xff, sizeof pf->layer_knob);
     memset(pf->moved, 0, sizeof pf->moved); memset(pf->direct_over, 0, sizeof pf->direct_over);
     pf->nchord = pf->nheld = pf->nsus = 0; pf->keys_down = 0; pf->step = 0; pf->running = 0; pf->seq_pos = 0;
@@ -477,6 +478,10 @@ static void set_target_abs(fm1anx_perf_t *pf, int t, int value)
 static void cc_input(fm1anx_perf_t *pf, int cc, int value)
 {
     if (cc < 0 || cc > 127 || value < 0 || value > 127) return;
+    if (cc < 96) {
+        for (int j = 0; j < 2; ++j)
+            if (pf->e->layer_only < 0 || pf->e->layer_only == j) pf->layer_cc[j][cc] = (int8_t)value;
+    }
     pf->cc_val[cc] = (uint8_t)value; pf->moved[cc] = 1;
     if (cc == 1) pf->moved[FM1ANX_SRC_MW] = 1;
     if (cc == 4) pf->moved[FM1ANX_SRC_FC] = 1;
@@ -824,17 +829,21 @@ static void modulate(fm1anx_perf_t *pf)
             int knob = s >= 41 && s <= 48 ? s - 41 :
                 s >= FM1ANX_SRC_KNOB1 && s <= FM1ANX_SRC_KNOB8 ? s - FM1ANX_SRC_KNOB1 : -1;
             int by_layer = local && knob >= 0;
+            /* Named and numeric knob routes share the same per-part pickup.
+             * Other numeric sources follow their receive channel as well. */
+            int raw = local && knob < 0 && s > 1 && s < 96;
+            if (raw && pf->layer_cc[sl][s] < 0) continue;
             if (by_layer && pf->layer_knob[sl][knob] < 0) continue;
             if (local && depth == 0.f && pf->moved[s]) {
                 int o = tgt_off(t);
-                float v = by_layer ? pf->layer_knob[sl][knob] / 127.f : src_raw(pf, s);
+                float v = by_layer ? pf->layer_knob[sl][knob] / 127.f : raw ? pf->layer_cc[sl][s] / 127.f : src_raw(pf, s);
                 int x = (int)(v * 254.f);
                 if (t & 0x80) e->layer_over[sl][o - 1] = (int16_t)(x >> 7);
                 e->layer_over[sl][o] = (int16_t)((t & 0x80) ? x & 127 : (int)(v * 127.f + 0.5f));
             }
             if (depth == 0.f) {                                  /* direct control */
                 if (!pf->moved[s] || (sl < 2 && (pf->morph < 0.5f) != (sl == 0))) continue;
-                float v = by_layer ? pf->layer_knob[sl][knob] / 127.f : src_raw(pf, s);
+                float v = by_layer ? pf->layer_knob[sl][knob] / 127.f : raw ? pf->layer_cc[sl][s] / 127.f : src_raw(pf, s);
                 if (t >= 0) {
                     int o = tgt_off(t);
                     if (t & 0x80) { int x = (int)(v * 254.f); e->over[o - 1] = (int16_t)(x >> 7); e->over[o] = (int16_t)(x & 127);
@@ -859,7 +868,9 @@ static void modulate(fm1anx_perf_t *pf)
                 }
                 continue;
             }
-            float v = by_layer ? pf->layer_knob[sl][knob] / 127.f : src_value(pf, s);
+            float v = by_layer ? pf->layer_knob[sl][knob] / 127.f : raw ?
+                      (s == 13 ? (pf->layer_cc[sl][s] - 64.f) / 64.f : pf->layer_cc[sl][s] / 127.f)
+                      : src_value(pf, s);
             if (t == T_VARP) variation += v * amount * weight;
             if (local) e->layer_mod[sl][tgt_off(t)] += v * amount * tgt_scale(t);
             if (v != 0.f) apply_target(pf, t, v * amount * weight, &tune, &vol, &pan, &dly, &rev);
@@ -870,11 +881,20 @@ static void modulate(fm1anx_perf_t *pf)
         int o = k_cc[cc];
         float offset = (int)pf->cc_val[cc] - 64;
         e->mod[o] += offset;
-        if (e->layered_mod) for (int j = 0; j < 2; ++j) e->layer_mod[j][o] += offset;
+        if (e->layered_mod) for (int j = 0; j < 2; ++j)
+            if (pf->layer_cc[j][cc] >= 0) e->layer_mod[j][o] += pf->layer_cc[j][cc] - 64;
     }
     e->vol = clampf(1.f + vol, 0.f, 1.5f);
-    if (pf->moved[7]) e->vol *= pf->cc_val[7] / 127.f;
-    if (pf->moved[11]) e->vol *= pf->cc_val[11] / 127.f;
+    if (e->layered_mod) {
+        for (int j = 0; j < 2; ++j) {
+            int volume = pf->layer_cc[j][7], expression = pf->layer_cc[j][11];
+            e->part_gain[j] = (volume < 0 ? 1.f : volume / 127.f)
+                            * (expression < 0 ? 1.f : expression / 127.f);
+        }
+    } else {
+        if (pf->moved[7]) e->vol *= pf->cc_val[7] / 127.f;
+        if (pf->moved[11]) e->vol *= pf->cc_val[11] / 127.f;
+    }
     if (pf->moved[10]) {
         int offset = (int)pf->cc_val[10] - 64;
         pan += offset / (offset > 0 ? 63.f : 64.f);
@@ -1028,9 +1048,14 @@ void fm1anx_perf_mix(fm1anx_perf_t *pf, float *outl, float *outr, int n)
                 fm1anx_set_post(pf->e, fx_post, pf);
                 fm1anx_render_stereo(pf->e, outl, outr, m);
                 fm1anx_set_post(pf->e, 0, 0);
+                /* Measured demo fit for the two independently addressed
+                 * Dual parts. Keep the VCA loop and MASTER unchanged. */
+                int mode = pf->e->layer_mode;
+                float trim = pf->independent_rx && (mode == FM1ANX_LAYER_DUAL ||
+                             mode == FM1ANX_LAYER_DUAL_UNISON) ? 0.5f : 1.f;
                 for (int i = 0; i < m; i++) {
-                    pf->dry_l[(pf->dry_w + (uint32_t)i) & DRY_MASK] = outl[i];
-                    pf->dry_r[(pf->dry_w + (uint32_t)i) & DRY_MASK] = outr[i];
+                    pf->dry_l[(pf->dry_w + (uint32_t)i) & DRY_MASK] = outl[i] * trim;
+                    pf->dry_r[(pf->dry_w + (uint32_t)i) & DRY_MASK] = outr[i] * trim;
                     outl[i] = pf->wet_l[i]; outr[i] = pf->wet_r[i];
                 }
                 pf->dry_w += (uint32_t)m;
