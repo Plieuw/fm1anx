@@ -14,7 +14,7 @@ static inline float clampf(float x, float lo, float hi) { return x < lo ? lo : x
 float fm1anx_fc_max = 18000.f;               /* top of the cutoff range */
 float fm1anx_feg_oct = 16.1f, fm1anx_key_scale = 1.f;    /* FEG depth range over +-127 (0.127 oct/step, recorded), keytrack scale */
 float fm1anx_lvl_exp = 1.f;                 /* VCO level curve exponent */
-float fm1anx_vol_db = 0.375f;               /* VCA volume dB per step (calibration) */
+float fm1anx_vol_db = 0.3762875f;               /* VCA volume dB per step (calibration) */
 float fm1anx_lad_k = 4.2f, fm1anx_lad_c = 5.f;   /* ladder input headroom: a full-level sine (edge 0) passes clean, hot stacks bend */
 float fm1anx_mix_k = 6.f, fm1anx_mix_c = 10.f;   /* mixer: clean up to 6 (~10x a saw's rms), ceiling 10 */
 static inline float bip(float v)  { return (v - 64.f) * (1.f / 64.f); }   /* 64-centred -> -1..1 */
@@ -68,6 +68,17 @@ static inline float note_hz(float n)
 /* DSP 2.5. Independently reconstructed transfer functions from H8 v1.04.
  * Round each pitch destination separately before combining it with the key. */
 static inline int grid(float x) { return (int)(x + (x < 0.f ? -0.5f : 0.5f)); }
+/* H8 4B69A, CF1C0. Attenuation uses 1024 codes per octave.
+ * Reuse the two pitch LUTs for the negative fractional octave. */
+static inline float h8_vca(float volume, float sense, int velocity)
+{
+    if (volume <= 0.f) return 0.f;
+    float touch = sense < 0.f ? -sense * velocity : sense * (127 - velocity);
+    int code = grid(clampf((127.f - volume) * (fm1anx_vol_db * (1024.f / 6.0206f)) + touch, 0.f, 16384.f));
+    if (!code) return 32767.f / 32768.f;
+    int word = (int)(32768.f * pitch_ratio(-4 * (((code - 1) & 1023) + 1)));
+    return (float)(word >> ((code - 1) >> 10)) / 32768.f;
+}
 static inline float osc_ratio(float pitch, float fine)
 {
     int pc = grid((pitch - 64.f) * (4096.f / 12.f));
@@ -436,10 +447,8 @@ static void derive(block_p_t *b, const float *s, float sr)
     b->vcf_mod_oct= bip(s[AN1X_S_VCF_MOD]) * 4.f;
     b->aeg        = eg_coefs(s, AN1X_S_AEG_A, sr);
     b->aeg.sus    = b->aeg.sus > 0.f ? powf(b->aeg.sus, 1.8f) : 0.f;   /* AEG sustain 64 (from Init) recorded ~10.7 dB below the peak: level^1.8 */
-    /* VCA volume as a Yamaha-style attenuator: fixed dB per step (demo songs: Hardcore at 89/90 sits far below
-     * full-volume voices); 0 is off */
-    b->volume     = s[AN1X_S_VCA_VOLUME] ? exp2f((float)(s[AN1X_S_VCA_VOLUME] - 127) * fm1anx_vol_db * (1.f / 6.0206f)) : 0.f;
-    b->aeg_vel    = bip(s[AN1X_S_AEG_VEL]);
+    b->volume     = s[AN1X_S_VCA_VOLUME];
+    b->aeg_vel    = s[AN1X_S_AEG_VEL] - 64.f;
     b->vca_mod    = bip(s[AN1X_S_VCA_MOD]);
 }
 
@@ -1475,8 +1484,8 @@ static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *li
             e->live_sync = clampf(64.f + (b.alg >= 1 ? log2f(sync_mul) * 12.f : 0.f), 0.f, 127.f);
         }
 
-        float amp_vel = 1.f - (b.aeg_vel > 0 ? b.aeg_vel * (1.f - vel) : 0.f);
-        float vca_gain = amp_vel * am_gain(b.vca_mod, l1v);
+        float level = h8_vca(b.volume, b.aeg_vel, v->velocity);
+        float vca_gain = am_gain(b.vca_mod, l1v);
         float th = (clampf(v->pan * e->layer_pan + e->pan_s, -1.f, 1.f) + 1.f) * (PI_F * 0.25f);
         /* Slew level changes over about 5 ms, outside the feedback path. */
         if (v->stack_trim != v->stack_target)
@@ -1544,7 +1553,7 @@ static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *li
             drive = fmaxf(drive, floor_gain - b.v2.level - b.ring - b.noise - b.feedback);
         }
         vloop_t L = { pp, b.noise > 0.f, b.ring > 0.f, drive, b.v2.level, b.feedback, b.ring, b.noise,
-                      hpf_g, clampf((b.feedback - 0.6f) * 2.5f, 0.f, 1.f), vc, b.vcf_type, vca_gain, b.volume * v->stack_trim, gl, gr, a, da, fm1anx_mix_k, fm1anx_mix_c, exact, b.aeg };
+                      hpf_g, clampf((b.feedback - 0.6f) * 2.5f, 0.f, 1.f), vc, b.vcf_type, vca_gain, level * v->stack_trim, gl, gr, a, da, fm1anx_mix_k, fm1anx_mix_c, exact, b.aeg };
         FM1ANX_FAR(voice_loop)(v, &L, outl, outr, n);
         if (v->aeg.stage == 0) { v->note = -1; v->gate = 0; }
         /* denormal guard (see fm1anx_fx.c) */

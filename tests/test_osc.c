@@ -293,7 +293,7 @@ static void test_scene_cache(void)
                     break;
                 }
             }
-            fm1anx_vol_db = 0.375f;
+            fm1anx_vol_db = 0.3762875f;
         }
     }
 }
@@ -375,6 +375,11 @@ static void test_edge_phase(void)
 
 static void test_h8_controls(void)
 {
+    CHECK(h8_vca(0, 0, 127) == 0.f && h8_vca(127, 0, 127) == 32767.f / 32768.f, "VCA endpoints");
+    CHECK(h8_vca(111, 0, 80) == 0.5f && h8_vca(95, 0, 80) == 0.25f, "VCA octaves");
+    CHECK(h8_vca(127, 32, 95) == 0.5f && h8_vca(127, -32, 32) == 0.5f, "signed touch");
+    for (int n = 1; n <= 1024; n++)
+        CHECK(h8_vca(127.f, (float)n / 32.f, 95) * 32768.f == floor(32768. * exp2(-n / 1024.)), "VCA LUT %d", n);
     CHECK(osc_ratio(64,64) == 1.f && osc_ratio(76,64) == 2.f, "pitch octave");
     CHECK(fabsf(osc_ratio(65,65) - exp2f(344.f/4096.f)) < 1e-6f, "pitch + fine independently rounded");
     CHECK(sync_pitch(64) == 0.f && sync_pitch(76) == 12.f, "sync pitch");

@@ -425,6 +425,16 @@ int main(void)
     for (int type = FX_VAR_DIST; type <= FX_VAR_AMPSIM; type++) {
         an1x_voice_init(&P);
         P.common[0x1A] = (uint8_t)type;
+        int out = type == FX_VAR_AMPSIM ? 0x23 : 0x27;
+        P.common[out - 1] = 0;
+        P.common[out] = 0;
+        fm1anx_fx_init(&fx, SR); fm1anx_fx_from_patch(&fx, &P);
+        CHECK(fx.v_out == 0.f, "drive zero output %d", type);
+        for (int k = 1; k <= 127; ++k) {
+            fm1anx_fx_set_var_drywet(&fx, k);
+            CHECK(fx.s.var_wet == (k < 64 ? 0.f : k == 64 ? 0.5f : 1.f), "drive switch %d", k);
+        }
+        P.common[out] = 80;
         P.common[0x29] = 52; P.common[0x2B] = 70; P.common[0x2E] = 76; P.common[0x2A] = 34;
         fm1anx_fx_init(&fx, SR); fm1anx_fx_from_patch(&fx, &P);
         CHECK(fx.s.eq_g[0] == -12.f && fx.s.eq_g[1] == 6.f && fx.s.eq_g[2] == 12.f && fx.s.eq_f[1] == 1000.f, "EQ bytes");

@@ -577,17 +577,27 @@ static void var_apply(fm1anx_fx_t *fx)
         fx->v_q = p[3] >= 10 ? (p[3] & 0x7F) / 10.f : 2.f;
         if (t == FX_VAR_WAH_DIST) { fx->v_drive = 8.f; fx->v_lpf_k = 1.f - expf(-2.f * PI_F * 5000.f / sr); fx->v_out = 0.5f; }
         break;
-    case FX_VAR_DIST: case FX_VAR_OVERDRIVE: case FX_VAR_AMPSIM: case FX_VAR_DIST_ROT: {
-        float drive = clampf(p[0] / 100.f, 0.f, 1.27f);
+    case FX_VAR_AMPSIM: {
+        /* Data List p.6. Cabinet character is an estimate. */
+        int amp = p[1] & 3;
+        fx->v_amp = amp;
+        fx->v_drive = 1.f + 40.f * clampf(p[0] * 0.01f, 0.f, 1.f);
+        fx->v_edge = amp == 3 ? 0.2f : amp == 2 ? 0.45f : 0.7f;
+        fx->v_lpf_k = p[2] >= 60 ? 1.f : 1.f - expf(-2.f * PI_F * xg_freq(p[2] < 34 ? 34 : p[2]) / sr);
+        fx->v_out = clampf(p[3] * 0.01f, 0.f, 1.f) * 0.9f * fm1anx_dist_trim;
+        if (amp) for (int ch = 0; ch < 2; ch++)
+            bq_set(&fx->v_deq[ch][1], 2, amp == 1 ? 4000.f : 5500.f, amp == 1 ? -6.f : -3.f, 0.707f, sr);
+        break; }
+    case FX_VAR_DIST: case FX_VAR_OVERDRIVE: case FX_VAR_DIST_ROT: {
+        float drive = clampf(p[0] / 100.f, 0.f, 1.f);
         fx->v_drive = t == FX_VAR_OVERDRIVE ? 1.f + drive * 12.f : 1.f + drive * 40.f;
         fx->v_edge = t == FX_VAR_OVERDRIVE ? 0.2f : 0.7f;
-        float mf = p[1] ? xg_freq(p[1]) : 1000.f, mg = p[2] ? (p[2] - 64) * (12.f / 64.f) : 0.f;   /* mid EQ */
-        float hf = p[3] ? xg_freq(p[3]) : 6000.f, hg = p[4] ? (p[4] - 64) * (12.f / 64.f) : 0.f;   /* high EQ */
+        float mf = xg_freq(p[1]), mg = clampf(p[2] - 64.f, -12.f, 12.f);
+        float hf = xg_freq(p[3]), hg = clampf(p[4] - 64.f, -12.f, 12.f);
         for (int ch = 0; ch < 2; ch++) bq_set(&fx->v_deq[ch][0], 1, clampf(mf, 100.f, 10000.f), mg, 1.0f, sr);
         for (int ch = 0; ch < 2; ch++) bq_set(&fx->v_deq[ch][1], 2, clampf(hf, 500.f, 16000.f), hg, 0.707f, sr);
-        fx->v_lpf_k = 1.f - expf(-2.f * PI_F * (t == FX_VAR_AMPSIM ? 4000.f : t == FX_VAR_OVERDRIVE ? 4200.f : 9000.f) / sr);
-        fx->v_out = clampf((p[5] ? p[5] : 64) / 100.f, 0.f, 1.27f) * 0.9f * fm1anx_dist_trim;
-        if (t == FX_VAR_AMPSIM) fx->v_amp = 1;
+        fx->v_lpf_k = 1.f - expf(-2.f * PI_F * (t == FX_VAR_OVERDRIVE ? 4200.f : 9000.f) / sr);
+        fx->v_out = clampf(p[5] / 100.f, 0.f, 1.f) * 0.9f * fm1anx_dist_trim;
         if (t == FX_VAR_DIST_ROT) { fx->v_rate = k_xg_lfo[40]; fx->v_depth = 0.8f; }
         break; }
     default: break;
@@ -631,6 +641,11 @@ void fm1anx_fx_apply(fm1anx_fx_t *fx)
 
 void fm1anx_fx_set_var_drywet(fm1anx_fx_t *fx, float raw)
 {
+    /* Distortion, Overdrive and Amp Sim have a three-way switch. */
+    if (fx->s.var_type >= FX_VAR_DIST && fx->s.var_type <= FX_VAR_AMPSIM) {
+        fx->s.var_wet = raw < 63.5f ? 0.f : raw < 64.5f ? 0.5f : 1.f;
+        return;
+    }
     fx->s.var_wet = clampf((raw - 1.f) / 126.f, 0.f, 1.f);
 }
 
