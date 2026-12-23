@@ -1,0 +1,11 @@
+test,address,scope,equal,total,max_abs,first_ROM_index
+coarse,0x0CA366,conversion,128,128,0,-
+fine,0x0CA46E,conversion,101,101,0,-
+sync,0x0CA538,conversion,128,128,0,-
+eg,0x0CF03E,word,128,128,0,-
+cutoff,0x0CADB0,word,128,128,0,-
+vca,0x0CF1C0,conversion,1024,1024,0,-
+hpf,0x0CAEB0,model,127,127,0,-
+sine,0x0EA98C,candidate,4088,4096,1,516
+octave,0x0E496C,candidate,4090,4096,1,87
+lfo,0x0C8208,model,209,256,2,144

@@ -12,12 +12,13 @@ There is no Yamaha code or preset data in this repo. Use `tools/an1x_extract.py`
 | Byte order | stored **16-bit byte-swapped**. Swap each byte pair first |
 | CPU | Hitachi **H8/300H**, big-endian, running Hitachi **HI8-3** µITRON RTOS ("HI8-3H V1.0 (c) Hitachi, Ltd. 1992") |
 | Vectors | 32-bit table at 0x000000, reset → 0x0009D8 |
-| Version | "Test Mode V1.04" @0xE2D0C, boot banner "YAMAHA 1997 / Welcome to AN1x" @0x9B371 |
+| Version | "Test Mode V1.04" @0xE2D0E, boot banner "YAMAHA 1997 / Welcome to AN1x" @0x9B371 |
 | Ghidra | Language H8/300H, big-endian, base address 0, load the swapped image |
 
-The H8 handles only control: the panel, the LCD, MIDI, memory, scene morphing, arp/seq and the Free EG.
-The sound is made in Yamaha's DSP ASICs, and their code is not in this image.
-So the DSP side has to be designed new. The control side can be followed closely.
+The H8 handles panel, LCD, MIDI, memory, morphing, arp/seq and Free EG.
+It also prepares coefficients and loads a program block for the sound hardware.
+See the [1.04 comparison](ROM_REFERENCE.md) for the upload path and tests.
+The block alone does not establish the arithmetic or timing inside the DSPs.
 
 ## Memory map (swapped image)
 
