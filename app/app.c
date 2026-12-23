@@ -32,7 +32,7 @@ static volatile uint8_t vcur;            /* vbuf[vcur]: what the menus edit and 
 static float blk_l[APP_BLOCK], blk_r[APP_BLOCK];
 static volatile int32_t peak_q;          /* last block's post-MASTER peak, 0..1000 (the meter) */
 #ifdef PLAT_HOST
-static int32_t signal_peak_q;            /* pre-MASTER synth signal, for the existing 'sound' probe */
+static int32_t signal_present;            /* pre-MASTER synth signal, for the existing 'sound' probe */
 #endif
 static volatile uint8_t overload;
 /* Publish one aligned word after both cores finish. Five 4-bit bars,
@@ -231,7 +231,14 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     }
     peak_q = (int32_t)(pk * 1000.f);
 #ifdef PLAT_HOST
-    signal_peak_q = (int32_t)(signal_pk * 1000.f);
+    /* Host-only sound probe. A 128-frame slice can land entirely in
+     * an oscillator cancellation. Hold the same peak threshold for
+     * 25 ms, well inside the test's 100 ms MASTER transitions. */
+    static uint32_t hold_frames;
+    int32_t q = (int32_t)(signal_pk * 1000.f);
+    if (q > 20) hold_frames = (uint32_t)(APP_SR * 0.025f);
+    else hold_frames = hold_frames > n ? hold_frames - n : 0;
+    signal_present = hold_frames != 0;
 #endif
 }
 
@@ -2231,7 +2238,7 @@ int app_expect(const char *what, int *got)
         *got = 1;
         for (int j = 0; j < 5; j++) if (!((w >> (4 * j)) & 15u)) *got = 0;
     }
-    else if (!strcmp(what, "sound")) *got = signal_peak_q > 20;
+    else if (!strcmp(what, "sound")) *got = signal_present;
     else if (!strcmp(what, "output_sound")) *got = peak_q > 20;
     else if (!strcmp(what, "cutoff")) *got = vbuf[vcur].scene[0][AN1X_S_VCF_CUTOFF];
     else if (!strcmp(what, "arp")) *got = vbuf[vcur].common[0x50] & 1;
