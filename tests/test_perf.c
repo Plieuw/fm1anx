@@ -205,7 +205,7 @@ static void unison_pitch(void)
                 }
             }
             printf("pitch %d mode %d: VCO1 %.4f/%.4f, VCO2 %.4f/%.4f Hz\n", rate, mode, f[0][0], f[1][0], f[0][1], f[1][1]);
-            CHECK(fabs(f[0][1] - 440. * exp2(3. / 1200.)) < 0.005 && f[0][1] == f[1][1], "VCO2 fine only");
+            CHECK(fabs(f[0][1] - 440. * exp2(10. / 4096.)) < 0.005 && f[0][1] == f[1][1], "VCO2 Fine +3 cents rounds to 10 pitch steps");
             if (mode == 1) CHECK(f[0][0] < 439. && f[1][0] > 441., "VCO1 unison spread");
             else CHECK(fabs(f[0][0] - 440.) < 0.005 && f[0][0] == f[1][0], "no detune in plain Dual");
         }

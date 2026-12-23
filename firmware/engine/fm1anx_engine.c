@@ -13,7 +13,7 @@
 static inline float clampf(float x, float lo, float hi) { return x < lo ? lo : x > hi ? hi : x; }
 float fm1anx_fc_max = 18000.f;               /* top of the cutoff range */
 float fm1anx_feg_oct = 16.1f, fm1anx_key_scale = 1.f;    /* FEG depth range over +-127 (0.127 oct/step, recorded), keytrack scale */
-float fm1anx_lvl_exp = 2.f;                 /* VCO level curve exponent */
+float fm1anx_lvl_exp = 1.f;                 /* VCO level curve exponent */
 float fm1anx_vol_db = 0.375f;               /* VCA volume dB per step (calibration) */
 float fm1anx_lad_k = 4.2f, fm1anx_lad_c = 5.f;   /* ladder input headroom: a full-level sine (edge 0) passes clean, hot stacks bend */
 float fm1anx_mix_k = 6.f, fm1anx_mix_c = 10.f;   /* mixer: clean up to 6 (~10x a saw's rms), ceiling 10 */
@@ -29,25 +29,74 @@ static inline float note_hz(float n)
     return 440.f * exp2f((float)steps * (1.f / 4096.f));
 }
 
+/* DSP 2.5. Independently reconstructed transfer functions from H8 v1.04.
+ * Round each pitch destination separately before combining it with the key. */
+static inline int grid(float x) { return (int)(x + (x < 0.f ? -0.5f : 0.5f)); }
+static inline float osc_ratio(float pitch, float fine)
+{
+    int pc = grid((pitch - 64.f) * (4096.f / 12.f));
+    int fc = grid(clampf(fine - 64.f, -50.f, 50.f) * (4096.f / 1200.f));
+    return exp2f((float)(pc + fc) * (1.f / 4096.f));
+}
+static inline float sync_pitch(float raw)
+{
+    return grid((raw - 64.f) * (4096.f / 24.f)) * (24.f / 4096.f);
+}
+/* H8 477f4: signed square, scaled by 8. The index at full scale
+ * remains calibrated to the FM1 oscillator increment domain. */
+static inline float fm_index(float raw)
+{
+    int d = grid(clampf(raw, 0.f, 127.f)) - 64;
+    return (float)(d * (d < 0 ? -d : d) * 8) * (4.f / 32768.f);
+}
+/* CF03E is a rate code, not seconds. Preserve the 2.0 time anchors
+ * including extra anchors for fast attacks and interpolate in code space. */
+static inline int env_code(float x)
+{
+    x = clampf(x, 0.f, 127.f);
+    return x > 0.f ? grid(13.f + 241.f * powf(x / 127.f, 0.7f)) : 13;
+}
+
 /* AN1x 0..127 time -> seconds (1 ms .. ~10 s, exponential) */
 static inline float eg_time(float v) { return 0.001f * exp2f(v * (13.3f / 127.f)); }
+static float env_seconds(float x)
+{
+    static const float code[] = {13, 26, 34, 48, 70, 105, 162, 211, 254};
+    static const float raw[] = {0, 2, 4, 8, 16, 32, 64, 96, 127};
+    int i = 0;
+    while (i < 7 && x > raw[i + 1]) i++;
+    float f = clampf((env_code(x) - code[i]) / (code[i + 1] - code[i]), 0.f, 1.f);
+    return eg_time(raw[i] + (raw[i + 1] - raw[i]) * f);
+}
 /* per-sample one-pole coefficient for a time constant */
 static inline float tc_coef(float seconds, float sr) { return 1.f - expf(-1.f / (seconds * sr)); }
-/* cutoff 0..127 -> Hz */
-/* fitted to AN1x recordings: Init Bass (cutoff 62, res 0) -12 dB point ~400 Hz; 10.5 octaves over the range */
-/* cutoff range fitted to the AN1x demo songs (Dec 2026): 9 octaves over 0..127 around value 75; low settings
- * sit a little higher than the single-note fit (10.5 oct; value 62 moves +0.15 oct), the top a little lower */
+/* CADB0: map the signed control word to the measured octave span.
+ * CAEB0: HPF one-pole coefficient corresponds to 16 steps per octave. */
 float fm1anx_cut_range = 9.f, fm1anx_cut_pivot = 75.f;
-static inline float cut_hz(float v) { return 7.6f * exp2f(fm1anx_cut_pivot * (10.5f / 127.f) + (v - fm1anx_cut_pivot) * (fm1anx_cut_range / 127.f)); }
-/* LFO speed 1..256 -> Hz. Manual gives no Hz; Init (88) runs at ~1.7-1.9 Hz on the recording.
- * Power curve: 32 ~ 0.13 Hz, 88 ~ 1.9 Hz, 128 ~ 5 Hz, 192 ~ 14 Hz, 256 ~ 30 Hz (estimate) */
-/* OpenAM-AN1x Vop3Dsp::runSample: a ten-bit rate advances a 32-bit
- * accumulator by rate << 12 at 44100 Hz. Panel-to-rate curve estimated. */
+static inline int cutoff_word(float v) { return grid(v * (256.f / 3.f)) - 2594; }
+static inline float cut_hz(float v)
+{
+    float delta = (cutoff_word(v) - cutoff_word(fm1anx_cut_pivot)) * (3.f / 256.f);
+    return 7.6f * exp2f(fm1anx_cut_pivot * (10.5f / 127.f) + delta * (fm1anx_cut_range / 127.f));
+}
+static float hpf_hz(float v)
+{
+    if (v < 0.5f) return 0.f;
+    float hz = 1000.f * exp2f((grid(v * 2.f) - 184.f) / 16.f);
+    int q = grid(32768.f * (1.f - expf(-2.f * PI_F * hz / 44100.f)));
+    if (q < 2) q = 2;
+    return -44100.f * log2f(1.f - q / 32768.f) * (0.69314718f / (2.f * PI_F));
+}
+/* Piecewise approximation of C8208. The H8 clamps to index 1020.
+ * Nominal scaling of the 10-bit rate is fitted to Init at speed 88. */
 static uint32_t lfo_step(float v, float sr)
 {
-    v = clampf(v, 1.f, 256.f) / 256.f;
-    float hz = 0.05f + 30.f * powf(v, 2.6f);
-    uint32_t rate = (uint32_t)clampf(hz * (1048576.f / 44100.f) + 0.5f, 1.f, 1023.f);
+    static const int rates[] = {1,9,17,25,33,42,53,67,85,103,120,138,154,174,196,222,252,
+        272,293,319,350,389,435,493,539,584,638,704,776,824,882,952,1023};
+    float x = clampf((v - 1.f) * 4.f, 0.f, 1020.f);
+    int i = (int)x / 32;
+    float f = (x - 32.f * i) / (i == 31 ? 28.f : 32.f);
+    uint32_t rate = (uint32_t)clampf((rates[i] + (rates[i + 1] - rates[i]) * f) / 3.f + 0.5f, 1.f, 1023.f);
     return (uint32_t)((float)(rate << 12) * (44100.f / sr) + 0.5f);
 }
 /* 2-byte scene value (MSB*128 + LSB) */
@@ -89,10 +138,10 @@ static eg_coef_t eg_coefs(const float *s, int a, float sr)
      * -> ~0.8 s (both = eg_time), FEG attack 127 (depth max, sustain 0) reaches the 18 kHz top after ~3 s */
     /* attack 0 on the AN1x reaches full in ~0.25 ms, a fast curve (its recording, a saw from silence): ~0.1 ms
      * time constant at 0, the long end as calibrated */
-    c.ca  = tc_coef((eg_time(s[a]) - 0.001f) * 0.37f + 0.0001f, sr);
-    c.cd  = tc_coef(eg_time(s[a + 1]) * 1.05f, sr);
+    c.ca  = tc_coef((env_seconds(s[a]) - 0.001f) * 0.37f + 0.0001f, sr);
+    c.cd  = tc_coef(env_seconds(s[a + 1]) * 1.05f, sr);
     c.sus = uni(s[a + 2]);
-    c.cr  = tc_coef(eg_time(s[a + 3]) * 1.05f, sr);
+    c.cr  = tc_coef(env_seconds(s[a + 3]) * 1.05f, sr);
     return c;
 }
 
@@ -187,7 +236,14 @@ static void edge_init(void)
         sine_rom[i] = (int16_t)(clampf(v, 0.f, 1.f) * 32767.f + 0.5f);
     }
     for (int v = 0; v < 128; v++) {
-        float db = fmaxf(-0.05f * exp2f((100.f - (float)v) * (1.f / 9.6f)), -80.f);   /* dB per harmonic */
+        /* Edge uses twice the panel value. Fit CA640 and CA840 to
+         * harmonic loss and high-edge gain in the existing oscillator. */
+        float n = 2.f * v;
+        float shape = (float)(int)(0.2403f * n * (n + 100.f));
+        float bend = shape / 14418.f;
+        float edge = v + 10.f * (bend - v / 100.f);
+        float trim = n > 200.f ? 60000.f / (n * (n + 100.f)) : 1.f;
+        float db = fmaxf(-0.05f * exp2f((100.f - edge) * (1.f / 9.6f)), -80.f);   /* dB per harmonic */
         float target = -3.f * db;                    /* loss at harmonic 4 relative to the fundamental */
         float kc = 1e9f;
         if (target > 0.05f) {
@@ -205,6 +261,7 @@ static void edge_init(void)
         float r = exp2f(db * 0.16609640f);
         int j = 0; while (j < 6 && r > rr[j + 1]) j++;
         float g = exp2f((gd[j] + (gd[j + 1] - gd[j]) * clampf((r - rr[j]) / (rr[j + 1] - rr[j]), 0.f, 1.f)) * 0.16609640f);
+        g *= trim;
         edge_sg[v] = 2.f / PI_F * g;                  /* sine level: a saw fundamental at this edge */
         edge_gn[v] = g * (1.f + (kc < 1e8f ? 1.f / (kc * kc) : 0.f));   /* + undo the 2-pole loss at f0 */
         edge_sine_w[v] = v >= 24 ? 0.f : (24.f - (float)v) / 24.f;
@@ -255,7 +312,7 @@ static float pitch_mod_depth(float depth)
 static void vco_params(vco_p_t *p, const float *s, int base, float lvl)
 {
     p->wave      = (int)s[base + AN1X_VCO_WAVE];
-    p->pitch_mul = semis((s[base + AN1X_VCO_PITCH] - 64.f) + clampf(s[base + AN1X_VCO_FINE] - 64.f, -50.f, 50.f) * 0.01f);
+    p->pitch_mul = osc_ratio(s[base + AN1X_VCO_PITCH], s[base + AN1X_VCO_FINE]);
     p->edge_i    = (int)clampf(s[base + AN1X_VCO_EDGE] + 0.5f, 0.f, 127.f);
     p->pw        = clampf(s[base + AN1X_VCO_PW] / 128.f, 0.002f, 0.998f); /* 64 = 50 %, extremes ~silent (recorded) */
     p->pwm_depth = bip(s[base + AN1X_VCO_PWM_DEPTH]) * 0.45f;
@@ -282,12 +339,11 @@ static void derive(block_p_t *b, const float *s, float sr)
     b->lfo1_delay_s = s[AN1X_S_LFO1_DELAY] > 0.5f ? eg_time(s[AN1X_S_LFO1_DELAY]) : 0.f;
     b->inc_lfo2   = lfo_step(w2(s, AN1X_S_LFO2_SPEED) + 1.f, sr);
     b->alg        = (int)s[AN1X_S_ALGORITHM];            /* 0 sync off, 1 sync + FM both, 2 FM master, 3 FM slave */
-    b->sync_semis = s[AN1X_S_SYNC_PITCH] - 64.f;
+    b->sync_semis = sync_pitch(s[AN1X_S_SYNC_PITCH]);
     b->sync_depth = bip(s[AN1X_S_SYNC_DEPTH]) * 48.f;
     b->sync_src   = (int)s[AN1X_S_SYNC_SRC];
     b->sync_modsw = (int)s[AN1X_S_SYNC_MODSW];           /* pitch mod to 1 master, 2 slave, 3 both */
-    { float fd = bip(s[AN1X_S_FM_DEPTH]);                 /* FM index, bipolar; cubic: depth 9 barely moves the */
-      b->fm_depth = fd * fd * fd * 4.f; }                   /* carrier on the AN1x (curve still an estimate) */
+    b->fm_depth   = fm_index(s[AN1X_S_FM_DEPTH]);
     b->fm_src1    = (int)s[AN1X_S_FM_SRC1];              /* depth source: fixed, PEG, FEG, LFO1, LFO2 */
     b->fm_src2    = (int)s[AN1X_S_FM_SRC2];              /* modulator: VCO2, VCO1, VCO1-sub, PEG, FEG, LFO1, LFO2 */
     vco_params(&b->v1, s, AN1X_S_VCO1, uni(s[AN1X_S_VCO1_LEVEL]));
@@ -297,9 +353,9 @@ static void derive(block_p_t *b, const float *s, float sr)
     if (b->alg >= 1 && b->v1.wave >= 2 && b->v1.wave <= 4) b->v1.wave += 2;
     b->ring       = uni(s[AN1X_S_RING]);
     b->noise      = uni(s[AN1X_S_NOISE]) * uni(s[AN1X_S_NOISE]) * 2.9f;   /* x sum of 4 uniforms: noise 127 ~13 dB over a saw */
-    b->feedback   = uni(s[AN1X_S_VCA_FEEDBACK]) * 1.2f;   /* positive, loop gain stays below 1 at DC */
+    b->feedback   = grid(s[AN1X_S_VCA_FEEDBACK] * 171.f) / 19000.f; /* 4B4BA, estimated bus scale */
     b->feg        = eg_coefs(s, AN1X_S_FEG_A, sr);
-    b->hpf_hz     = cut_hz(s[AN1X_S_HPF_CUTOFF]) * (s[AN1X_S_HPF_CUTOFF] > 0.5f ? 1.f : 0.f);
+    b->hpf_hz     = hpf_hz(s[AN1X_S_HPF_CUTOFF]);
     b->vcf_type   = (int)s[AN1X_S_VCF_TYPE];
     b->cutoff_oct = log2f(cut_hz(s[AN1X_S_VCF_CUTOFF]));
     b->res        = clampf((s[AN1X_S_RESONANCE] - 25.f) / 102.f, -0.12f, 1.f);   /* 0x0D..0x7F = -12..+102 */
@@ -655,9 +711,18 @@ static float ladder_g(float fc, float sr)
 static float ladder_curve(float res)
 {
     static const float kd[5] = { -12.f, 0.f, 50.f, 90.f, 102.f }, kk[5] = { -0.32f, 0.45f, 2.8f, 3.87f, 4.15f };
+    /* H8 resonance operand (CB0C2). Keep measured ladder anchors
+     * and interpolate in coefficient space up to raw 125. */
     float d = res * 102.f;
     int i = 0; while (i < 3 && d > kd[i + 1]) i++;
-    return kk[i] + (kk[i + 1] - kk[i]) * clampf((d - kd[i]) / (kd[i + 1] - kd[i]), 0.f, 1.f);
+    float f = clampf((d - kd[i]) / (kd[i + 1] - kd[i]), 0.f, 1.f);
+    if (i < 3) {
+        float a = exp2f(-kd[i] / 25.f), b = exp2f(-kd[i + 1] / 25.f);
+        float q = grid(clampf(d, -12.f, 100.f) * 64.f) / 64.f;
+        float h8 = clampf((exp2f(-q / 25.f) - a) / (b - a), 0.f, 1.f);
+        f += 0.35f * (h8 - f); /* blend into the measured ladder response */
+    }
+    return kk[i] + (kk[i + 1] - kk[i]) * f;
 }
 
 static vcf_coef_t vcf_coefs(float fc, float res, float sr, int type)
@@ -1357,7 +1422,7 @@ static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *li
          * never an impulse or free-running filter. Fade as other inputs rise. */
         float drive = b.v1.level;
         if (b.vcf_type <= 1 && b.res > 100.f / 102.f) {
-            float floor_gain = 0.03f * clampf((b.res * 102.f - 100.f) * 0.5f, 0.f, 1.f);
+            float floor_gain = 0.05f * clampf((b.res * 102.f - 100.f) * 0.5f, 0.f, 1.f);
             drive = fmaxf(drive, floor_gain - b.v2.level - b.ring - b.noise - b.feedback);
         }
         vloop_t L = { pp, b.noise > 0.f, b.ring > 0.f, drive, b.v2.level, b.feedback, b.ring, b.noise,

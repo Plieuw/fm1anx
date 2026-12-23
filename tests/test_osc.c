@@ -373,8 +373,24 @@ static void test_edge_phase(void)
     }
 }
 
+static void test_h8_controls(void)
+{
+    CHECK(osc_ratio(64,64) == 1.f && osc_ratio(76,64) == 2.f, "pitch octave");
+    CHECK(fabsf(osc_ratio(65,65) - exp2f(344.f/4096.f)) < 1e-6f, "pitch + fine independently rounded");
+    CHECK(sync_pitch(64) == 0.f && sync_pitch(76) == 12.f, "sync pitch");
+    CHECK(fm_index(64) == 0.f && fm_index(32) == -1.f && fm_index(96) == 1.f, "bipolar FM");
+    CHECK(cutoff_word(0) == -2594 && cutoff_word(127) == 8243, "VCF word range");
+    CHECK(env_code(0) == 13 && env_code(64) == 162 && env_code(127) == 254, "EG time codes");
+    for (int i = 1; i <= 127; ++i) {
+        CHECK(env_seconds(i) >= env_seconds(i-1), "EG order %d", i);
+        CHECK(hpf_hz(i) >= hpf_hz(i-1), "HPF order %d", i);
+        CHECK(fm_index(i) > fm_index(i-1), "FM order %d", i);
+    }
+}
+
 int main(void)
 {
+    test_h8_controls();
     test_edge_phase();
     bl_init();
     test_sync_waves();
