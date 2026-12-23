@@ -16,7 +16,7 @@ concurrency:
   group: pages
   cancel-in-progress: true
 env:
-  VERSION_BASE: "2.0"
+  VERSION_BASE: "2.5"
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -79,7 +79,7 @@ jobs:
           base/.venv/bin/python base/tools/make_site.py app "app/build/fm1anx-$V.fwsc" "$V" site
           python3 tools/patch_installer.py site
           grep -Fq "$V" site/install/index.html
-          grep -Fq "FM1ANX DSP 2.0" site/install/index.html
+          grep -Fq "FM1ANX DSP 2.5" site/install/index.html
           mkdir -p site/voices && cp app/site/voices.html site/voices/index.html
           python3 tools/make_presets.py --syx site/voices/fm1anx-voices.syx --mid site/voices/fm1anx-voices.mid > /dev/null
           if [ "${{ vars.PUBLISH_SITE }}" = "false" ]; then
