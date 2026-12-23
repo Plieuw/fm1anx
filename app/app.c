@@ -70,7 +70,7 @@ static settings_t set;
 static uint32_t set_changed_at;          /* settings saved a while after the last change (flash wear) */
 
 /* --------------------------------------------------------- render events --- */
-enum { AEV_ON, AEV_OFF, AEV_PATCH, AEV_REFRESH, AEV_SRC, AEV_AT, AEV_PANIC, AEV_CC };
+enum { AEV_ON, AEV_OFF, AEV_PATCH, AEV_REFRESH, AEV_SRC, AEV_AT, AEV_PANIC, AEV_CC, AEV_QUICK_EDIT };
 typedef struct { uint8_t t; uint8_t a; int16_t b; float f; } ev_t;
 #define EVQ 64u
 static ev_t evq[EVQ];
@@ -132,6 +132,12 @@ static void events(void)                 /* render */
         case AEV_REFRESH: fm1anx_perf_refresh(&pf); break;
         case AEV_SRC:     fm1anx_perf_set_source(&pf, e->b, e->f); break;
         case AEV_AT:      fm1anx_perf_aftertouch(&pf, e->a); break;
+        case AEV_QUICK_EDIT:
+            pf.moved[41 + e->a] = pf.moved[FM1ANX_SRC_KNOB1 + e->a] = 0;
+            pf.cc_val[41 + e->a] = 0;
+            pf.src[FM1ANX_SRC_KNOB1 + e->a - FM1ANX_SRC_AT] = 0.f;
+            pf.layer_knob[0][e->a] = pf.layer_knob[1][e->a] = -1;
+            break;
         case AEV_CC:      fm1anx_perf_cc(&pf, e->a, e->b); break;
         case AEV_PANIC:   all_notes_off(); break;
         }
@@ -371,7 +377,13 @@ static void quick_follow(void)
     int sc = pf.morph >= 0.5f;
     if (prev_scene != sc) { prev_scene = sc; ui.redraw = 1; }
     for (int q = 0; q < 8; q++) {
-        int v = clamp(fm1anx_perf_knob_start(&pf, q + 1), 0, 127);
+        int v = clamp(fm1anx_perf_quick_pickup(&pf, q + 1, ui.m.target == FM1ANX_EDIT_S2), 0, 127);
+        /* Preserve sub-step turns on the four-position fallback. */
+        if (q == 4 && !pf.moved[45] && set.quick[q] / 32 == v / 32) {
+            int param, depth;
+            const char *name;
+            if (!fm1anx_perf_knob_info(&pf, 5, &param, &depth, &name)) continue;
+        }
         if (set.quick[q] != v) { set.quick[q] = (uint8_t)v; ui.redraw_k = 1; }
     }
 }
@@ -948,7 +960,11 @@ static void input(void)
             int q = ui.qhalf * 4 + (int)k;
             ui.meter_slot = (int8_t)q; ui.meter_n = (int8_t)k; ui.meter_quick = 1; ui.meter_t = now | 1u;
             set.quick[q] = (uint8_t)clamp(set.quick[q] + enc_step(&ui.m, 0, e), 0, 127);
-            post(AEV_CC, 41 + q, set.quick[q], 0.f);
+            if (fm1anx_perf_quick_edit(&pf, &vbuf[vcur], ui.m.target == FM1ANX_EDIT_S2,
+                                       q + 1, set.quick[q])) {
+                ui.vdirty = 1;
+                post(AEV_QUICK_EDIT, q, 0, 0.f);
+            } else post(AEV_CC, 41 + q, set.quick[q], 0.f);
             qcc_pend[q] = set.quick[q];
             ui.redraw_k = 1;
         }

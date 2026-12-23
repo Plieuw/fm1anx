@@ -610,7 +610,35 @@ const char *fm1anx_perf_quick_name(const fm1anx_perf_t *pf, int knob)
     if (fm1anx_perf_knob_info(pf, knob, &param, &depth, &name)) return name;
     return knob >= 1 && knob <= 8 ? quick_names[knob - 1] : "--";
 }
+/* Empty slots retain the FM1 editor behaviour, including SAVE. Keep
+ * scene differences and never edit a scene with its own assignment. */
+int fm1anx_perf_quick_edit(const fm1anx_perf_t *pf, an1x_voice_t *voice, int sc, int knob, int value)
+{
+    int param, depth;
+    const char *name;
+    if (!voice || voice != pf->p || knob < 1 || knob > 8 || sc < 0 || sc > 1 ||
+        fm1anx_perf_knob_info(pf, knob, &param, &depth, &name)) return 0;
+    int t = quick_default[knob - 1], o = tgt_off(t);
+    if (knob_at(pf, sc, knob, &param, &depth, &name)) sc ^= 1;
+    int wide = (t & 128) != 0;
+    const uint8_t *base = voice->scene[sc];
+    int delta = wide ? value * 2 - ((base[o-1] << 7) | base[o]) : value - base[o];
+    for (int j = 0; j < 2; ++j) {
+        if (knob_at(pf, j, knob, &param, &depth, &name)) continue;
+        uint8_t *v = voice->scene[j];
+        if (wide) {
+            int x = (int)clampf(((v[o-1] << 7) | v[o]) + delta, 0.f, 255.f);
+            v[o-1] = (uint8_t)(x >> 7); v[o] = (uint8_t)(x & 127);
+        } else v[o] = t == AN1X_S_ALGORITHM ? (uint8_t)(value / 32) :
+                      (uint8_t)clampf(v[o] + delta, 0.f, 127.f);
+    }
+    return 1;
+}
 int fm1anx_perf_knob_start(const fm1anx_perf_t *pf, int knob)
+{
+    return fm1anx_perf_quick_pickup(pf, knob, pf->morph >= 0.5f);
+}
+int fm1anx_perf_quick_pickup(const fm1anx_perf_t *pf, int knob, int edit_scene)
 {
     int sc = pf->morph >= 0.5f, d, depth;
     const char *name;
@@ -621,6 +649,7 @@ int fm1anx_perf_knob_start(const fm1anx_perf_t *pf, int knob)
         sc ^= 1;
         if (!knob_at(pf, sc, knob, &d, &depth, &name)) return 0;
     }
+    if (!assigned && !knob_at(pf, !!edit_scene, knob, &d, &depth, &name)) sc = !!edit_scene;
     if (depth) return 0; /* untouched CC is unipolar zero */
     int t = assigned ? k_mx_dest[d] : quick_default[knob - 1];
     if (t == AN1X_S_ALGORITHM) return pf->p->scene[sc][t] * 127 / 3;

@@ -413,6 +413,9 @@ static void home_and_patterns(void)
           fm1anx_perf_knob_start(&PF, 1) == 59, "HOME scene pickup");
     CHECK(!strcmp(fm1anx_perf_quick_name(&PF, 8), "Dly Return") &&
           fm1anx_perf_knob_start(&PF, 8) == 28, "HOME common CC pickup");
+    CHECK(!fm1anx_perf_quick_edit(&PF,&P,0,1,80) && P.scene[0][AN1X_S_VCF_CUTOFF] == 100, "preset route protected");
+    CHECK(fm1anx_perf_quick_edit(&PF,&P,0,4,73) && P.scene[0][AN1X_S_FEG_D] == 73 &&
+          P.scene[1][AN1X_S_FEG_D] == 73, "empty knob edits persist");
     fm1anx_perf_cc(&PF, 41, 127); run(.002);
     CHECK(E.over[AN1X_S_FEG_A] == 127 && E.over[AN1X_S_VCF_CUTOFF] < 0 &&
           E.mod[AN1X_S_RESONANCE] == 40.f, "all mapped routes, no fallback");

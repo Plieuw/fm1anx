@@ -1,6 +1,6 @@
 # HOME and pattern input in 2.5.4
 
-The eight encoders and MIDI CC41–48 share the performance path. They do not rewrite stored scenes. The active scene's first valid matrix destination supplies the label. The common matrix comes next, then the other sounding scene in dual, split or an intermediate morph. Additional routes still respond. Direct controls pick up the stored value, including two-byte parameters. Relative controls start at their untouched source value. Loading a new patch clears knob movement.
+The eight encoders and MIDI CC41–48 share the performance path. Assigned routes do not rewrite stored scenes. Local edits in empty positions retain SAVE support and follow the edit target. External CCs are temporary. The active scene's first valid matrix destination supplies the label. The common matrix comes next, then the other sounding scene in dual, split or an intermediate morph. Additional routes still respond. Direct controls pick up the stored value, including two-byte parameters. Relative controls start at their untouched source value. Loading a new patch clears knob movement.
 
 Only empty positions use the FM1 defaults.
 
