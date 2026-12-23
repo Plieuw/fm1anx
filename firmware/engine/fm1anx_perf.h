@@ -69,6 +69,7 @@ typedef struct {
     float fx_base_dly, fx_base_rev;    /* effect returns from the patch (matrix adds to these) */
     /* the effects run one render block behind the voices (on the second core beside its voices, when there is one):
      * the dry signal waits in a ring, the effects take the block FM1ANX_BLOCK samples back */
+    float fx_in_peak, fx_out_peak;
     float dry_l[2 * FM1ANX_BLOCK], dry_r[2 * FM1ANX_BLOCK];
     float wet_l[FM1ANX_BLOCK], wet_r[FM1ANX_BLOCK];
     uint32_t dry_w;
@@ -112,6 +113,13 @@ int fm1anx_perf_fe_offset(int d);                 /* Free EG track param 1..56 -
 int fm1anx_perf_knob_info(const fm1anx_perf_t *pf, int knob, int *param, int *depth, const char **name);
 
 /* render: arp/seq timing, Free EG, matrix, engine, effects */
+/* Consume peaks only between render calls on the audio thread. */
+typedef struct {
+    float peak[5];
+    int voices, cap, fallback;
+} fm1anx_meters_t;
+fm1anx_meters_t fm1anx_read_meters(fm1anx_perf_t *pf);
+
 void fm1anx_perf_mix(fm1anx_perf_t *pf, float *outl, float *outr, int n);
 void fm1anx_perf_dac(fm1anx_perf_t *pf, float *outl, float *outr, int n);
 /* Unity master convenience wrapper. */

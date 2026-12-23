@@ -799,7 +799,10 @@ static void fx_post(void *ctx)
     float pk = 0.f;
     for (int i = 0; i < m; i++) {
         il[i] = pf->dry_l[(r + (uint32_t)i) & DRY_MASK]; ir[i] = pf->dry_r[(r + (uint32_t)i) & DRY_MASK];
-        float a = fabsf(il[i]) + fabsf(ir[i]);
+        float l = fabsf(il[i]), rpk = fabsf(ir[i]);
+        if (l > pf->fx_in_peak) pf->fx_in_peak = l;
+        if (rpk > pf->fx_in_peak) pf->fx_in_peak = rpk;
+        float a = l + rpk;
         if (a > pk) pk = a;
     }
     /* nothing in, nothing left in the effects for a second (longer than the longest delay): they rest. The first
@@ -810,7 +813,12 @@ static void fx_post(void *ctx)
     }
     fm1anx_fx_process_stereo(pf->fx, il, ir, pf->wet_l, pf->wet_r, m);
     float po = 0.f;
-    for (int i = 0; i < m; i++) { float a = fabsf(pf->wet_l[i]) + fabsf(pf->wet_r[i]); if (a > po) po = a; }
+    for (int i = 0; i < m; i++) {
+        float l = fabsf(pf->wet_l[i]), rp = fabsf(pf->wet_r[i]);
+        if (l > pf->fx_out_peak) pf->fx_out_peak = l;
+        if (rp > pf->fx_out_peak) pf->fx_out_peak = rp;
+        if (l + rp > po) po = l + rp;
+    }
     if (pk < 1e-6f && po < 3e-5f) pf->fx_quiet += (uint32_t)m; else pf->fx_quiet = 0;
 }
 
@@ -841,6 +849,25 @@ static void dac_out(fm1anx_perf_t *pf, float *outl, float *outr, int m)
     pf->dac.rng = r;
 }
 #endif
+
+fm1anx_meters_t fm1anx_read_meters(fm1anx_perf_t *pf)
+{
+    fm1anx_engine_t *e = pf->e;
+    fm1anx_meters_t m = {0};
+    for (int i = 0; i < e->nvoices; i++) {
+        fm1anx_voice_t *v = &e->voice[i];
+        if (v->aeg.stage) m.voices++;
+        for (int j = 0; j < 3; j++) {
+            if (v->probe[j] > m.peak[j]) m.peak[j] = v->probe[j];
+            v->probe[j] = 0.f;
+        }
+    }
+    m.peak[3] = pf->fx_in_peak; m.peak[4] = pf->fx_out_peak;
+    pf->fx_in_peak = pf->fx_out_peak = 0.f;
+    m.cap = e->cap; m.fallback = e->worker_fallback;
+    e->worker_fallback = 0;
+    return m;
+}
 
 void fm1anx_perf_mix(fm1anx_perf_t *pf, float *outl, float *outr, int n)
 {

@@ -390,6 +390,11 @@ static void test_banks(void)
         CHECK(E.lfo[0].sample.l2 == held, "gate split holds LFO");
         fm1anx_render_stereo(&E, l + 32, r + 32, 224);
         CHECK(posts == 9 && E.frame == 256, "FX job count %d", posts);
+        fm1anx_meters_t m = fm1anx_read_meters(&PF);
+        CHECK(m.peak[0] > 0.f && m.peak[1] > 0.f && m.peak[2] > 0.f, "voice taps");
+        CHECK(m.fallback == (mode >= 2) && m.cap == E.nvoices, "diagnostic worker flag %d", mode);
+        m = fm1anx_read_meters(&PF);
+        CHECK(!m.fallback && !m.peak[0] && !m.peak[1] && !m.peak[2], "meter reset");
         if (!mode) { memcpy(ref[0], l, sizeof l); memcpy(ref[1], r, sizeof r); }
         else CHECK(!memcmp(ref[0], l, sizeof l) && !memcmp(ref[1], r, sizeof r), "bank fallback mode %d", mode);
     }

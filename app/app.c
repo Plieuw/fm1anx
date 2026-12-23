@@ -35,6 +35,24 @@ static volatile int32_t peak_q;          /* last block's post-MASTER peak, 0..10
 static int32_t signal_peak_q;            /* pre-MASTER synth signal, for the existing 'sound' probe */
 #endif
 static volatile uint8_t overload;
+/* Publish one aligned word after both cores finish. Five 4-bit bars,
+ * active count, voice budget and worker fallback. */
+static volatile uint32_t meter_word;
+static void capture_meters(uint32_t n)
+{
+    static uint32_t frames;
+    frames += n;
+    if (frames < 4410u) return;
+    frames -= 4410u;
+    fm1anx_meters_t m = fm1anx_read_meters(&pf);
+    uint32_t w = ((uint32_t)m.voices << 20) | ((uint32_t)m.cap << 24) | ((uint32_t)m.fallback << 28);
+    for (unsigned j = 0; j < 5; j++) {
+        unsigned steps = 0;
+        for (float threshold = 1.f / 8192.f; steps < 15 && m.peak[j] >= threshold; threshold *= 2.f) steps++;
+        w |= steps << (4 * j);
+    }
+    meter_word = w;
+}
 static uint8_t two_cores;                /* the second core renders the odd voices */
 static int run2(void (*fn)(uint32_t), uint32_t arg) { return plat_cpu2_on() && plat_cpu2_run(fn, arg); }
 static int wait2(void) { return plat_cpu2_wait(); }
@@ -187,6 +205,7 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     }
     if (n > APP_BLOCK) n = APP_BLOCK;
     fm1anx_perf_mix(&pf, blk_l, blk_r, (int)n);
+    capture_meters(n);
     publish_keys(n);
     for (uint32_t i = 0; i < n; i++) {
         gain_now += (gain - gain_now) * 0.004f;
@@ -1989,6 +2008,17 @@ static void draw_footer(void)
     int tempo = (c[0x10] << 7) | c[0x11];
     int32_t x;
     cv_begin(240, 36, PANEL);
+    uint32_t w = meter_word;
+    for (int i = 0; i < 5; i++) {
+        char label[2] = {"MFAIO"[i], 0};
+        int xx = 5 + i * 36, level = (int)((w >> (4 * i)) & 15u);
+        cv_text(xx, 1, &FONT_XS, label, TXT_DIM);
+        cv_rect(xx + 10, 6, 22, 5, TRACK);
+        if (level) cv_rect(xx + 10, 6, (level * 22 + 14) / 15, 5, level >= 14 ? RGB(255,172,60) : MOD_GRN);
+    }
+    fm1anx_snprintf(t, sizeof t, "%u/%u%s", (unsigned)((w >> 20) & 15u),
+                   (unsigned)((w >> 24) & 15u), (w >> 28) ? "!" : "");
+    cv_text(187, 1, &FONT_XS, t, (w >> 28) ? RGB(255,90,70) : TXT);
     t[0] = 'O'; t[1] = 'C'; t[2] = 'T'; t[3] = ' '; t[4] = set.octave < 0 ? '-' : '+';
     t[5] = (char)('0' + (set.octave < 0 ? -set.octave : set.octave)); t[6] = 0;
     x = cv_text(8, 18, &FONT_XS, t, TXT_DIM);
@@ -2070,7 +2100,7 @@ void app_splash(void)
     }
     cv_blit(0, 80);
     cv_begin(240, 24, C_BLACK);
-    cv_text(120 - text_w(&FONT_B, "DSP 2.0") / 2, 3, &FONT_B, "DSP 2.0", blue);
+    cv_text(120 - text_w(&FONT_B, "DSP 2.1") / 2, 3, &FONT_B, "DSP 2.1", blue);
     cv_blit(0, 148);
     cv_begin(240, 24, C_BLACK);
     int x = 73;
@@ -2133,7 +2163,9 @@ void app_frame(void)
     {                                                /* the footer alone: level, CPU load, dropouts */
         static uint32_t last_cpu = 999u, last_xr, last_fd;
         uint32_t cpu = plat_cpu_pct() / 5u, xr = plat_xruns();
-        int fd = 0;
+        static uint32_t shown;
+        int fd = shown != meter_word;
+        if (fd && now - last_fd >= 40u) shown = meter_word;
         if ((peak_q >> 5) != (last_peak >> 5)) { last_peak = peak_q; fd = 1; }
         if (cpu != last_cpu || xr != last_xr) { last_cpu = cpu; last_xr = xr; fd = 1; }
         if (fd && !ui.redraw && now - last_fd >= 40u) { last_fd = now; draw_footer(); }
@@ -2194,6 +2226,11 @@ int app_expect(const char *what, int *got)
     else if (!strcmp(what, "page")) *got = ui.m.btn * 100 + ui.m.page * 10 + ui.m.half;
     else if (!strcmp(what, "target")) *got = ui.m.target;
     else if (!strcmp(what, "morph")) *got = (ui.wheel * 64 + 63) / 127;
+    else if (!strcmp(what, "meter_path")) {
+        uint32_t w = meter_word;
+        *got = 1;
+        for (int j = 0; j < 5; j++) if (!((w >> (4 * j)) & 15u)) *got = 0;
+    }
     else if (!strcmp(what, "sound")) *got = signal_peak_q > 20;
     else if (!strcmp(what, "output_sound")) *got = peak_q > 20;
     else if (!strcmp(what, "cutoff")) *got = vbuf[vcur].scene[0][AN1X_S_VCF_CUTOFF];

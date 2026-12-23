@@ -61,6 +61,7 @@ typedef struct {
     float    peg;                /* pitch EG level (1 -> 0) */
     fm1anx_osc_t o1, o2;
     fm1anx_vcf_t vcf;
+    float probe[3];              /* VCF input, VCF output, VCA return */
     float    hpf, fb;            /* HPF state, VCA feedback sample */
     float    dc_x, dc_y;         /* DC cut after the mixer (AC coupling) */
     float    cz1, cz2;           /* oscillator top lift (polyBLEP-4 droop), two samples back */
@@ -89,6 +90,7 @@ typedef struct {
     struct { uint32_t p1, p2; float hold, smooth; fm1anx_lfo_values_t sample; int valid; } lfo[3]; /* morph, layer 1, layer 2 */
     uint32_t noise;
     uint32_t age, frame;
+    int worker_fallback;
     int nvoices;
     int cap;                     /* voices new notes may take (an overload lowers it; the rest fade out) */
     fm1anx_voice_t voice[FM1ANX_MAX_VOICES];

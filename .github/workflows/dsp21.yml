@@ -1,0 +1,60 @@
+name: FM1ANX 2.1 experimental
+on:
+  push:
+    branches: [experimental/dsp-2.1]
+permissions:
+  contents: read
+env:
+  VERSION_BASE: "2.1"
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: astral-sh/setup-uv@v6
+      - name: Python (fm1-base's pinned packages)
+        working-directory: base
+        run: uv sync --frozen
+      - name: Toolchain downloads (kept between runs, re-checked against the lock)
+        uses: actions/cache@v4
+        with:
+          path: base/.toolchain/downloads
+          key: jieli-${{ hashFiles('base/tools/toolchain.lock') }}
+      - name: JieLi toolchain (pinned)
+        run: base/tools/setup_toolchain.sh --only jieli,ac79-sdk
+      - name: AC79 SDK, whole (Bluetooth MIDI needs its libraries; kept between runs)
+        id: sdk
+        uses: actions/cache@v4
+        with:
+          path: ~/fw-AC79_AIoT_SDK
+          key: ac79-sdk-d179b4484759423312073f5fbb232501aa491047
+      - name: AC79 SDK fetch
+        if: steps.sdk.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch AC79NN_SDK_V1.2.1_2023-12-13 \
+            https://gitee.com/Jieli-Tech/fw-AC79_AIoT_SDK.git ~/fw-AC79_AIoT_SDK
+          test "$(git -C ~/fw-AC79_AIoT_SDK rev-parse HEAD)" = d179b4484759423312073f5fbb232501aa491047
+      - name: Tests (engine, SysEx, menus, host simulator)
+        env:
+          PYTHON: base/.venv/bin/python
+        run: sh tests/run_fm1_tests.sh
+      - name: Firmware (release build)
+        env:
+          AC79_SDK: /home/runner/fw-AC79_AIoT_SDK
+        run: |
+          set -o pipefail
+          v="$VERSION_BASE-b$GITHUB_RUN_NUMBER"
+          echo "V=$v" >> "$GITHUB_ENV"
+          base/.venv/bin/python base/tools/build.py app --release "$v" 2>&1 | tee build.log || {
+            tail -n 80 build.log | sed 's/%/%25/g' | awk 'BEGIN{ORS="%0A"} {print}' > tail.txt
+            echo "::error title=build failed::$(cat tail.txt)"
+            exit 1
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fm1anx-2.1-b${{ github.run_number }}
+          path: app/build/fm1anx-${{ env.V }}.fwsc
+          if-no-files-found: error

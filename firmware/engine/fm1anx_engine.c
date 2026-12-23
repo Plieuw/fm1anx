@@ -1107,6 +1107,7 @@ typedef struct {
 } vloop_t;
 FM1ANX_HOT static void voice_loop(fm1anx_voice_t *v, const vloop_t *L, float *outl, float *outr, int n)
 {
+    float pre = v->probe[0], post = v->probe[1], amp = v->probe[2];
     float a = L->a0, da = L->da;
     fm1anx_env_t env = v->aeg;
     for (int i = 0; i < n; i++) {
@@ -1140,9 +1141,14 @@ FM1ANX_HOT static void voice_loop(fm1anx_voice_t *v, const vloop_t *L, float *ou
 
         /* Return the modulated VCA to the mixer next sample, before level trim and pan. */
         v->fb = y * a * L->vca_gain;
+        /* Each core owns its voices until join. No shared meter writes. */
+        if (fabsf(mix) > pre) pre = fabsf(mix);
+        if (fabsf(y) > post) post = fabsf(y);
+        if (fabsf(v->fb) > amp) amp = fabsf(v->fb);
         float o = v->fb * L->volume;
         outl[i] += o * L->gl; outr[i] += o * L->gr;
     }
+    v->probe[0] = pre; v->probe[1] = post; v->probe[2] = amp;
     if (L->exact) v->aeg = env;
 }
 
@@ -1438,7 +1444,10 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
     memcpy(job_list, list + n1, (size_t)job_cnt);
     int two = e->run2 && (job_cnt || e->post) && e->run2(voice_job, 0);
     render_voices(e, &c, list, n1, outl, outr, n, 1);
-    if (!two || e->wait2() != 0) voice_job(0);
+    if (!two || e->wait2() != 0) {
+        if (e->run2 && (job_cnt || e->post)) e->worker_fallback = 1;
+        voice_job(0);
+    }
     e->frame += (uint32_t)n;
     float g = e->out_gain * 3.f * e->vol;
     for (int i = 0; i < n; i++) {
