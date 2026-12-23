@@ -1401,8 +1401,7 @@ static void derive_shared(int idx, const float *scene, float sr)
 static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *list, int cnt, float *outl, float *outr, int n, int live)
 {
     float sr = c->sr, isr = c->isr, glide_k = c->glide_k;
-    uint32_t newest = 0;
-    if (live) e->live_age = 0;
+    uint32_t newest = live ? e->live_age : 0;
     for (int li = 0; li < cnt; li++) {
         fm1anx_voice_t *v = &e->voice[list[li]];
         if (v->aeg.stage == 0) continue;
@@ -1565,16 +1564,35 @@ static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *li
     }
 }
 
-/* the second core's share: a list of voices into its own buffer, then the block's post work (the effects) */
-static fm1anx_engine_t *job_e; static rctx_t job_c; static int job_n, job_cnt;
+/* One in-flight task, as for the shared scene cache. The delayed FX
+ * input is immutable until join. No worker spins waiting for a scene. */
+static fm1anx_engine_t *job_e;
+static rctx_t job_c;
 static uint8_t job_list[FM1ANX_MAX_VOICES];
+static int job_n, job_cnt;
 static float job_l[FM1ANX_BLOCK], job_r[FM1ANX_BLOCK];
-static void voice_job(uint32_t arg)
+
+static void bus_pack(float *l, float *r, float gain, int n)
+{
+    for (int i = 0; i < n; ++i) {
+        l[i] = fm1anx_bus24(l[i] * gain);
+        r[i] = fm1anx_bus24(r[i] * gain);
+    }
+}
+
+static void fx_job(uint32_t arg)
 {
     (void)arg;
-    memset(job_l, 0, sizeof job_l); memset(job_r, 0, sizeof job_r);
-    if (job_cnt) render_voices(job_e, &job_c, job_list, job_cnt, job_l, job_r, job_n, 0);
-    if (job_e->post) job_e->post(job_e->post_ctx);
+    job_e->post(job_e->post_ctx);
+}
+
+static void voice_job(uint32_t with_fx)
+{
+    memset(job_l, 0, sizeof(float) * (size_t)job_n);
+    memset(job_r, 0, sizeof(float) * (size_t)job_n);
+    render_voices(job_e, &job_c, job_list, job_cnt, job_l, job_r, job_n, 0);
+    bus_pack(job_l, job_r, job_e->out_gain * 3.f * job_e->vol, job_n);
+    if (with_fx) fx_job(0);
 }
 
 void fm1anx_set_worker(fm1anx_engine_t *e, int (*run)(void (*fn)(uint32_t), uint32_t arg), int (*wait)(void))
@@ -1589,6 +1607,13 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
     memset(outr, 0, sizeof(float) * (size_t)n);
     if (!e->patch) return;
     float sr = e->sr, isr = e->inv_sr;
+
+    /* For short gate fragments fold FX into the bank task to avoid
+     * paying a second handoff. At full spans overlap FX with controls. */
+    job_e = e;
+    int worker = e->run2 && e->wait2;
+    int early = worker && e->post && n >= FM1ANX_BLOCK / 2;
+    int pending = early && e->run2(fx_job, 0);
 
     /* shared parameter sets: global morph, scene 1, scene 2 (dual / split layers) */
     block_p_t *bset = g_bset; float (*scn)[AN1X_SCENE_SIZE] = g_scn;
@@ -1608,8 +1633,12 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
 
     /* the layer scenes a sounding voice needs, slewed and derived once a block (before a second core reads them) */
     int need[3] = { 0, e->layered_mod, e->layered_mod };
-    for (int vi = 0; vi < e->nvoices; vi++)
-        if (e->voice[vi].aeg.stage != 0 && e->voice[vi].layer >= 0) need[1 + e->voice[vi].layer] = 1;
+    uint8_t list[FM1ANX_MAX_VOICES]; int cnt = 0;
+    for (int vi = 0; vi < e->nvoices; vi++) {
+        if (!e->voice[vi].aeg.stage) continue;
+        list[cnt++] = (uint8_t)vi;
+        if (e->voice[vi].layer >= 0) need[1 + e->voice[vi].layer] = 1;
+    }
     for (int idx = 1; idx < 3; idx++)
         if (need[idx]) {
             if (!e->layered_mod && e->morph == (float)(idx - 1)) {            /* the morph sits on this scene: the global set is it */
@@ -1628,25 +1657,45 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
     c.tune_ratio = e->tune_semis == 0.f ? 1.f : semis(e->tune_semis);
     for (int idx = 0; idx < 3; idx++)
         if (!idx || need[idx]) c.mod[idx] = advance_lfo(e, idx, &bset[idx], n);
-    /* Two balanced banks (5 + 5 at full load), same summation even on
-     * worker refusal. Only the worker bank runs the pipelined FX job. */
-    uint8_t list[FM1ANX_MAX_VOICES]; int cnt = 0;
-    for (int vi = 0; vi < e->nvoices; vi++) if (e->voice[vi].aeg.stage != 0) list[cnt++] = (uint8_t)vi;
     int n1 = (cnt + 1) / 2;
+    e->live_age = 0;
+    /* Use the odd voice during FX. Preserve both bank boundaries and
+     * addition order, including when a job was refused or cancelled. */
+    int lead = pending && (cnt & 1);
+    if (lead) render_voices(e, &c, list, 1, outl, outr, n, 1);
+    if (early && (!pending || e->wait2() != 0)) {
+        e->worker_fallback = 1;
+        worker = 0;
+        fx_job(0);
+    }
+    int late = e->post && !early;
     job_cnt = cnt - n1;
-    job_e = e; job_c = c; job_n = n;
-    memcpy(job_list, list + n1, (size_t)job_cnt);
-    int two = e->run2 && (job_cnt || e->post) && e->run2(voice_job, 0);
-    render_voices(e, &c, list, n1, outl, outr, n, 1);
-    if (!two || e->wait2() != 0) {
-        if (e->run2 && (job_cnt || e->post)) e->worker_fallback = 1;
-        voice_job(0);
+    float g = e->out_gain * 3.f * e->vol;
+    if (job_cnt) {
+        job_c = c; job_n = n;
+        memcpy(job_list, list + n1, (size_t)job_cnt);
+        int taken = worker && e->run2(voice_job, (uint32_t)late);
+        render_voices(e, &c, list + lead, n1 - lead, outl, outr, n, 1);
+        bus_pack(outl, outr, g, n);
+        if (!taken || e->wait2() != 0) {
+            if (worker) e->worker_fallback = 1;
+            voice_job((uint32_t)late);
+        }
+    } else {
+        int taken = late && worker && e->run2(fx_job, 0);
+        if (n1 > lead) render_voices(e, &c, list, n1, outl, outr, n, 1);
+        bus_pack(outl, outr, g, n);
+        if (late && (!taken || e->wait2() != 0)) {
+            if (worker) e->worker_fallback = 1;
+            fx_job(0);
+        }
     }
     e->frame += (uint32_t)n;
-    float g = e->out_gain * 3.f * e->vol;
     for (int i = 0; i < n; i++) {
-        outl[i] = fm1anx_dsp_knee(fm1anx_bus24(outl[i] * g) + fm1anx_bus24(job_l[i] * g), 0.6f, 1.f) * (1.f / 1.1f);
-        outr[i] = fm1anx_dsp_knee(fm1anx_bus24(outr[i] * g) + fm1anx_bus24(job_r[i] * g), 0.6f, 1.f) * (1.f / 1.1f);
+        float l = outl[i], r = outr[i];
+        if (job_cnt) { l += job_l[i]; r += job_r[i]; }
+        outl[i] = fm1anx_dsp_knee(l, 0.6f, 1.f) * (1.f / 1.1f);
+        outr[i] = fm1anx_dsp_knee(r, 0.6f, 1.f) * (1.f / 1.1f);
     }
 }
 

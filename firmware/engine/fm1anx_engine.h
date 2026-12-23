@@ -136,7 +136,8 @@ void fm1anx_note_on(fm1anx_engine_t *e, int note, int velocity);
 void fm1anx_note_off(fm1anx_engine_t *e, int note);
 void fm1anx_all_off(fm1anx_engine_t *e);
 void fm1anx_set_worker(fm1anx_engine_t *e, int (*run)(void (*fn)(uint32_t), uint32_t arg), int (*wait)(void));
-/* post(ctx) runs once per render block on the second core beside its voices (or here, after the voices) */
+/* Called once per control span. May overlap scene setup and voices.
+ * Only access independent state and the previous block until join. */
 void fm1anx_set_post(fm1anx_engine_t *e, void (*post)(void *ctx), void *ctx);
 /* Render n samples (any n) into mono float out[-1..1]. */
 void fm1anx_render(fm1anx_engine_t *e, float *out, int n);

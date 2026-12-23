@@ -60,3 +60,11 @@ build/demo: tests/demo.c $(ENGINE_SRC) $(ENGINE_HDR)
 build/song: tests/song.c $(ENGINE_SRC) $(ENGINE_HDR)
 	@mkdir -p build
 	$(CC) $(CFLAGS) -I firmware/an1x -I firmware/engine tests/song.c $(ENGINE_SRC) -lm -o $@
+
+.PHONY: test-cores
+test-cores: build/test_cores
+	./build/test_cores
+
+build/test_cores: tests/test_cores.c firmware/an1x/an1x_presets.c $(ENGINE_SRC) $(ENGINE_HDR)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -std=c11 -pthread -I firmware/an1x -I firmware/engine tests/test_cores.c firmware/an1x/an1x_presets.c $(ENGINE_SRC) -lm -o $@
