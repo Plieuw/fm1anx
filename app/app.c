@@ -2107,7 +2107,7 @@ void app_splash(void)
     }
     cv_blit(0, 80);
     cv_begin(240, 24, C_BLACK);
-    cv_text(120 - text_w(&FONT_B, "DSP 2.5") / 2, 3, &FONT_B, "DSP 2.5", blue);
+    cv_text(120 - text_w(&FONT_B, "DSP 2.5.1") / 2, 3, &FONT_B, "DSP 2.5.1", blue);
     cv_blit(0, 148);
     cv_begin(240, 24, C_BLACK);
     int x = 73;

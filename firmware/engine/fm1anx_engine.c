@@ -49,27 +49,55 @@ static inline float fm_index(float raw)
     int d = grid(clampf(raw, 0.f, 127.f)) - 64;
     return (float)(d * (d < 0 ? -d : d) * 8) * (4.f / 32768.f);
 }
-/* CF03E is a rate code, not seconds. Preserve the 2.0 time anchors
- * including extra anchors for fast attacks and interpolate in code space. */
+/* H8 5225E/5378x. The panel only uses rates 13..254.
+ * This closed form matches every integer entry at 0xCF03E. */
 static inline int env_code(float x)
 {
     x = clampf(x, 0.f, 127.f);
     return x > 0.f ? grid(13.f + 241.f * powf(x / 127.f, 0.7f)) : 13;
 }
-
-/* AN1x 0..127 time -> seconds (1 ms .. ~10 s, exponential) */
-static inline float eg_time(float v) { return 0.001f * exp2f(v * (13.3f / 127.f)); }
-static float env_seconds(float x)
+/* VOP3 rate fit measured on the FS1R. Time to cover 2/3 of the
+ * distance to AIM is ln(3) time constants. See docs/EG_TIMING.md. */
+#define EG_AIM (405.f / 256.f)
+static inline float vop_seconds(int rate)
 {
-    static const float code[] = {13, 26, 34, 48, 70, 105, 162, 211, 254};
-    static const float raw[] = {0, 2, 4, 8, 16, 32, 64, 96, 127};
-    int i = 0;
-    while (i < 7 && x > raw[i + 1]) i++;
-    float f = clampf((env_code(x) - code[i]) / (code[i + 1] - code[i]), 0.f, 1.f);
-    return eg_time(raw[i] + (raw[i + 1] - raw[i]) * f);
+    return (0.000133f / 1.098612289f) * exp2f((float)rate / 15.5f);
 }
-/* per-sample one-pole coefficient for a time constant */
-static inline float tc_coef(float seconds, float sr) { return 1.f - expf(-1.f / (seconds * sr)); }
+static inline float env_seconds(float x) { return vop_seconds(env_code(x)); }
+
+/* Log-time corrections to the VOP3 fit, in octaves. Attack 0 ~0.25 ms,
+ * attack 127 reaches 69% in ~3 s (tau = -3/log(1-.69/EG_AIM)).
+ * Decay 92 and 127 give .8 and 10.6 s. Release shares decay rates. */
+static inline float segment_seconds(float x, int attack)
+{
+    int rate = env_code(x);
+    float correction;
+    if (attack) {
+        correction = 0.207475f - 1.194156f * ((rate - 13.f) / 241.f);
+    } else if (rate <= 205) {
+        correction = -0.535766f * ((rate - 13.f) / 192.f);
+    } else {
+        correction = -0.535766f + 0.566630f * ((rate - 205.f) / 49.f);
+    }
+    return vop_seconds(rate) * exp2f(correction);
+}
+static inline float eg_gain(float seconds, float sr)
+{
+    float z = 1.f / (sr * seconds);
+    /* Avoid subtracting close floats for long releases. */
+    return z < 0.01f ? z * (1.f - z * (0.5f - z / 6.f)) : 1.f - expf(-z);
+}
+static inline float eg_logq(float gain)
+{
+    return gain < 0.01f ? -1.442695041f * gain * (1.f + gain * (0.5f + gain / 3.f))
+                        : log2f(1.f - gain);
+}
+static inline float eg_remaining(float gain, int n)
+{
+    return gain >= 1.f ? 0.f : exp2f((float)n * eg_logq(gain));
+}
+/* LFO delay has a separate H8 lookup. Keep its old calibration. */
+static inline float lfo_delay(float v) { return 0.001f * exp2f(v * (13.3f / 127.f)); }
 /* CADB0: map the signed control word to the measured octave span.
  * CAEB0: HPF one-pole coefficient corresponds to 16 steps per octave. */
 float fm1anx_cut_range = 9.f, fm1anx_cut_pivot = 75.f;
@@ -134,21 +162,17 @@ typedef struct { float ca, cd, sus, cr; } eg_coef_t;
 static eg_coef_t eg_coefs(const float *s, int a, float sr)
 {
     eg_coef_t c;
-    /* calibrated on AN1x recordings (Dec 2026): FEG decay 127 -> time constant 10.6 s, Init EP AEG decay 92
-     * -> ~0.8 s (both = eg_time), FEG attack 127 (depth max, sustain 0) reaches the 18 kHz top after ~3 s */
-    /* attack 0 on the AN1x reaches full in ~0.25 ms, a fast curve (its recording, a saw from silence): ~0.1 ms
-     * time constant at 0, the long end as calibrated */
-    c.ca  = tc_coef((env_seconds(s[a]) - 0.001f) * 0.37f + 0.0001f, sr);
-    c.cd  = tc_coef(env_seconds(s[a + 1]) * 1.05f, sr);
+    c.ca = eg_gain(segment_seconds(s[a], 1), sr);
+    c.cd = eg_gain(segment_seconds(s[a + 1], 0), sr);
     c.sus = uni(s[a + 2]);
-    c.cr  = tc_coef(env_seconds(s[a + 3]) * 1.05f, sr);
+    c.cr = eg_gain(segment_seconds(s[a + 3], 0), sr);
     return c;
 }
 
 static inline __attribute__((always_inline)) float eg_tick(fm1anx_env_t *g, const eg_coef_t *c)
 {
     switch (g->stage) {
-    case 1: g->level += (1.25f - g->level) * c->ca;
+    case 1: g->level += (EG_AIM - g->level) * c->ca;
             if (g->level >= 1.f) { g->level = 1.f; g->stage = 2; }
             break;
     case 2: g->level += (c->sus - g->level) * c->cd;
@@ -173,21 +197,21 @@ static float eg_block(fm1anx_env_t *g, const eg_coef_t *c, int n)
     while (n > 0) {
         switch (g->stage) {
         case 1: {
-            float q = 1.f - c->ca, gap = 1.25f - g->level;
+            float q = 1.f - c->ca, gap = EG_AIM - g->level;
             if (q <= 0.f) { g->level = 1.f; g->stage = 2; n -= 1; break; }
-            float lq = log2f(q);
-            int k = (int)(log2f(0.25f / gap) / lq) + 1;  /* samples until the level passes 1 */
+            float lq = eg_logq(c->ca);
+            int k = (int)(log2f((EG_AIM - 1.f) / gap) / lq) + 1;  /* samples until the level passes 1 */
             if (k < 1) k = 1;
-            if (k > n) { g->level = 1.25f - gap * exp2f((float)n * lq); n = 0; }
+            if (k > n) { g->level = EG_AIM - gap * exp2f((float)n * lq); n = 0; }
             else { g->level = 1.f; g->stage = 2; n -= k; }
             break; }
         case 2:
-            g->level = c->sus + (g->level - c->sus) * pow_n(1.f - c->cd, n); n = 0;
+            g->level = c->sus + (g->level - c->sus) * eg_remaining(c->cd, n); n = 0;
             if (fabsf(g->level - c->sus) < 1e-4f) g->stage = 3;
             break;
         case 3: g->level = c->sus; n = 0; break;
         case 4:
-            g->level *= pow_n(1.f - c->cr, n); n = 0;
+            g->level *= eg_remaining(c->cr, n); n = 0;
             if (g->level < 1e-3f) { g->level = 0.f; g->stage = 0; }   /* -60 dB: a tail under the others, freed (CPU) */
             break;
         default: n = 0; break;
@@ -330,13 +354,13 @@ static void derive(block_p_t *b, const float *s, float sr)
     b->peg_depth  = s[AN1X_S_PEG_DEPTH] - 64.f;          /* -64..+63 semitones */
     b->peg_reverse = s[AN1X_S_PEG_DECAY] < 64.f;
     float pd = fabsf(s[AN1X_S_PEG_DECAY] - 64.f) * 2.f;  /* -64..+63 */
-    b->peg_coef   = pd > 0.5f ? tc_coef(eg_time(pd) * 0.35f, sr) : 1.f;
+    b->peg_coef   = pd > 0.5f ? eg_gain(env_seconds(pd), sr) : 1.f;
     b->port_mode  = (int)s[AN1X_S_PORT_MODE];
     b->port_s     = s[AN1X_S_PORT_TIME] > 0.5f ? 0.0015f * exp2f(s[AN1X_S_PORT_TIME] * (12.f / 127.f)) : 0.f;
     b->lfo_reset  = (int)s[AN1X_S_LFO_RESET];
     b->lfo1_wave  = (int)s[AN1X_S_LFO1_WAVE];
     b->inc_lfo1   = lfo_step(w2(s, AN1X_S_LFO1_SPEED) + 1.f, sr);
-    b->lfo1_delay_s = s[AN1X_S_LFO1_DELAY] > 0.5f ? eg_time(s[AN1X_S_LFO1_DELAY]) : 0.f;
+    b->lfo1_delay_s = s[AN1X_S_LFO1_DELAY] > 0.5f ? lfo_delay(s[AN1X_S_LFO1_DELAY]) : 0.f;
     b->inc_lfo2   = lfo_step(w2(s, AN1X_S_LFO2_SPEED) + 1.f, sr);
     b->alg        = (int)s[AN1X_S_ALGORITHM];            /* 0 sync off, 1 sync + FM both, 2 FM master, 3 FM slave */
     b->sync_semis = sync_pitch(s[AN1X_S_SYNC_PITCH]);
@@ -1416,7 +1440,7 @@ static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *li
             da = -a / (float)n; exact = 0; v->aeg.level = 0.f; v->aeg.stage = 0;
             v->kill = 0; v->gate = 0; v->note = -1;
         } else if (!exact) da = (eg_block(&v->aeg, &b.aeg, n) - a) / (float)n;
-        v->peg *= pow_n(1.f - b.peg_coef, n);
+        v->peg *= eg_remaining(b.peg_coef, n);
         /* Provisional VCO1 bleed at the top two resonance settings.
          * Factory 095 has zero mixer levels. Use the actual oscillator,
          * never an impulse or free-running filter. Fade as other inputs rise. */

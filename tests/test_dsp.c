@@ -84,8 +84,41 @@ static void feedback_test(void)
     CHECK(feedback_rms(0.f, 1.2f, 0) == feedback_rms(0.f, 1.2f, 1), "no resonance: unchanged");
 }
 
+static void envelope_timing(void)
+{
+    for (int v = 0; v < 128; v++) {
+        int expected = (int)(13.5 + 241.0 * pow((double)v / 127., .7));
+        CHECK(env_code((float)v) == expected, "H8 rate rounding");
+        if (v) for (int a = 0; a <= 1; a++)
+            CHECK(segment_seconds(v, a) > segment_seconds(v-1, a), "increasing EG time");
+    }
+    for (int sr = 44100; sr <= 48000; sr += 3900) {
+        float s[AN1X_SCENE_SIZE] = {0};
+        for (int j = 0; j < 2; j++) {
+            int base = j ? AN1X_S_AEG_A : AN1X_S_FEG_A;
+            s[base] = 127; s[base+1] = 92; s[base+3] = 127;
+            eg_coef_t c = eg_coefs(s, base, sr);
+            fm1anx_env_t g = {0}; g.stage = 1;
+            for (int n = 0; n < 3*sr; n += 32)
+                eg_block(&g, &c, 3*sr - n < 32 ? 3*sr - n : 32);
+            CHECK(g.stage == 1 && fabsf(g.level - .69f) < .003f, "attack 127 at three seconds");
+            g.stage = 2; g.level = 1.f;
+            eg_block(&g, &c, sr*4/5);
+            CHECK(fabsf(g.level - .36787944f) < .001f, "decay 92 time constant");
+            g.stage = 4; g.level = 1.f;
+            eg_block(&g, &c, sr*106/10);
+            CHECK(fabsf(g.level - .36787944f) < .001f, "release 127 time constant");
+            s[base] = 0; c = eg_coefs(s, base, sr);
+            g.stage = 1; g.level = 0.f;
+            int n = 0; while (n < 32 && g.stage == 1) { eg_tick(&g, &c); n++; }
+            CHECK(n >= 11 && n <= 13 && g.stage == 2, "fast attack crosses target");
+        }
+    }
+}
+
 int main(void)
 {
+    envelope_timing();
     eg_coef_t c = {0.25f, 0.05f, 0.2f, 0.1f};
     fm1anx_env_t sample = {0}, block = {0};
     sample.stage = block.stage = 1;
