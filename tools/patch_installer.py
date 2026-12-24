@@ -44,7 +44,7 @@ def main(site):
 <h2 style="margin-top:0">Voltwerk 128</h2>
 <p>Rave · Techno · Hardcore · Psy · Goa · Trance · Electro · Kraftwerk</p>
 <p>Choose Install, then Add Voltwerk 128. Already running FM1ANX? Load the bank directly over USB.</p>
-<p><strong>Back up first.</strong> Replaces voices 1–128 in the active bank.</p>
+<p><strong>Back up first.</strong> Select a bank A voice. Replaces A001–A128. Keep bank A selected.</p>
 <button type="button" class="plain" id="voltbank">Install presets only</button>
 <a href="Voltwerk128.syx" download>Download .syx</a>
 </section>

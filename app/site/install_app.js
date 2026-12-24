@@ -106,7 +106,7 @@
         if (ports.length) {
           const answers = ports.map((o,i) => [String(i), "Replace via " + o.name + " (" + (i+1) + ")"]);
           const pick = await ui.ask("Voltwerk 128 · Replace voices 1–128?",
-            "Back up first. This overwrites the entire active bank. Select only your FM1ANX USB port.",
+            "Back up first. Select an A voice on FM1ANX now. This replaces A001–A128. Do not change banks during transfer. Select only your FM1ANX USB port.",
             [...answers, ["skip", "Cancel"]]);
           out = ports.find((o,i) => String(i) === pick);
           if (!out) { ui.say("Voltwerk cancelled. No voices sent."); return; }
@@ -122,6 +122,37 @@
     }
     if (!out) { ui.say("FM1ANX's MIDI port did not show up: send the file yourself (50-100 ms between messages)."); return; }
     await sleep(2500);                   /* its first start sets up its store */
+    if (st.bank) {
+      const inputs = [...midi.inputs.values()].filter(p => p.state !== "disconnected" && p.name === out.name);
+      if (inputs.length !== 1) throw Error("Connect one FM1ANX with matching USB MIDI input and output. No voices sent.");
+      const input = inputs[0];
+      await input.open();
+      // A128 first: bank B rejects this address before any flash write.
+      for (let slot = 127; slot >= 0; --slot) {
+        ui.say("Voltwerk 128 · writing A" + String(slot+1).padStart(3,"0"));
+        await new Promise((resolve, reject) => {
+          function finish(error) {
+            clearTimeout(timer);
+            input.removeEventListener("midimessage", ack);
+            if (error) reject(error); else resolve();
+          }
+          function ack({data: m}) {
+            if (m.length !== 9 || m[0] !== 240 || m[1] !== 125 || m[2] !== 65 ||
+                m[3] !== 78 || m[4] !== 88 || m[8] !== 247) return;
+            if (m[5] === 127 && m[7] === 6) return finish(Error("Bank B has 64 slots. Select an A voice and retry."));
+            if (m[5] >= 126) return finish(Error("FM1ANX rejected voice " + (slot+1) + ". Transfer stopped."));
+            if (m[5] === 1 && m[6] === slot) finish(m[7] ? Error("Bank changed. Transfer stopped.") : null);
+          }
+          const timer = setTimeout(() => finish(Error("No confirmation for A" + (slot+1) + ". Check USB and retry.")), 4000);
+          input.addEventListener("midimessage", ack);
+          try { out.send(st.msgs[slot]); } catch (e) { finish(e); }
+        });
+        ui.progress((128-slot)*100/128);
+        await sleep(100);
+      }
+      ui.say("Voltwerk 128 · FM1ANX confirmed all 128 voices in bank A.");
+      return;
+    }
     for (let i = 0; i < st.msgs.length; i++) {
       if (out.state === "disconnected") throw Error("MIDI disconnected. Bank incomplete. Reconnect and retry.");
       out.send(st.msgs[i]);
