@@ -1,6 +1,6 @@
 # fm1anx: builds the firmware on every push to main.
-# The site goes to GitHub Pages: https://plieuw.github.io/fm1anx/ (front page, install/, manual/, emu/); no voice data
-# in it (the installer can send an AN1x voice file the user picks). Repository variable PUBLISH_SITE = "false": a
+# The site goes to GitHub Pages: https://plieuw.github.io/fm1anx/ (front page, install/, manual/, emu/); includes Voltwerk 128
+# and local voice import. Repository variable PUBLISH_SITE = "false": a
 # placeholder instead. The package also goes to the branch beta-enc, encrypted (its key sealed with
 # tools/beta_pub.pem), for plieuwski's private test installers.
 name: firmware
@@ -16,7 +16,7 @@ concurrency:
   group: pages
   cancel-in-progress: true
 env:
-  VERSION_BASE: "2.5.7"
+  VERSION_BASE: "2.5.9"
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -77,9 +77,12 @@ jobs:
       - name: Install site
         run: |
           base/.venv/bin/python base/tools/make_site.py app "app/build/fm1anx-$V.fwsc" "$V" site
+          cp app/site/Voltwerk128.syx site/install/
+          echo 'd56a90016b01dbe95d6c2a36c26dfee24678fe4087f8180294d2ba5093867038  site/install/Voltwerk128.syx' | sha256sum -c -
           python3 tools/patch_installer.py site
+          grep -Fq 'id="voltbank"' site/install/index.html
           grep -Fq "$V" site/install/index.html
-          grep -Fq "FM1ANX DSP 2.5.7" site/install/index.html
+          grep -Fq "FM1ANX DSP 2.5.9" site/install/index.html
           mkdir -p site/voices && cp app/site/voices.html site/voices/index.html
           python3 tools/make_presets.py --syx site/voices/fm1anx-voices.syx --mid site/voices/fm1anx-voices.mid > /dev/null
           if [ "${{ vars.PUBLISH_SITE }}" = "false" ]; then

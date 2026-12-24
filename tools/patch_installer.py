@@ -35,6 +35,34 @@ def main(site):
             s = s.replace(OLD_FIND, NEW_FIND)
         elif "async findAny" in s:
             raise SystemExit(f"{page}: findAny changed in fm1-base: check tools/patch_installer.py")
+        if page == Path(site) / "install/index.html":
+            marker = 'id="go"'
+            if marker not in s or 'const APP =' not in s:
+                raise SystemExit("Check installer template")
+            pos = s.rindex("<p", 0, s.index(marker))
+            s = s[:pos] + """<section style="border:1px solid currentColor;border-radius:12px;padding:1em;margin:1em 0">
+<h2 style="margin-top:0">Voltwerk 128</h2>
+<p>Rave · Techno · Hardcore · Psy · Goa · Trance · Electro · Kraftwerk</p>
+<p>Choose Install, then Add Voltwerk 128. Already running FM1ANX? Load the bank directly over USB.</p>
+<p><strong>Back up first.</strong> Replaces voices 1–128 in the active bank.</p>
+<button type="button" class="plain" id="voltbank">Install presets only</button>
+<a href="Voltwerk128.syx" download>Download .syx</a>
+</section>
+""" + s[pos:]
+            s = s.replace("const APP =", """document.getElementById("voltbank").addEventListener("click", async function () {
+  if (writing) return;
+  writing = true;
+  this.disabled = true;
+  try {
+    const midi = await navigator.requestMIDIAccess({sysex:true});
+    const state = await APP.voltwerk();
+    state.only = true;
+    appUi.progress(0);
+    await APP.after(midi, appUi, state);
+  } catch (e) { appUi.say(String(e.message || e)); }
+  finally { writing = false; this.disabled = false; }
+});
+const APP =""", 1)
         page.write_text(s, encoding="utf-8")
         done += 1
         print(f"patched {page}")

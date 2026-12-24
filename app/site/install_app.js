@@ -4,13 +4,24 @@
    to it a message at a time, user voices into the active bank. Nothing of the file leaves the computer otherwise.
    plieuwski */
 ({
+  async voltwerk() {
+    const response = await fetch(new URL("Voltwerk128.syx", document.baseURI));
+    if (!response.ok) throw Error("Voltwerk 128 download failed. Please retry.");
+    const data = new Uint8Array(await response.arrayBuffer());
+    const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", data));
+    if (Array.from(hash, b => b.toString(16).padStart(2, "0")).join("") !==
+        "d56a90016b01dbe95d6c2a36c26dfee24678fe4087f8180294d2ba5093867038")
+      throw Error("Voltwerk 128 integrity check failed. No voices sent.");
+    const msgs = Array.from({length: 128}, (_, i) => data.slice(i*1953, (i+1)*1953));
+    return {msgs, name: "Voltwerk 128", bank: true};
+  },
   before: async (midi, ui) => {
     let pending = null;
     const body = "HOME follows voice assignments. ARP and SEQ keys control the pattern. Dual MIDI parts have independent levels.<br><br>"
       + "Optional voice import (.syx, .mid or one .vanixpreset with AN1x SysEx). "
       + "User voices replace the numbered slots in the active bank. Back up your voices first.<br><br>"
       + '<input type="file" id="anxfile" accept=".syx,.mid,.midi,.vanixpreset"> <span id="anxinfo"></span>';
-    const asking = ui.ask("FM1ANX DSP 2.5.7 · AN1x voices", body, [["go", "Continue"]]);
+    const asking = ui.ask("FM1ANX DSP 2.5.9 · AN1x voices", body, [["go", "Continue"], ["volt", "Add Voltwerk 128"], ["cancel", "Cancel"]]);
     const inp = document.getElementById("anxfile");
     const info = document.getElementById("anxinfo");
     inp.addEventListener("change", () => {
@@ -21,7 +32,9 @@
         if (pending === task) info.textContent = st.error || (st.slot || st.msgs.length + " AN1x SysEx messages");
       });
     });
-    await asking;
+    const choice = await asking;
+    if (choice === "cancel") return false;
+    if (choice === "volt") return APP.voltwerk();
     const st = pending ? await pending : { msgs: [] };
     if (st.error) ui.say(st.error + " Installing without voices.");
     if (st.slot) {
@@ -85,7 +98,23 @@
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     ui.say("Waiting for FM1ANX to start…");
     let out = null;
-    for (let t = 0; t < 40 && !out; t++) {   /* FM1ANX's port: by its name, else an FM-1's usual one, else the only one */
+    if (st.bank) {
+      if (!st.only) await sleep(3500);
+      for (let t = 0; t < 40; ++t) {
+        const ports = [...midi.outputs.values()].filter(o => o.state !== "disconnected" &&
+          !/bluetooth/i.test(o.name) && /fm1anx|fm-?1\b|felucca|m-vave/i.test(o.name));
+        if (ports.length) {
+          const answers = ports.map((o,i) => [String(i), "Replace via " + o.name + " (" + (i+1) + ")"]);
+          const pick = await ui.ask("Voltwerk 128 · Replace voices 1–128?",
+            "Back up first. This overwrites the entire active bank. Select only your FM1ANX USB port.",
+            [...answers, ["skip", "Cancel"]]);
+          out = ports.find((o,i) => String(i) === pick);
+          if (!out) { ui.say("Voltwerk cancelled. No voices sent."); return; }
+          break;
+        }
+        await sleep(500);
+      }
+    } else for (let t = 0; t < 40 && !out; t++) {   /* FM1ANX's port: by its name, else an FM-1's usual one, else the only one */
       await sleep(500);
       const outs = [...midi.outputs.values()].filter((o) => o.state !== "disconnected" && !/bluetooth/i.test(o.name || ""));
       out = outs.find((o) => /fm1anx/i.test(o.name || "")) || (t > 10 && (outs.find((o) => /fm-?1|felucca/i.test(o.name || ""))
@@ -94,6 +123,7 @@
     if (!out) { ui.say("FM1ANX's MIDI port did not show up: send the file yourself (50-100 ms between messages)."); return; }
     await sleep(2500);                   /* its first start sets up its store */
     for (let i = 0; i < st.msgs.length; i++) {
+      if (out.state === "disconnected") throw Error("MIDI disconnected. Bank incomplete. Reconnect and retry.");
       out.send(st.msgs[i]);
       ui.progress((i + 1) * 100 / st.msgs.length);
       ui.say(`${st.name}: ${i + 1} of ${st.msgs.length}`);
