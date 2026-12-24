@@ -2,6 +2,13 @@
 
 De notities van 2.0 tot 2.5.10, eerder in losse bestanden. Nieuwste onderaan. Meetbestanden: [FX257.csv](FX257.csv).
 
+
+## 2.5.11 — volume en effecten
+
+- CC7 (volume) en CC11 (expression) volgen nu (v/127)²: 40·log10, zoals de AN1x. Gemeten op de fade-out van de Splinklr-demo: lineair zakte na 12 s maar 19 dB, kwadratisch 35 dB, de opname 45 dB.
+- De Dual-trim (0,5 op de droge bus bij twee los aangestuurde parts) geldt nu ook zonder effecten. Dry en NOFX hebben zo hetzelfde niveau.
+- Getest en niet overgenomen: een XG-achtige dry/wet-wet voor de variation (dry vol tot het midden). Daarmee werden Wonder, Splinklr en Slapper 4 tot 6 dB te luid. De lineaire crossfade past beter bij de opnames.
+
 ## FM1ANX DSP 2.0 experiment
 
 Reference firmware is build 72 (236b17b). This branch produces an Actions artifact only. The normal Pages installer is unchanged.

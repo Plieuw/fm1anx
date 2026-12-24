@@ -932,12 +932,13 @@ static void modulate(fm1anx_perf_t *pf)
     if (e->layered_mod) {
         for (int j = 0; j < 2; ++j) {
             int volume = pf->layer_cc[j][7], expression = pf->layer_cc[j][11];
-            e->part_gain[j] = (volume < 0 ? 1.f : volume / 127.f)
-                            * (expression < 0 ? 1.f : expression / 127.f);
+            /* CC7 / CC11 as on the AN1x: gain (v/127)^2 (40 log10), measured on the Splinklr demo's fade */
+            float gv = volume < 0 ? 1.f : volume / 127.f, ge = expression < 0 ? 1.f : expression / 127.f;
+            e->part_gain[j] = gv * gv * ge * ge;
         }
     } else {
-        if (pf->moved[7]) e->vol *= pf->cc_val[7] / 127.f;
-        if (pf->moved[11]) e->vol *= pf->cc_val[11] / 127.f;
+        if (pf->moved[7]) { float g = pf->cc_val[7] / 127.f; e->vol *= g * g; }     /* (v/127)^2, as above */
+        if (pf->moved[11]) { float g = pf->cc_val[11] / 127.f; e->vol *= g * g; }
     }
     if (pf->moved[10]) {
         int offset = (int)pf->cc_val[10] - 64;
@@ -1050,6 +1051,14 @@ fm1anx_meters_t fm1anx_read_meters(fm1anx_perf_t *pf)
     return m;
 }
 
+/* measured demo fit for the two independently addressed Dual parts (the VCA loop and MASTER unchanged): one level for
+ * the dry bus, with or without the effects */
+static float dual_trim(const fm1anx_perf_t *pf)
+{
+    int mode = pf->e->layer_mode;
+    return pf->independent_rx && (mode == FM1ANX_LAYER_DUAL || mode == FM1ANX_LAYER_DUAL_UNISON) ? 0.5f : 1.f;
+}
+
 void fm1anx_perf_mix(fm1anx_perf_t *pf, float *outl, float *outr, int n)
 {
     while (n > 0) {
@@ -1109,11 +1118,7 @@ void fm1anx_perf_mix(fm1anx_perf_t *pf, float *outl, float *outr, int n)
                 fm1anx_set_post(pf->e, fx_post, pf);
                 fm1anx_render_stereo(pf->e, outl, outr, m);
                 fm1anx_set_post(pf->e, 0, 0);
-                /* Measured demo fit for the two independently addressed
-                 * Dual parts. Keep the VCA loop and MASTER unchanged. */
-                int mode = pf->e->layer_mode;
-                float trim = pf->independent_rx && (mode == FM1ANX_LAYER_DUAL ||
-                             mode == FM1ANX_LAYER_DUAL_UNISON) ? 0.5f : 1.f;
+                float trim = dual_trim(pf);
                 for (int i = 0; i < m; i++) {
                     trace_pair(PRE_TRIM, outl[i], outr[i]);
                     pf->dry_l[(pf->dry_w + (uint32_t)i) & DRY_MASK] = outl[i] * trim;
@@ -1121,7 +1126,11 @@ void fm1anx_perf_mix(fm1anx_perf_t *pf, float *outl, float *outr, int n)
                     outl[i] = pf->wet_l[i]; outr[i] = pf->wet_r[i];
                 }
                 pf->dry_w += (uint32_t)m;
-            } else fm1anx_render_stereo(pf->e, outl, outr, m);
+            } else {                                     /* no effects: the same level as the dry bus into them */
+                fm1anx_render_stereo(pf->e, outl, outr, m);
+                float trim = dual_trim(pf);
+                if (trim != 1.f) for (int i = 0; i < m; i++) { outl[i] *= trim; outr[i] *= trim; }
+            }
         } else { memset(outl, 0, sizeof(float) * (size_t)m); memset(outr, 0, sizeof(float) * (size_t)m); }
         pf->t_now += (double)m / pf->sr;
         outl += m; outr += m; n -= m;

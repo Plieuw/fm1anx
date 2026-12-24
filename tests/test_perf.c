@@ -229,7 +229,7 @@ static void independent_levels(void)
     run(.01);
     CHECK(E.layer_mod[0][AN1X_S_VCF_CUTOFF] == 0.f && E.layer_mod[1][AN1X_S_VCF_CUTOFF] == 39.f, "CC74 leaked between parts");
     CHECK(E.layer_mod[0][AN1X_S_VCA_VOLUME] == 40.f && E.layer_mod[1][AN1X_S_VCA_VOLUME] == 0.f, "CC40 leaked between parts");
-    CHECK(E.part_gain[0] == 0.f && E.part_gain[1] == 64.f/127.f, "channel volume/expression");
+    CHECK(E.part_gain[0] == 0.f && fabsf(E.part_gain[1] - (64.f/127.f)*(64.f/127.f)) < 1e-6f, "channel volume/expression (squared law)");
     fm1anx_perf_cc(&PF,74,64); fm1anx_perf_cc(&PF,11,127);
     run(.01);
     CHECK(E.layer_mod[1][AN1X_S_VCF_CUTOFF] == 0 && E.part_gain[0] == 1.f, "omni reset");
