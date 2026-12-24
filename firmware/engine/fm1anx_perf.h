@@ -63,7 +63,10 @@ typedef struct {
     double step_left, beat_units;       /* one quarter = sample rate * 60, advance BPM per frame */
     int   step, running, paused;
     struct { int8_t note, layer; double left; } act[FM1ANX_MAX_ACTIVE]; int nact;
-    double clk_last; double clk_period; int clk_count; double t_now;
+    double clk_last, t_now;
+    float clk_bpm;
+    uint32_t clk_stamp[6];  /* six MIDI intervals, modulo 24 MHz timer */
+    uint8_t clk_count, clk_next, clk_source;
     uint32_t rng;
 
     /* free EG */
@@ -96,6 +99,9 @@ void fm1anx_perf_note_off(fm1anx_perf_t *pf, int note);
 void fm1anx_perf_cc(fm1anx_perf_t *pf, int cc, int value);
 void fm1anx_perf_pitchbend(fm1anx_perf_t *pf, int value14);      /* 0..16383, 8192 = centre */
 void fm1anx_perf_aftertouch(fm1anx_perf_t *pf, int value);
+/* source is a stable nonzero ID. Zero is reserved for the audio-time API. */
+void fm1anx_perf_realtime(fm1anx_perf_t *pf, unsigned source, unsigned status, uint32_t stamp24);
+float fm1anx_perf_external_bpm(const fm1anx_perf_t *pf);
 void fm1anx_perf_clock(fm1anx_perf_t *pf);                       /* MIDI clock tick (24 ppqn) */
 void fm1anx_perf_start(fm1anx_perf_t *pf);
 void fm1anx_perf_continue(fm1anx_perf_t *pf);

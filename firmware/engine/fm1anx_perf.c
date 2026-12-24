@@ -167,10 +167,15 @@ static const uint8_t *select_pattern(const fm1anx_perf_t *pf, int key)
     return pf->user_pat + 0x46 * (n > 127 ? 127 : n);
 }
 
+float fm1anx_perf_external_bpm(const fm1anx_perf_t *pf)
+{
+    return pf->clk_bpm > 0.f && pf->t_now - pf->clk_last < 0.5 ? pf->clk_bpm : 0.f;
+}
+
 static float cur_bpm(const fm1anx_perf_t *pf)
 {
-    if (pf->clk_period > 0.0 && pf->t_now - pf->clk_last < 0.5) return (float)(60.0 / (pf->clk_period * 24.0));
-    return pf->bpm;
+    float external = fm1anx_perf_external_bpm(pf);
+    return external > 0.f ? external : pf->bpm;
 }
 
 static double step_units(const fm1anx_perf_t *pf, int step)
@@ -670,22 +675,56 @@ int fm1anx_perf_quick_pickup(const fm1anx_perf_t *pf, int knob, int edit_scene)
 }
 void fm1anx_perf_set_tempo(fm1anx_perf_t *pf, float bpm) { pf->bpm = clampf(bpm, 20.f, 300.f); }
 
+/* The first clock owns transport until it expires. Keep the preset
+ * BPM intact. A rolling six-tick window attenuates packet jitter; the
+ * subtraction also works across the platform timer wrap. */
+void fm1anx_perf_realtime(fm1anx_perf_t *pf, unsigned source, unsigned status, uint32_t stamp24)
+{
+    double age = pf->t_now - pf->clk_last;
+    if (pf->clk_count && age >= (pf->clk_bpm > 0.f ? 0.5 : 0.16)) {
+        pf->clk_count = pf->clk_next = 0;
+        pf->clk_bpm = 0.f;
+    }
+    if (pf->clk_count && pf->clk_source != source) return;
+    if (status == 0xfa) { fm1anx_perf_start(pf); return; }
+    if (status == 0xfb) { fm1anx_perf_continue(pf); return; }
+    if (status == 0xfc) { fm1anx_perf_stop(pf); return; }
+    if (status != 0xf8) return;
+    unsigned n = pf->clk_count;
+    if (n) {
+        uint32_t span = stamp24 - pf->clk_stamp[n == 6 ? pf->clk_next : 0];
+        /* 24 MHz * 60 / 24 PPQN. Ignore outliers, including BLE batches.
+         * Never renew an old tempo indefinitely on invalid input. */
+        if (span >= n * 180000u && span <= n * 3200000u) {
+            pf->clk_bpm = 60000000.f * n / (float)span;
+            pf->clk_last = pf->t_now;
+        }
+    } else {
+        pf->clk_source = (uint8_t)source;
+        pf->clk_last = pf->t_now;
+    }
+    pf->clk_stamp[pf->clk_next] = stamp24;
+    if (++pf->clk_next == 6) pf->clk_next = 0;
+    if (n < 6) ++pf->clk_count;
+}
+
+/* Offline and legacy callers timestamp clocks from the audio cursor. */
 void fm1anx_perf_clock(fm1anx_perf_t *pf)
 {
-    if (pf->clk_count > 0) {
-        double d = pf->t_now - pf->clk_last;
-        if (d > 0.0 && d < 0.25) pf->clk_period = pf->clk_period > 0.0 ? pf->clk_period * 0.9 + d * 0.1 : d;
-    }
-    pf->clk_last = pf->t_now; pf->clk_count++;
+    double seconds = pf->t_now - (double)(uint32_t)(pf->t_now / 128.0) * 128.0;
+    uint32_t stamp = (uint32_t)(seconds * 24000000.0 + 0.5);
+    stamp += (uint32_t)(pf->t_now / 128.0) * 3072000000u;
+    fm1anx_perf_realtime(pf, 0, 0xf8, stamp);
 }
+
 void fm1anx_perf_start(fm1anx_perf_t *pf)
 {
     stop_all_steps(pf);
-    pf->step = pf->seq_pos = pf->paused = pf->clk_count = 0;
+    pf->step = pf->seq_pos = pf->paused = 0;
     pf->beat_units = pf->step_left = 0.0; pf->beat_ph = 0.f;
     if (pf->running && pf->fe_bars && !pf->fe_wait) fe_restart(pf);
 }
-void fm1anx_perf_continue(fm1anx_perf_t *pf) { pf->paused = 0; pf->clk_count = 0; }
+void fm1anx_perf_continue(fm1anx_perf_t *pf) { pf->paused = 0; }
 void fm1anx_perf_stop(fm1anx_perf_t *pf)
 {
     stop_all_steps(pf);

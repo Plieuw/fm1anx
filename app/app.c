@@ -74,7 +74,7 @@ enum { AEV_ON, AEV_OFF, AEV_PATCH, AEV_REFRESH, AEV_SRC, AEV_AT, AEV_PANIC, AEV_
 typedef struct { uint8_t t; uint8_t a; int16_t b; float f; } ev_t;
 #define EVQ 64u
 static ev_t evq[EVQ];
-static volatile uint32_t wheel_live;
+static volatile uint32_t wheel_live, clock_display;
 #define PLAYING_KEYS (1u << 31)
 static volatile uint32_t generated_keys; /* one atomic snapshot for the main loop */
 
@@ -179,10 +179,11 @@ static void midi_in(void)                /* render: every packet that came in (S
         case 0xD0: fm1anx_perf_aftertouch(&pf, (int)d1); break;
         case 0xE0: fm1anx_perf_pitchbend(&pf, (int)(d1 | d2 << 7)); break;
         case 0xF0:
-            if (st == 0xF8u) fm1anx_perf_clock(&pf);
-            else if (st == 0xFAu) fm1anx_perf_start(&pf);
-            else if (st == 0xFBu) fm1anx_perf_continue(&pf);
-            else if (st == 0xFCu) fm1anx_perf_stop(&pf);
+            if (st == 0xF8u || st == 0xFAu || st == 0xFBu || st == 0xFCu) {
+                unsigned src = port == PORT_USB ? 1u : port == PORT_TRS ? 2u :
+                               plat_midi_in_from() == TO_BLE_DEV ? 4u : 3u;
+                fm1anx_perf_realtime(&pf, src, st, plat_midi_in_t24());
+            }
             break;
         }
         if (port != PORT_USB) {          /* SysEx over Bluetooth or the jack: its packets' bytes into the same ring */
@@ -213,6 +214,8 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     }
     if (n > APP_BLOCK) n = APP_BLOCK;
     fm1anx_perf_mix(&pf, blk_l, blk_r, (int)n);
+    float ext = fm1anx_perf_external_bpm(&pf);
+    clock_display = ext > 0.f ? ((uint32_t)pf.clk_source << 16) | (uint32_t)(ext + 0.5f) : 0;
     capture_meters(n);
     publish_keys(n);
     for (uint32_t i = 0; i < n; i++) {
@@ -787,7 +790,7 @@ static void button(uint32_t k)
     case B_REC:
         if (ui.list && ui.lp == LP_INIT) { if (render_has_taken()) load_init(); break; }
         if (ui.list && ui.lp == LP_RANDOM) { randomize(); break; }
-        ui.rec_t = plat_ms() | 1u; break;           /* on release: hold; held 1 s: Bluetooth */
+        ui.rec_t = plat_ms() + 1u; break;           /* on release: hold; held 1 s: Bluetooth */
     case B_OCTDN: case B_OCTUP:
         if (ui.list) {                               /* list open: OCT- / OCT+ = bank */
             int b = k == B_OCTUP ? 1 : 0;
@@ -860,6 +863,76 @@ static void seq_lights(uint32_t *bright, uint32_t *mid, uint32_t *dim)
 #ifdef PLAT_HOST
 static uint32_t lit_notes;
 #endif
+/* The radio runs asynchronously. Keep scanning and selection on the UI thread. */
+static struct {
+    int open, scan, index, count;
+    uint32_t last;
+    char name[21];
+} host_ui;
+
+static int host_controls(uint32_t btn, uint32_t now)
+{
+    uint32_t down = btn & ~ui.btn;
+    if (!host_ui.open) {
+        if (!FM1B_BLE_CENTRAL || ui.list || ui.view == V_STORE ||
+            !(btn & (1u << B_REC)) || !(down & (1u << B_SEL))) return 0;
+        ui.rec_t = 0;
+        host_ui.open = 1;
+        host_ui.scan = plat_ble_device() == BLE_DEV_OFF;
+        if (set.ble_off) {
+            set.ble_off = 0;
+            settings_touch();
+            plat_ble_enable(1);
+        }
+        if (plat_ble_state() == BLE_OFF) plat_ble_start();
+        down = 0;
+        ui.redraw = 1;
+    }
+    int e = plat_enc(EN_SELECT);
+    int dev = plat_ble_device();
+    if (down & (1u << B_HOME)) {
+        if (dev == BLE_DEV_SCANNING) plat_ble_scan(0);
+        host_ui.open = host_ui.scan = 0;
+        ui.redraw = 1;
+        return 1;
+    }
+    if (down & (1u << B_PLAY)) {
+        host_ui.scan = 0;
+        if (dev == BLE_DEV_SCANNING) plat_ble_scan(0);
+        else if (dev != BLE_DEV_OFF) plat_ble_disconnect();
+    } else if ((down & (1u << B_REC)) && dev <= BLE_DEV_SCANNING) {
+        if (dev == BLE_DEV_SCANNING) plat_ble_scan(0);
+        host_ui.scan = 1;
+    }
+    if (host_ui.scan && plat_ble_state() == BLE_READY && plat_ble_device() == BLE_DEV_OFF) {
+        host_ui.index = host_ui.count = 0;
+        plat_ble_scan(1);
+        host_ui.scan = 0;
+    }
+    if (down || e || now - host_ui.last >= 200u) {
+        host_ui.last = now;
+        ui.redraw = 1;
+        if (plat_ble_device() == BLE_DEV_SCANNING) {
+            char name[21];
+            int n = 0, rssi;
+            while (n < 8 && plat_ble_found(n, name, &rssi)) ++n;
+            int accept = host_ui.count && !e && (down & (1u << B_SEL));
+            host_ui.count = n;
+            if (n) {
+                host_ui.index = clamp(host_ui.index + e, 0, n - 1);
+                if (plat_ble_found(host_ui.index, name, &rssi)) {
+                    name[20] = 0;
+                    for (int i = 0; name[i]; ++i)
+                        if ((unsigned char)name[i] < 32 || (unsigned char)name[i] > 126) name[i] = '?';
+                    if (accept && !strcmp(host_ui.name, name)) plat_ble_connect(host_ui.index);
+                    memcpy(host_ui.name, name, 21);
+                }
+            }
+        }
+    }
+    return 1;
+}
+
 static void input(void)
 {
     uint32_t keys, btn = plat_buttons(), k, now = plat_ms();
@@ -889,28 +962,30 @@ static void input(void)
         post(AEV_AT, at, 0, 0.f);
         plat_midi_send(0x0Du | 0xD0u << 8 | (uint32_t)at << 16, TO_USB | TO_BLE);
     }
-    for (k = 0; k < NB; k++) {
-        uint32_t bit = 1u << k;
-        if ((btn & bit) && !(ui.btn & bit)) button(k);
-    }
-    if (ui.rec_t) {                      /* REC: held a second Bluetooth on / off, a press: arp hold */
-        if (btn >> B_REC & 1u) {
-            if (FM1B_BLE && now - ui.rec_t >= 1000u) {
-                ui.rec_t = 0;
-                set.ble_off = (uint8_t)!set.ble_off;
-                settings_touch();
-                plat_ble_enable(!set.ble_off);
-                app_say("BLUETOOTH", set.ble_off ? "OFF" : "ON");
-            }
-        } else {
-            ui.rec_t = 0;
-            common_toggle(0x54, 2, "HOLD");
+    if (!host_controls(btn, now)) {
+        for (k = 0; k < NB; k++) {
+            uint32_t bit = 1u << k;
+            if ((btn & bit) && !(ui.btn & bit)) button(k);
         }
-    }
-    if ((e = plat_enc(EN_SELECT)) != 0) {
-        if (ui.view == V_EDIT) { while (e > 0) { fm1anx_ui_select(&ui.m, 1); e--; } while (e < 0) { fm1anx_ui_select(&ui.m, -1); e++; } }
-        else ui.qhalf ^= 1;
-        ui.redraw = 1;
+        if (ui.rec_t) {                      /* REC: held a second Bluetooth on / off, a press: arp hold */
+            if (btn >> B_REC & 1u) {
+                if (FM1B_BLE && now - (ui.rec_t - 1u) >= 1000u) {
+                    ui.rec_t = 0;
+                    set.ble_off = (uint8_t)!set.ble_off;
+                    settings_touch();
+                    plat_ble_enable(!set.ble_off);
+                    app_say("BLUETOOTH", set.ble_off ? "OFF" : "ON");
+                }
+            } else {
+                ui.rec_t = 0;
+                common_toggle(0x54, 2, "HOLD");
+            }
+        }
+        if ((e = plat_enc(EN_SELECT)) != 0) {
+            if (ui.view == V_EDIT) { while (e > 0) { fm1anx_ui_select(&ui.m, 1); e--; } while (e < 0) { fm1anx_ui_select(&ui.m, -1); e++; } }
+            else ui.qhalf ^= 1;
+            ui.redraw = 1;
+        }
     }
     if ((e = plat_enc(EN_ALGO)) != 0) {
         int v = clamp(ui.wheel + 2 * e, 0, 127);
@@ -1272,6 +1347,36 @@ static void draw_lcd(void)
     cv_begin(240, 46, PANEL);
     cv_rect(4, 3, 232, 40, LCD_DIM);                  /* the LCD window, a lighter face inside its rim */
     cv_rect(5, 4, 230, 38, LCD_BG);
+    if (host_ui.open) {
+        int dev = plat_ble_device(), pin = plat_ble_passkey();
+        const char *top = "BLE HOST", *hint = "REC scan   HOME exit";
+        if (pin >= 0) {
+            memcpy(t, "PIN 000000", 11);
+            for (int i = 9; i >= 4; --i) { t[i] = (char)('0' + pin % 10); pin /= 10; }
+            top = t;
+            hint = "Type on device   PLAY cancel";
+        } else if (dev == BLE_DEV_READY) {
+            top = "HOST LINKED";
+            hint = "PLAY unlink   HOME exit";
+        } else if (dev == BLE_DEV_SCANNING) {
+            top = "SCANNING...";
+            hint = "REC scan   HOME exit";
+            if (host_ui.count) {
+                fm1anx_snprintf(t, sizeof t, "%d/%d %s", host_ui.index + 1, host_ui.count, host_ui.name);
+                t[19] = 0;
+                top = t;
+                hint = "SEL link   REC scan   HOME exit";
+            }
+        } else if (dev != BLE_DEV_OFF) {
+            top = "LINKING...";
+            hint = "PLAY cancel   HOME exit";
+        } else if (plat_ble_state() == BLE_FAILED) top = "BLE FAILED";
+        else if (host_ui.scan) top = "STARTING BLE";
+        cv_text(10, 6, &FONT_B, top, LCD_INK);
+        cv_text(10, 24, &FONT_XS, hint, LCD_INK);
+        cv_blit(0, 0);
+        return;
+    }
     if (now < ui.msg_until) {
         int32_t x = cv_text(10, 6, &FONT_B, ui.msg[0], LCD_INK);
         cv_text(x + 8, 6, &FONT_B, ui.msg[1], LCD_INK);
@@ -1304,7 +1409,7 @@ static void draw_lcd(void)
     else if (ui.view == V_STORE) fm1anx_snprintf(t, sizeof t, "STORE   PRESET: slot   SAVE: write");
     else fm1anx_snprintf(t, sizeof t, "QUICK  assign knobs %s", ui.qhalf ? "5-8" : "1-4");
     cv_text(10, 24, &FONT_XS, t, LCD_INK);
-    if (FM1B_BLE) cv_text(208, 24, &FONT_XS, "BLE", plat_ble_connected() ? LCD_INK : LCD_DIM);
+    if (FM1B_BLE) cv_text(208, 24, &FONT_XS, plat_ble_device() == BLE_DEV_READY ? "HST" : "BLE", (plat_ble_connected() || plat_ble_device() == BLE_DEV_READY) ? LCD_INK : LCD_DIM);
     cv_blit(0, 0);
 }
 
@@ -1999,8 +2104,12 @@ static void draw_footer(void)
     t[0] = 'O'; t[1] = 'C'; t[2] = 'T'; t[3] = ' '; t[4] = set.octave < 0 ? '-' : '+';
     t[5] = (char)('0' + (set.octave < 0 ? -set.octave : set.octave)); t[6] = 0;
     x = cv_text(8, 18, &FONT_XS, t, TXT_DIM);
-    if (tempo >= 40 && tempo <= 240) fm1anx_snprintf(t, sizeof t, "%d BPM", tempo); else fm1anx_snprintf(t, sizeof t, "MIDI CLK");
-    x = cv_text(x + 12, 18, &FONT_XS, t, TXT_DIM);
+    uint32_t sync = clock_display;
+    if (sync) {
+        unsigned src = sync >> 16;
+        fm1anx_snprintf(t, sizeof t, "%s%u", src == 1 ? "USB" : src == 2 ? "TRS" : src == 4 ? "HST" : "BLE", sync & 65535u);
+    } else if (tempo >= 40 && tempo <= 240) fm1anx_snprintf(t, sizeof t, "%d BPM", tempo); else fm1anx_snprintf(t, sizeof t, "MIDI CLK");
+    x = cv_text(x + 12, 18, &FONT_XS, t, sync ? MOD_GRN : TXT_DIM);
     x = cv_text(x + 12, 18, &FONT_XS, (c[0x50] & 1u) ? ((c[0x51] & 1u) ? "SEQ" : "ARP") : "ARP", (c[0x50] & 1u) ? MOD_GRN : TXT_DIM);
     {                                                /* CPU load of the render (2C: two cores), dropouts since start */
         uint32_t cpu = plat_cpu_pct(), xr = plat_xruns();
@@ -2077,7 +2186,7 @@ void app_splash(void)
     }
     cv_blit(0, 80);
     cv_begin(240, 24, C_BLACK);
-    cv_text(120 - text_w(&FONT_B, "DSP 2.5.8") / 2, 3, &FONT_B, "DSP 2.5.8", blue);
+    cv_text(120 - text_w(&FONT_B, "DSP 2.5.9") / 2, 3, &FONT_B, "DSP 2.5.9", blue);
     cv_blit(0, 148);
     cv_begin(240, 24, C_BLACK);
     int x = 73;
@@ -2143,14 +2252,15 @@ void app_frame(void)
     {                                                /* the footer alone: level, CPU load, dropouts */
         static uint32_t last_cpu = 999u, last_xr, last_fd;
         uint32_t cpu = plat_cpu_pct() / 5u, xr = plat_xruns();
-        static uint32_t shown;
-        int fd = shown != meter_word;
-        if (fd && now - last_fd >= 40u) shown = meter_word;
+        static uint32_t shown, shown_clock;
+        int fd = shown != meter_word || shown_clock != clock_display;
+        if (fd && now - last_fd >= 40u) { shown = meter_word; shown_clock = clock_display; }
         if ((peak_q >> 5) != (last_peak >> 5)) { last_peak = peak_q; fd = 1; }
         if (cpu != last_cpu || xr != last_xr) { last_cpu = cpu; last_xr = xr; fd = 1; }
         if (fd && !ui.redraw && now - last_fd >= 40u) { last_fd = now; draw_footer(); }
     }
-    if ((uint32_t)plat_ble_connected() != last_ble) { last_ble = (uint32_t)plat_ble_connected(); ui.redraw = 1; }
+    uint32_t links = (uint32_t)plat_ble_connected() | ((uint32_t)plat_ble_device() << 1);
+    if (links != last_ble) { last_ble = links; ui.redraw = 1; }
     if (ui.msg_until && now >= ui.msg_until) { ui.msg_until = 0; ui.redraw = 1; }
     /* drawing takes the main loop: at most ~33 full screens and ~50 knob redraws a second, so the keys, MIDI and
      * the knobs are read on time while a knob is turned or a chord is played */
@@ -2199,6 +2309,8 @@ void app_file_changed(uint32_t obj)
 int app_expect(const char *what, int *got)
 {
     if (!strcmp(what, "lit_notes")) *got = (int)lit_notes;
+    else if (!strcmp(what, "ext_bpm")) *got = clock_display & 65535u;
+    else if (!strcmp(what, "ble_menu")) *got = host_ui.open;
     else if (!strcmp(what, "octave")) *got = set.octave;
     else if (!strcmp(what, "voice")) *got = set.voice;
     else if (!strcmp(what, "vdirty")) *got = ui.vdirty;

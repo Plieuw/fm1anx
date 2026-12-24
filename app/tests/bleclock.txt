@@ -1,0 +1,23 @@
+wait 1600
+press REC
+wait 80
+tap SEL
+release REC
+wait 800
+expect ble_menu 1
+expect ble_dev 1
+tap SEL
+wait 600
+expect ble_dev 4
+tap HOME
+expect ble_menu 0
+expect ble_dev 4
+press REC
+wait 80
+tap SEL
+release REC
+tap PLAY
+wait 120
+expect ble_dev 0
+tap HOME
+expect ble_menu 0

@@ -336,6 +336,38 @@ static void advance_frames(int frames)
     }
 }
 
+static void auto_clock(void)
+{
+    base_patch();
+    setup();
+    uint32_t t = UINT32_MAX - 200000u;
+    for (unsigned i = 0; i < 12; ++i) {
+        fm1anx_perf_realtime(&PF, 4, 0xf8, t);
+        fm1anx_perf_realtime(&PF, 1, 0xf8, t + 200000u);
+        advance_frames(1000);
+        t += 500000u;
+    }
+    CHECK(PF.clk_source == 4 && fm1anx_perf_external_bpm(&PF) == 120.f, "wrap and second source");
+    P.common[16] = 1; P.common[17] = 12;
+    fm1anx_perf_set_patch(&PF, &P);
+    CHECK(fm1anx_perf_external_bpm(&PF) == 120.f, "external clock lost on program change");
+    PF.running = 1;
+    fm1anx_perf_realtime(&PF, 1, 0xfc, t);
+    CHECK(!PF.paused, "foreign transport");
+    fm1anx_perf_realtime(&PF, 4, 0xfc, t);
+    CHECK(PF.paused, "clock owner stop");
+    fm1anx_perf_realtime(&PF, 4, 0xfb, t);
+    CHECK(!PF.paused, "continue");
+    fm1anx_perf_realtime(&PF, 4, 0xfa, t);
+    CHECK(fm1anx_perf_external_bpm(&PF) == 120.f, "start lost clock");
+    PF.running = 0;
+    advance_frames(24001);
+    CHECK(!fm1anx_perf_external_bpm(&PF), "clock timeout");
+    fm1anx_perf_realtime(&PF, 2, 0xf8, t);
+    fm1anx_perf_realtime(&PF, 2, 0xf8, t + 600000u);
+    CHECK(fm1anx_perf_external_bpm(&PF) == 100.f, "TRS reacquire");
+}
+
 static void pattern_clock(void)
 {
     base_patch();
@@ -500,6 +532,7 @@ int main(void)
     home_and_patterns();
     independent_levels();
     test_banks();
+    auto_clock();
     pattern_clock();
     detuned_phase();
     dual_modulation();
