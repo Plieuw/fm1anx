@@ -11,8 +11,8 @@ async function read(data, answer = 'load', name = 'test.vanixpreset') {
   const document = { getElementById: () => input };
   const app = runInNewContext(source, { document, atob, crypto: webcrypto });
   const ui = { say() {}, async ask(title, body, choices) {
-    if (title === 'AN1x voices') { await Promise.resolve(); change(); return 'go'; }
-    assert.equal(choices.at(-1)[0], 'skip'); // Escape in fm1-base
+    if (title.endsWith('AN1x voices')) { await Promise.resolve(); change(); return 'go'; }
+    assert.equal(choices.at(-1)[0], 'skip'); // the "Replace voice?" step: Escape in fm1-base skips
     return answer;
   }};
   return (await app.before(null, ui)).msgs;

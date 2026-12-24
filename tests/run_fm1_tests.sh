@@ -16,4 +16,5 @@ for t in app/tests/*.txt; do
     fi
     printf '%s\n' "$out" | tail -n 3
 done
+if command -v node >/dev/null 2>&1; then node tests/test_vanix.mjs || exit 1; fi   # the installer's voice import
 echo "all fm1anx tests passed"

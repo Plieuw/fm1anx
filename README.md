@@ -7,7 +7,6 @@ a multimode filter, Free EG and above all **scene morphing**. The DSP engine is 
 
 - `docs/FIRMWARE.md`: **the FM-1 firmware** (`app/` on fm1-base + felucca-bsp in `base/`): building, controls, memory, SysEx
 - `docs/AN1X_REFERENCE.md`: structure of the AN1x, taken from the v1.04 firmware (parameters, menus, memory map)
-- `docs/PLAN.md`: roadmap
 - `docs/VOICE_FORMAT.md`: the AN1x voice block, field by field
 - `docs/SYSEX.md`: loading AN1x patches (.syx) via SysEx
 - `docs/ENGINE.md`: the engine and how each AN1x parameter is mapped
@@ -15,6 +14,9 @@ a multimode filter, Free EG and above all **scene morphing**. The DSP engine is 
 - `docs/UI.md`: panel, menus and buttons on the FM-1 (AN1x structure)
 - `docs/PERFORMANCE.md`: arp, step sequencer, Free EG, control matrix, unison/dual/split, portamento
 - `docs/FX.md`: the effects (variation, EQ, delay, reverb) in XG-era Yamaha style
+- `docs/ROM_REFERENCE.md`: what the 1.04 ROM confirms (tables, DSP programs; addresses only, no ROM content)
+- `docs/CHANGELOG.md`: what changed per DSP version, with the measurements
+- `VERSION`: the release number (CI, installer, splash read it)
 - `app/`: the FM-1 firmware itself (`python3 base/tools/build.py app --host` for the simulator, without `--host` for the device)
 - `firmware/ui/`: menu model, 8 settings per page in two halves on K1–K4 (`make test` includes the UI test)
 - `firmware/engine/`: the synth engine + effects (`make render` renders a .syx patch to a stereo WAV)

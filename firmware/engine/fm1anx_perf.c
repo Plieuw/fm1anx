@@ -1002,23 +1002,31 @@ static void fx_post(void *ctx)
 /* the DAC + output stage on the final mix */
 static void dac_out(fm1anx_perf_t *pf, float *outl, float *outr, int m)
 {
-    float k = pf->dac.k, b0 = pf->dac.b0, a1 = pf->dac.a1, a2 = pf->dac.a2, hp = pf->dac.hp;
+    /* both channels in one pass, the state in registers; one random step gives both channels' hiss (16 bits each) */
+    const float k = pf->dac.k, b0 = pf->dac.b0, a1 = pf->dac.a1, a2 = pf->dac.a2, hp = pf->dac.hp;
     uint32_t r = pf->dac.rng;
-    for (int c = 0; c < 2; c++) {
-        float *o = c ? outr : outl, lp = pf->dac.lp[c], *z = pf->dac.z[c], *d = pf->dac.dc[c];
-        for (int i = 0; i < m; i++) {
-            r = r * 1664525u + 1013904223u;
-            float hiss = (float)(int32_t)r * (1.f / 2147483648.f) * 2.2e-5f;   /* ~-98 dBFS rms */
-            lp += (o[i] - lp) * k;
-            float y = b0 * (lp + 2.f * z[0] + z[1]) - a1 * z[2] - a2 * z[3];
-            z[1] = z[0]; z[0] = lp; z[3] = z[2]; z[2] = y;
-            float h = y - d[0] + hp * d[1]; d[0] = y; d[1] = h;
-            o[i] = h + hiss;
-        }
-        pf->dac.lp[c] = lp;
-        for (int j = 0; j < 4; j++) if (fabsf(z[j]) < 1e-20f) z[j] = 0.f;
-        if (fabsf(d[1]) < 1e-20f) d[1] = 0.f;
+    float lpl = pf->dac.lp[0], lpr = pf->dac.lp[1];
+    float l0 = pf->dac.z[0][0], l1 = pf->dac.z[0][1], l2 = pf->dac.z[0][2], l3 = pf->dac.z[0][3];
+    float r0 = pf->dac.z[1][0], r1 = pf->dac.z[1][1], r2 = pf->dac.z[1][2], r3 = pf->dac.z[1][3];
+    float dl0 = pf->dac.dc[0][0], dl1 = pf->dac.dc[0][1], dr0 = pf->dac.dc[1][0], dr1 = pf->dac.dc[1][1];
+    for (int i = 0; i < m; i++) {
+        r = r * 1664525u + 1013904223u;
+        float hl = (float)(int16_t)(r >> 16) * (2.2e-5f / 32768.f), hr = (float)(int16_t)(r >> 8) * (2.2e-5f / 32768.f);
+        lpl += (outl[i] - lpl) * k; lpr += (outr[i] - lpr) * k;
+        float yl = b0 * (lpl + 2.f * l0 + l1) - a1 * l2 - a2 * l3;
+        float yr = b0 * (lpr + 2.f * r0 + r1) - a1 * r2 - a2 * r3;
+        l1 = l0; l0 = lpl; l3 = l2; l2 = yl;
+        r1 = r0; r0 = lpr; r3 = r2; r2 = yr;
+        float hpl = yl - dl0 + hp * dl1, hpr = yr - dr0 + hp * dr1;
+        dl0 = yl; dl1 = hpl; dr0 = yr; dr1 = hpr;
+        outl[i] = hpl + hl; outr[i] = hpr + hr;
     }
+#define DN(x) ((x) > -1e-20f && (x) < 1e-20f ? 0.f : (x))
+    pf->dac.lp[0] = lpl; pf->dac.lp[1] = lpr;
+    pf->dac.z[0][0] = DN(l0); pf->dac.z[0][1] = DN(l1); pf->dac.z[0][2] = DN(l2); pf->dac.z[0][3] = DN(l3);
+    pf->dac.z[1][0] = DN(r0); pf->dac.z[1][1] = DN(r1); pf->dac.z[1][2] = DN(r2); pf->dac.z[1][3] = DN(r3);
+    pf->dac.dc[0][0] = dl0; pf->dac.dc[0][1] = DN(dl1); pf->dac.dc[1][0] = dr0; pf->dac.dc[1][1] = DN(dr1);
+#undef DN
     pf->dac.rng = r;
 }
 #endif

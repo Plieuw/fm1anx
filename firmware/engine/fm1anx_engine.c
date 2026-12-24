@@ -1231,31 +1231,50 @@ static void slew_init(void)
 }
 
 /* continuous settings follow their target over ~3 ms (one-pole per 32-sample block) */
-static void slew(fm1anx_engine_t *e, int set, float *v, float k)
+static int g_settled[3];                               /* the slew has reached its target (to 1e-4) */
+static void slew(fm1anx_engine_t *e, int set, float *v, float k, int same)
 {
     float *sm = e->sm[set];
-    if (!e->sm_on[set]) { for (int i = 0; i < SCN_USED; i++) sm[i] = v[i]; e->sm_on[set] = 1; return; }
+    if (!e->sm_on[set]) { for (int i = 0; i < SCN_USED; i++) sm[i] = v[i]; e->sm_on[set] = 1; g_settled[set] = 1; return; }
+    if (same && g_settled[set]) { memcpy(v, sm, sizeof(float) * SCN_USED); return; }   /* nothing moves */
+    float dmax = 0.f;
+    for (int i = 0; i < SCN_USED; i++) { float d = fabsf(v[i] - sm[i]); if (k_slew[i] && d > dmax) dmax = d; }
     /* Treat each two-byte continuous target as one number. The low
      * byte can include a signed matrix offset. Preserve that carry. */
     for (unsigned j = 0; j < sizeof k_lsb2; j++) {
         int i = k_lsb2[j];
         float from = w2(sm, i - 1), to = w2(v, i - 1);
+        if (fabsf(to - from) > dmax) dmax = fabsf(to - from);   /* a two-byte value still on its way: not settled */
         if (to == from) continue;
         float value = fabsf(to - from) < 0.0001f ? to : from + (to - from) * k;
         v[i] = value - v[i - 1] * 128.f;
     }
     for (int i = 0; i < SCN_USED; i++)
         if (k_slew[i]) { sm[i] += (v[i] - sm[i]) * k; v[i] = sm[i]; } else sm[i] = v[i];
+    g_settled[set] = dmax < 1e-4f;
 }
 
 /* scene for a morph position, plus global offsets and overrides */
 /* the scene the voices hear: morph, modulation, direct overrides, clipped. Only the sound part (below the matrix,
  * which perf decodes from the patch itself) */
-static void build_scene(const fm1anx_engine_t *e, float m, int layer, float *out)
-{
+/* the last inputs and result per set (global, layer 1, layer 2): most blocks repeat them, so the build is a compare */
+static struct { const void *patch; uint8_t a[SCN_USED], b[SCN_USED]; float m; float md[SCN_USED]; int16_t ov[SCN_USED];
+                float out[SCN_USED]; int valid; } g_bsc[3];
+static int g_bsame[3];                                 /* this block's build repeated the last one (slew may rest) */
+
+static void build_scene(const fm1anx_engine_t *e, float m, int layer, int set, float *out)
+{   /* set: 0 global, 1 / 2 the layers (the cache slot) */
     const uint8_t *a = e->patch->scene[0], *b = e->patch->scene[1];
     const float *md = layer >= 0 ? e->layer_mod[layer] : e->mod;
     const int16_t *ov = layer >= 0 ? e->layer_over[layer] : e->over;
+    if (g_bsc[set].valid && g_bsc[set].patch == e->patch && g_bsc[set].m == m &&
+        !memcmp(g_bsc[set].a, a, SCN_USED) && !memcmp(g_bsc[set].b, b, SCN_USED) &&
+        !memcmp(g_bsc[set].md, md, sizeof(float) * SCN_USED) && !memcmp(g_bsc[set].ov, ov, sizeof(int16_t) * SCN_USED)) {
+        memcpy(out, g_bsc[set].out, sizeof(float) * SCN_USED);
+        g_bsame[set] = 1;
+        return;
+    }
+    g_bsame[set] = 0;
     for (int i = 0; i < SCN_USED; i++) {
         float v = ov[i] >= 0 ? (float)ov[i] : (float)a[i] + (float)(b[i] - a[i]) * m + md[i];
         out[i] = v < 0.f ? 0.f : v > 127.f ? 127.f : v;
@@ -1267,6 +1286,10 @@ static void build_scene(const fm1anx_engine_t *e, float m, int layer, float *out
         float v = a[i] + (b[i] - a[i]) * m + md[i];
         out[i] = ov[i] >= 0 ? (float)ov[i] : clampf(v, -512.f, 512.f);
     }
+    g_bsc[set].patch = e->patch; g_bsc[set].m = m; g_bsc[set].valid = 1;
+    memcpy(g_bsc[set].a, a, SCN_USED); memcpy(g_bsc[set].b, b, SCN_USED);
+    memcpy(g_bsc[set].md, md, sizeof(float) * SCN_USED); memcpy(g_bsc[set].ov, ov, sizeof(int16_t) * SCN_USED);
+    memcpy(g_bsc[set].out, out, sizeof(float) * SCN_USED);
 }
 
 static inline float am_gain(float depth, float lfo)
@@ -1628,10 +1651,10 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
     block_p_t *bset = g_bset; float (*scn)[AN1X_SCENE_SIZE] = g_scn;
     slew_init();
     shared_config(sr);
-    build_scene(e, e->morph, -1, e->s.v);
+    build_scene(e, e->morph, -1, 0, e->s.v);
     /* Keep the original 32-sample response even across short gate slices. */
     float smoothing = n == 32 && sr == 44100.f ? 0.3f : 1.f - exp2f(-709.137f * n * isr);
-    slew(e, 0, e->s.v, smoothing);
+    slew(e, 0, e->s.v, smoothing, g_bsame[0]);
     derive_shared(0, e->s.v, sr);
     e->pan_s += (e->pan - e->pan_s) * smoothing;
     const block_p_t *bg = &bset[0];
@@ -1655,8 +1678,8 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
                 g_bvalid |= 1u << idx;
             } else {
                 float scene[SCN_USED];
-                build_scene(e, (float)(idx - 1), e->layered_mod ? idx - 1 : -1, scene);
-                slew(e, idx, scene, smoothing);
+                build_scene(e, (float)(idx - 1), e->layered_mod ? idx - 1 : -1, idx, scene);
+                slew(e, idx, scene, smoothing, g_bsame[idx]);
                 derive_shared(idx, scene, sr);
             }
         }
