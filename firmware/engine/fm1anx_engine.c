@@ -403,8 +403,34 @@ static void vco_params(vco_p_t *p, const float *s, int base, float lvl)
     p->level     = lvl > 0.f ? powf(lvl, fm1anx_lvl_exp) : 0.f;
 }
 
-static void derive(block_p_t *b, const float *s, float sr)
+/* Parameter groups, as the H8 converts them: a moved byte reworks only the coefficients that read it. Each
+ * group reads only its own bytes (VCO1 also reads the algorithm, for the Inner waves). */
+enum { G_MISC = 1, G_LFO = 2, G_SYNC = 4, G_VCO1 = 8, G_VCO2 = 16, G_MIX = 32, G_FEG = 64, G_VCF = 128,
+       G_AEG = 256, G_VCA = 512, G_ALL = 1023 };
+static uint16_t g_grp[SCN_USED];
+static void groups_init(void)
 {
+    static int done; if (done) return; done = 1;
+    for (int i = 0; i < SCN_USED; i++) {
+        uint16_t g = 0;
+        if (i <= 0x08) g = G_MISC; else if (i <= 0x0E) g = G_LFO;
+        else if (i <= 0x16) g = G_SYNC | G_VCO1;                   /* the algorithm picks VCO1's Inner waves */
+        else if (i <= 0x1F || i == AN1X_S_VCO1_LEVEL) g = G_VCO1;
+        else if (i <= 0x28 || i == AN1X_S_VCO2_LEVEL) g = G_VCO2;
+        else if (i == AN1X_S_RING || i == AN1X_S_NOISE || i == AN1X_S_VCA_FEEDBACK) g = G_MIX;
+        else if (i >= AN1X_S_FEG_A && i <= AN1X_S_FEG_R) g = G_FEG;
+        else if (i >= AN1X_S_HPF_CUTOFF && i <= AN1X_S_VCF_MOD) g = G_VCF;
+        else if (i >= AN1X_S_AEG_A && i <= AN1X_S_AEG_R) g = G_AEG;
+        else if (i >= AN1X_S_VCA_VOLUME && i <= AN1X_S_VCA_MOD) g = G_VCA;
+        g_grp[i] = g;
+    }
+}
+
+static void derive_groups(block_p_t *b, const float *s, float sr, unsigned m);
+static inline void derive(block_p_t *b, const float *s, float sr) { derive_groups(b, s, sr, G_ALL); }   /* the whole set */
+static void derive_groups(block_p_t *b, const float *s, float sr, unsigned m)
+{
+    if (m & G_MISC) {
     b->mode       = (int)s[AN1X_S_VOICE_MODE];          /* 0 poly 1 mono 2 legato */
     b->pb_up      = s[AN1X_S_PB_UP] - 64.f;              /* semitones */
     b->pb_down    = s[AN1X_S_PB_DOWN] - 64.f;
@@ -416,10 +442,14 @@ static void derive(block_p_t *b, const float *s, float sr)
     b->port_mode  = (int)s[AN1X_S_PORT_MODE];
     b->port_s     = s[AN1X_S_PORT_TIME] > 0.5f ? 0.0015f * exp2f(s[AN1X_S_PORT_TIME] * (12.f / 127.f)) : 0.f;
     b->lfo_reset  = (int)s[AN1X_S_LFO_RESET];
+    }
+    if (m & G_LFO) {
     b->lfo1_wave  = (int)s[AN1X_S_LFO1_WAVE];
     b->inc_lfo1   = lfo_step(w2(s, AN1X_S_LFO1_SPEED) + 1.f, sr);
     b->lfo1_delay_s = s[AN1X_S_LFO1_DELAY] > 0.5f ? lfo_delay(s[AN1X_S_LFO1_DELAY]) : 0.f;
     b->inc_lfo2   = lfo_step(w2(s, AN1X_S_LFO2_SPEED) + 1.f, sr);
+    }
+    if (m & G_SYNC) {
     b->alg        = (int)s[AN1X_S_ALGORITHM];            /* 0 sync off, 1 sync + FM both, 2 FM master, 3 FM slave */
     b->sync_semis = sync_pitch(s[AN1X_S_SYNC_PITCH]);
     b->sync_depth = bip(s[AN1X_S_SYNC_DEPTH]) * 48.f;
@@ -428,15 +458,21 @@ static void derive(block_p_t *b, const float *s, float sr)
     b->fm_depth   = fm_index(s[AN1X_S_FM_DEPTH]);
     b->fm_src1    = (int)s[AN1X_S_FM_SRC1];              /* depth source: fixed, PEG, FEG, LFO1, LFO2 */
     b->fm_src2    = (int)s[AN1X_S_FM_SRC2];              /* modulator: VCO2, VCO1, VCO1-sub, PEG, FEG, LFO1, LFO2 */
+    }
+    if (m & G_VCO1) {
     vco_params(&b->v1, s, AN1X_S_VCO1, uni(s[AN1X_S_VCO1_LEVEL]));
-    vco_params(&b->v2, s, AN1X_S_VCO2, uni(s[AN1X_S_VCO2_LEVEL]));
     /* SysEx wave numbers 2..4 select Inner 1..3 on sync VCO1 only.
      * Keep internal waveform IDs 4..6 and legacy extended IDs 5/6. */
-    if (b->alg >= 1 && b->v1.wave >= 2 && b->v1.wave <= 4) b->v1.wave += 2;
+    if ((int)s[AN1X_S_ALGORITHM] >= 1 && b->v1.wave >= 2 && b->v1.wave <= 4) b->v1.wave += 2;
+    }
+    if (m & G_VCO2) vco_params(&b->v2, s, AN1X_S_VCO2, uni(s[AN1X_S_VCO2_LEVEL]));
+    if (m & G_MIX) {
     b->ring       = uni(s[AN1X_S_RING]);
     b->noise      = uni(s[AN1X_S_NOISE]) * uni(s[AN1X_S_NOISE]) * 2.9f;   /* x sum of 4 uniforms: noise 127 ~13 dB over a saw */
     b->feedback   = grid(s[AN1X_S_VCA_FEEDBACK] * 171.f) / 19000.f; /* 4B4BA, estimated bus scale */
-    b->feg        = eg_coefs(s, AN1X_S_FEG_A, sr);
+    }
+    if (m & G_FEG) b->feg = eg_coefs(s, AN1X_S_FEG_A, sr);
+    if (m & G_VCF) {
     float hp = hpf_hz(s[AN1X_S_HPF_CUTOFF]);
     b->hpf_g = hp > 0.f ? 1.f - expf(-2.f * PI_F * hp * (1.f / sr)) : 0.f;
     b->vcf_type   = (int)s[AN1X_S_VCF_TYPE];
@@ -446,11 +482,16 @@ static void derive(block_p_t *b, const float *s, float sr)
     b->feg_vel    = bip(s[AN1X_S_FEG_VEL]);
     b->keytrk     = bip(s[AN1X_S_VCF_KEYTRK]) * fm1anx_key_scale;
     b->vcf_mod_oct= bip(s[AN1X_S_VCF_MOD]) * 4.f;
+    }
+    if (m & G_AEG) {
     b->aeg        = eg_coefs(s, AN1X_S_AEG_A, sr);
     b->aeg.sus    = b->aeg.sus > 0.f ? powf(b->aeg.sus, 1.8f) : 0.f;   /* AEG sustain 64 (from Init) recorded ~10.7 dB below the peak: level^1.8 */
+    }
+    if (m & G_VCA) {
     b->volume     = s[AN1X_S_VCA_VOLUME];
     b->aeg_vel    = s[AN1X_S_AEG_VEL] - 64.f;
     b->vca_mod    = bip(s[AN1X_S_VCA_MOD]);
+    }
 }
 
 /* LFO1: 21 waves (sine/tri families with offset and 180 deg variants, square, saws, S/H, smooth S/H).
@@ -959,7 +1000,7 @@ static void voice_start(fm1anx_engine_t *e, fm1anx_voice_t *v, int note, int vel
         v->stack_target = power[e->cap / 2];
     if (!v->aeg.stage) v->stack_trim = v->stack_target;
     v->kill = 0;
-    v->vb_age = 0;                                   /* its own parameter set: derived at once */
+    v->vb_age = 0; v->vb_idx = -1;                   /* its own parameter set: derived at once */
     float target = note_hz((float)note);
     int glide = e->porta_on && e->porta_s > 0.f && e->last_hz > 0.f;
     if (glide && e->patch) {                              /* mono/legato "fingered": glide only when legato */
@@ -990,7 +1031,7 @@ static void voice_start(fm1anx_engine_t *e, fm1anx_voice_t *v, int note, int vel
             }
             memset(&v->o1, 0, sizeof v->o1); memset(&v->o2, 0, sizeof v->o2);
             v->subph = 0u;   /* VCO1s starts with VCO1 on a cold attack */
-            v->o1.fresh = v->o2.fresh = 1; v->cz1 = v->cz2 = 0.f; v->vb_age = 0;   /* the held sample from the wave at the phase */
+            v->o1.fresh = v->o2.fresh = 1; v->cz1 = v->cz2 = 0.f; v->vb_age = 0; v->vb_idx = -1;   /* the held sample from the wave at the phase */
             /* Idle voices are not ticked. A stale resonant filter or coupling
              * capacitor would otherwise be frozen and re-excited by the next
              * attack, even with every mixer source off. Reset only on a cold
@@ -1400,6 +1441,8 @@ static lfo_values_t advance_lfo(fm1anx_engine_t *e, int idx, const block_p_t *b,
     return e->lfo[idx].sample;
 }
 static block_p_t g_bset[3];
+static uint32_t g_vmver;                         /* bumped when the per-voice routes change */
+static fm1anx_vmod_t g_vmlast[32]; static int g_nvmlast = -1;
 static block_p_t g_vb[FM1ANX_MAX_VOICES];        /* per voice (matrix key / velocity / random) */
 static float g_scn[3][AN1X_SCENE_SIZE];
 static unsigned g_bvalid;
@@ -1418,16 +1461,21 @@ static void shared_config(float sr)
     }
 }
 
+static uint32_t g_bver[3];                       /* bumped whenever a set's coefficients change */
 static void derive_shared(int idx, const float *scene, float sr)
 {
+    unsigned m = G_ALL;
+    groups_init();
     if (g_bvalid & (1u << idx)) {
-        int i = 0;
-        for (; i < SCN_USED; i++) if (scene[i] != g_scn[idx][i]) break;
-        if (i == SCN_USED) return;
+        if (!memcmp(scene, g_scn[idx], sizeof(float) * SCN_USED)) return;   /* the usual block: nothing moved */
+        m = 0;
+        for (int i = 0; i < SCN_USED; i++) if (scene[i] != g_scn[idx][i]) m |= g_grp[i];
+        if (!m) { for (int i = 0; i < SCN_USED; i++) g_scn[idx][i] = scene[i]; return; }   /* bytes no group reads */
     }
-    derive(&g_bset[idx], scene, sr);
+    derive_groups(&g_bset[idx], scene, sr, m);
     memcpy(g_scn[idx], scene, sizeof(float) * SCN_USED);
     g_bvalid |= 1u << idx;
+    g_bver[idx]++;
 }
 
 /* the voices first, first + step, ... into outl/outr (added); live: this call sets the screen's live values */
@@ -1447,19 +1495,25 @@ static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *li
         float l1 = mod.l1, l2 = mod.l2, l2p = mod.l2p, l2f = mod.l2f;
         if (e->nvmod > 0) {                            /* key / velocity / random in the matrix: the voice's own set, */
             int vi = (int)(v - e->voice);              /* derived every 128 samples at 44.1 kHz (~3 ms; fresh at the note's start) */
-            if (v->vb_age == 0) {
+            /* the note's key, velocity and random value don't move: rework it only when its set or the routes did,
+             * and then only the groups the routes reach, on top of the set's own coefficients */
+            if (v->vb_age == 0 && (v->vb_ver != g_bver[idx] + g_vmver || v->vb_idx != idx)) {
                 float sc[AN1X_SCENE_SIZE];
-                memcpy(sc, idx ? g_scn[idx] : e->s.v, sizeof(float) * SCN_USED);
+                memcpy(sc, g_scn[idx], sizeof(float) * SCN_USED);
+                unsigned gm = 0;
                 for (int k = 0; k < e->nvmod; k++) {
                     const fm1anx_vmod_t *m = &e->vmod[k];
                     if (idx && m->layer_mask && !(m->layer_mask & (1 << (idx - 1)))) continue;
                     float src = m->src == FM1ANX_VSRC_KEY ? ((float)v->note - 60.f) / 64.f
                               : m->src == FM1ANX_VSRC_VEL ? vel : v->rnd;
                     sc[m->dest] = clampf(sc[m->dest] + src * m->amount, 0.f, 127.f);
+                    if (m->dest < SCN_USED) gm |= g_grp[m->dest];
                 }
-                derive(&g_vb[vi], sc, sr);
+                g_vb[vi] = g_bset[idx];
+                derive_groups(&g_vb[vi], sc, sr, gm);
+                v->vb_ver = g_bver[idx] + g_vmver; v->vb_idx = (int8_t)idx;
                 v->vb_age = (uint8_t)(128.f * sr / 44100.f + 0.5f);
-            }
+            } else if (v->vb_age == 0) v->vb_age = (uint8_t)(128.f * sr / 44100.f + 0.5f);
             v->vb_age = v->vb_age > n ? (uint8_t)(v->vb_age - n) : 0;
             bp = &g_vb[vi];
         } else {
@@ -1656,6 +1710,10 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
     float smoothing = n == 32 && sr == 44100.f ? 0.3f : 1.f - exp2f(-709.137f * n * isr);
     slew(e, 0, e->s.v, smoothing, g_bsame[0]);
     derive_shared(0, e->s.v, sr);
+    if (e->nvmod != g_nvmlast || (e->nvmod > 0 && memcmp(g_vmlast, e->vmod, sizeof(fm1anx_vmod_t) * (size_t)e->nvmod))) {
+        g_nvmlast = e->nvmod; if (e->nvmod > 0) memcpy(g_vmlast, e->vmod, sizeof(fm1anx_vmod_t) * (size_t)e->nvmod);
+        g_vmver++;                                   /* the routes moved: each voice reworks its own set */
+    }
     e->pan_s += (e->pan - e->pan_s) * smoothing;
     const block_p_t *bg = &bset[0];
 
@@ -1674,6 +1732,7 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
     for (int idx = 1; idx < 3; idx++)
         if (need[idx]) {
             if (!e->layered_mod && e->morph == (float)(idx - 1)) {            /* the morph sits on this scene: the global set is it */
+                if (!(g_bvalid & (1u << idx)) || memcmp(scn[idx], e->s.v, sizeof(float) * SCN_USED)) g_bver[idx]++;   /* the voices' own sets follow */
                 memcpy(scn[idx], e->s.v, sizeof(float) * SCN_USED); bset[idx] = bset[0]; e->sm_on[idx] = 0;
                 g_bvalid |= 1u << idx;
             } else {

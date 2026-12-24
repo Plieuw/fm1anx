@@ -66,6 +66,8 @@ typedef struct {
     float    dc_x, dc_y;         /* DC cut after the mixer (AC coupling) */
     float    cz1, cz2;           /* oscillator top lift (polyBLEP-4 droop), two samples back */
     uint8_t  vb_age;
+    int8_t   vb_idx;      /* the set its own coefficients came from */
+    uint32_t vb_ver;      /* that set's version + the routes' version */
     uint8_t  kill;               /* fade out over this block, then free (overload, no click) */             /* blocks until its own parameter set is derived again */
     fm1anx_env_t aeg, feg;
     uint32_t noise;              /* own noise generator: the voices may render on two cores */

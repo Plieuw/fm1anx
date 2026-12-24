@@ -3,6 +3,13 @@
 De notities van 2.0 tot 2.5.10, eerder in losse bestanden. Nieuwste onderaan. Meetbestanden: [FX257.csv](FX257.csv).
 
 
+
+## 2.5.12 — besturing per parametergroep (zoals de H8)
+
+- De afgeleide coëfficiënten (oscillatoren, filter, envelopes, LFO's, VCA) zijn in tien groepen verdeeld. Een bewogen byte rekent alleen de groep opnieuw die hem leest, net zoals de H8 per parameter omrekent.
+- De eigen set van een voice voor key, velocity en random in de matrix wordt alleen opnieuw berekend als de set of de routes veranderen. Dan alleen de groepen die de routes raken. Eerder gebeurde dat elke 128 samples volledig.
+- Uitvoer bit-gelijk aan 2.5.11: de vier demo's, Plastik en 43 fabriekspresets. Plastik: 708M → 669M instructies (−5,4%).
+
 ## 2.5.11 — volume en effecten
 
 - CC7 (volume) en CC11 (expression) volgen nu (v/127)²: 40·log10, zoals de AN1x. Gemeten op de fade-out van de Splinklr-demo: lineair zakte na 12 s maar 19 dB, kwadratisch 35 dB, de opname 45 dB.
