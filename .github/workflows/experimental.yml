@@ -47,8 +47,8 @@ jobs:
           AC79_SDK: /home/runner/fw-AC79_AIoT_SDK
         run: |
           set -o pipefail
-          b=${GITHUB_REF_NAME##*/}; b=$(echo "$b" | tr -c "A-Za-z0-9.\n" "-")
-          v="$(cat VERSION)-$b-b$GITHUB_RUN_NUMBER"
+          b=${GITHUB_REF_NAME##*/}; b=$(echo "$b" | tr -cd "A-Za-z0-9")   # the build tool takes one alphanumeric suffix
+          v="$(cat VERSION)-${b}b$GITHUB_RUN_NUMBER"
           echo "V=$v" >> "$GITHUB_ENV"
           base/.venv/bin/python base/tools/build.py app --release "$v" 2>&1 | tee build.log || {
             tail -n 80 build.log | sed 's/%/%25/g' | awk 'BEGIN{ORS="%0A"} {print}' > tail.txt
