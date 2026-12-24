@@ -2186,7 +2186,12 @@ void app_splash(void)
     }
     cv_blit(0, 80);
     cv_begin(240, 24, C_BLACK);
-    cv_text(120 - text_w(&FONT_B, "DSP 2.5.10") / 2, 3, &FONT_B, "DSP 2.5.10", blue);
+    {   /* the release's version (VERSION, without the build number) */
+        char v[24] = "DSP "; int n = 4;
+        for (const char *p = APP_VERSION; *p && *p != '-' && n < 23; p++) v[n++] = *p;
+        v[n] = 0;
+        cv_text(120 - text_w(&FONT_B, v) / 2, 3, &FONT_B, v, blue);
+    }
     cv_blit(0, 148);
     cv_begin(240, 24, C_BLACK);
     int x = 73;

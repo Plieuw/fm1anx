@@ -1,11 +1,9 @@
-name: FM1ANX 2.5.2 oscillator
+name: FM1ANX experimental branch build
 on:
   push:
-    branches: [experimental/dsp-2.5.2]
+    branches: ['experimental/**', 'dsp/**', 'perf/**']   # every trial branch: firmware as an artifact, no deploy
 permissions:
   contents: read
-env:
-  VERSION_BASE: "2.5.2"
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -40,13 +38,17 @@ jobs:
       - name: Tests (engine, SysEx, menus, host simulator)
         env:
           PYTHON: base/.venv/bin/python
-        run: sh tests/run_fm1_tests.sh
+        run: |
+          make test-cores build/bench_fx
+          ./build/bench_fx
+          sh tests/run_fm1_tests.sh
       - name: Firmware (release build)
         env:
           AC79_SDK: /home/runner/fw-AC79_AIoT_SDK
         run: |
           set -o pipefail
-          v="$VERSION_BASE-b$GITHUB_RUN_NUMBER"
+          b=${GITHUB_REF_NAME##*/}; b=$(echo "$b" | tr -c "A-Za-z0-9.\n" "-")
+          v="$(cat VERSION)-$b-b$GITHUB_RUN_NUMBER"
           echo "V=$v" >> "$GITHUB_ENV"
           base/.venv/bin/python base/tools/build.py app --release "$v" 2>&1 | tee build.log || {
             tail -n 80 build.log | sed 's/%/%25/g' | awk 'BEGIN{ORS="%0A"} {print}' > tail.txt
@@ -55,6 +57,6 @@ jobs:
           }
       - uses: actions/upload-artifact@v4
         with:
-          name: fm1anx-2.5.2-b${{ github.run_number }}
+          name: fm1anx-${{ env.V }}
           path: app/build/fm1anx-${{ env.V }}.fwsc
           if-no-files-found: error

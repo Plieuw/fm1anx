@@ -16,7 +16,6 @@ concurrency:
   group: pages
   cancel-in-progress: true
 env:
-  VERSION_BASE: "2.5.10"
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -63,6 +62,8 @@ jobs:
           AC79_SDK: /home/runner/fw-AC79_AIoT_SDK
         run: |
           set -o pipefail
+          VERSION_BASE=$(cat VERSION)                   # the one place the version is set
+          echo "VERSION_BASE=$VERSION_BASE" >> "$GITHUB_ENV"
           v="$VERSION_BASE-b$GITHUB_RUN_NUMBER"
           echo "V=$v" >> "$GITHUB_ENV"
           base/.venv/bin/python base/tools/build.py app --release "$v" 2>&1 | tee build.log || {
@@ -80,9 +81,10 @@ jobs:
           cp app/site/Voltwerk128.syx site/install/
           echo 'd56a90016b01dbe95d6c2a36c26dfee24678fe4087f8180294d2ba5093867038  site/install/Voltwerk128.syx' | sha256sum -c -
           python3 tools/patch_installer.py site
+          sed -i "s/@DSPVERSION@/$VERSION_BASE/g" site/install/index.html
           grep -Fq 'id="voltbank"' site/install/index.html
           grep -Fq "$V" site/install/index.html
-          grep -Fq "FM1ANX DSP 2.5.10" site/install/index.html
+          grep -Fq "FM1ANX DSP $VERSION_BASE" site/install/index.html
           mkdir -p site/voices && cp app/site/voices.html site/voices/index.html
           python3 tools/make_presets.py --syx site/voices/fm1anx-voices.syx --mid site/voices/fm1anx-voices.mid > /dev/null
           if [ "${{ vars.PUBLISH_SITE }}" = "false" ]; then
