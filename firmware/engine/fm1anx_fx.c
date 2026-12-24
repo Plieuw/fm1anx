@@ -23,26 +23,34 @@ static inline void ln_write(fx_line_t *l, float x)
     float v = x * 32767.f;
     trace_store(l, v);
     v = v > 32767.f ? 32767.f : v < -32768.f ? -32768.f : v;      /* saturating 16-bit store */
-    l->buf[l->w] = (int16_t)lrintf(v);
+    /* Same half-away rounding as fm1anx_lrintf, without a sign branch. */
+    union { float f; uint32_t u; } bias = {v};
+    bias.u = (bias.u & 0x80000000u) | 0x3f000000u;
+    l->buf[l->w] = (int16_t)(v + bias.f);
     if (++l->w >= l->len) l->w = 0;
 }
-static inline float ln_read(const fx_line_t *l, uint32_t d)          /* d = 1: newest sample */
+/* Fixed taps are bounded when built. Keep the samples in Q15 until
+ * after the stereo tank sums: seven int16 values fit exactly in a float. */
+static inline int ln_raw(const fx_line_t *l, uint32_t d)
 {
-    if (d >= l->len) d = l->len - 1;
-    if (d < 1) d = 1;
-    uint32_t i = l->w >= d ? l->w - d : l->w + l->len - d;
-    return l->buf[i] * (1.f / 32768.f);
+    uint32_t i = l->w - d;
+    if (l->w < d) i += l->len;
+    return l->buf[i];
 }
-static inline float ln_tap(const fx_line_t *l, uint32_t d)           /* 1 <= d < len, checked by the caller */
+static inline float ln_tap(const fx_line_t *l, uint32_t d)
 {
-    uint32_t i = l->w >= d ? l->w - d : l->w + l->len - d;
-    return l->buf[i] * (1.f / 32768.f);
+    return ln_raw(l, d) * (1.f / 32768.f);
 }
-static inline float ln_readf(const fx_line_t *l, float d)           /* linear interpolation */
+static inline float ln_readf(const fx_line_t *l, float d)
 {
     if (d < 1.f) d = 1.f;
-    uint32_t i = (uint32_t)d; float f = d - (float)i;
-    return ln_read(l, i) * (1.f - f) + ln_read(l, i + 1) * f;
+    uint32_t i = (uint32_t)d;
+    if (i >= l->len - 1) return ln_tap(l, l->len - 1);
+    float f = d - (float)i;
+    uint32_t pos = l->w - i;
+    if (l->w < i) pos += l->len;
+    uint32_t prev = pos ? pos - 1 : l->len - 1;
+    return (l->buf[pos] * (1.f - f) + l->buf[prev] * f) * (1.f / 32768.f);
 }
 
 /* --- biquads (EQ, cab) ----------------------------------------------------------- */
@@ -190,19 +198,20 @@ static void rev_process(fm1anx_fx_t *fx, float in, float *ol, float *or_, float 
     fx->rev_tank_fb[0] = fa; fx->rev_tank_fb[1] = fb;
 
     const uint16_t *tp = fx->rev_tap;                       /* output taps, set when the reverb is built */
-#define TAP(k, line) ln_tap(&fx->rl[line], tp[k])
+#define TAP(k, line) ln_raw(&fx->rl[line], tp[k])
     float L = TAP(0, R_DB1) + TAP(1, R_DB1) - TAP(2, R_APB2) + TAP(3, R_DB2)
             - TAP(4, R_DA1) - TAP(5, R_APA2) - TAP(6, R_DA2);
     float R = TAP(7, R_DA1) + TAP(8, R_DA1) - TAP(9, R_APA2) + TAP(10, R_DA2)
             - TAP(11, R_DB1) - TAP(12, R_APB2) - TAP(13, R_DB2);
 #undef TAP
+    L *= 1.f / 32768.f; R *= 1.f / 32768.f;
     /* early reflections from the predelay line (halls, rooms, stages) */
     float el = 0.f, er = 0.f;
     if (fx->rev_er_gain > 0.f) {
         static const float g[8]  = { 0.9f, -0.8f, 0.7f, -0.6f, 0.5f, -0.45f, 0.4f, -0.35f };
-        for (int i = 0; i < 8; i++) {                   /* whole-sample taps (a 1997 DSP's ERs were too) */
-            float v = ln_tap(&fx->rl[R_PRE], fx->rev_early[i]) * g[i];
-            if (i & 1) er += v; else el += v;
+        for (int i = 0; i < 8; i += 2) {
+            el += ln_tap(&fx->rl[R_PRE], fx->rev_early[i]) * g[i];
+            er += ln_tap(&fx->rl[R_PRE], fx->rev_early[i+1]) * g[i+1];
         }
         el *= fx->rev_er_gain; er *= fx->rev_er_gain;
     }
@@ -238,44 +247,44 @@ static void dly_process(fm1anx_fx_t *fx, float il, float ir, float *ol, float *o
     case FX_DLY_LCR: {
         /* Centre is the feedback tap even with its output muted.
          * All reads precede the write so a delay of N means N frames. */
-        float c = ln_read(L, fx->dly_tap[2]);
-        *ol = ln_read(L, fx->dly_tap[0]) + c * s->dly_clevel;
-        *or_ = ln_read(L, fx->dly_tap[1]) + c * s->dly_clevel;
+        float c = ln_tap(L, fx->dly_tap[2]);
+        *ol = ln_tap(L, fx->dly_tap[0]) + c * s->dly_clevel;
+        *or_ = ln_tap(L, fx->dly_tap[1]) + c * s->dly_clevel;
         float send = 0.5f * (il + ir) + fb * c;
         ln_write(L, fabsf(send) < (1.f / 32767.f) ? 0.f : send);
         break; }
     case FX_DLY_LR: {
-        float tl = ln_read(L, fx->dly_tap[2]);
-        float tr = ln_read(R, fx->dly_tap[3]);
-        *ol = ln_read(L, fx->dly_tap[0]);
-        *or_ = ln_read(R, fx->dly_tap[1]);
+        float tl = ln_tap(L, fx->dly_tap[2]);
+        float tr = ln_tap(R, fx->dly_tap[3]);
+        *ol = ln_tap(L, fx->dly_tap[0]);
+        *or_ = ln_tap(R, fx->dly_tap[1]);
         float l = il + fb * tl, r = ir + fb * tr;
         ln_write(L, fabsf(l) < (1.f / 32767.f) ? 0.f : l);
         ln_write(R, fabsf(r) < (1.f / 32767.f) ? 0.f : r);
         break; }
     case FX_DLY_ECHO: {
-        float tl = ln_read(L, fx->dly_tap[0]);
-        float tr = ln_read(R, fx->dly_tap[2]);
+        float tl = ln_tap(L, fx->dly_tap[0]);
+        float tr = ln_tap(R, fx->dly_tap[2]);
         ln_write(L, il + fb * DAMP(0, tl)); ln_write(R, ir + fb2 * DAMP(1, tr));
-        *ol = ln_read(L, fx->dly_tap[0]);
-        *or_ = ln_read(R, fx->dly_tap[2]);
+        *ol = ln_tap(L, fx->dly_tap[0]);
+        *or_ = ln_tap(R, fx->dly_tap[2]);
         break; }
     case FX_DLY_CROSS: {
-        float tl = ln_read(L, fx->dly_tap[0]), tr = ln_read(R, fx->dly_tap[2]);
+        float tl = ln_tap(L, fx->dly_tap[0]), tr = ln_tap(R, fx->dly_tap[2]);
         ln_write(L, il + fb2 * DAMP(0, tr)); ln_write(R, ir + fb * DAMP(1, tl));
         *ol = tl; *or_ = tr;
         break; }
     case FX_DLY_TEMPO: {
-        float t = ln_read(L, fx->dly_tap[0]);
+        float t = ln_tap(L, fx->dly_tap[0]);
         ln_write(L, 0.5f * (il + ir) + fb * DAMP(0, t));
-        *ol = t; *or_ = ln_read(L, fx->dly_tap[1]);
+        *ol = t; *or_ = ln_tap(L, fx->dly_tap[1]);
         break; }
     default: {                                        /* ER1, ER2, gate, reverse gate: tap patterns */
         ln_write(L, 0.5f * (il + ir));
         float l = 0, r = 0;
         for (int i = 0; i < 12; i++) {
             float g = s->dly_type == FX_DLY_REVERSE ? 0.2f + 0.07f * i : 1.f - 0.07f * i;
-            float v = ln_read(L, fx->dly_tap[i]) * g * 0.35f;
+            float v = ln_tap(L, fx->dly_tap[i]) * g * 0.35f;
             if (i & 1) r += v; else l += v;
         }
         *ol = l; *or_ = r;
@@ -823,12 +832,17 @@ static void block_lfos(fm1anx_fx_t *fx, int n)
 static inline void dn(float *x, int n) { for (int i = 0; i < n; i++) if (fabsf(x[i]) < 1e-15f) x[i] = 0.f; }
 static void flush_denormals(fm1anx_fx_t *fx)
 {
-    dn(&fx->ap[0][0], 32); dn(fx->ap_fb, 2); dn(&fx->wah_low, 1); dn(&fx->wah_band, 1); dn(&fx->env, 1);
+    if (fx->s.var_type == FX_VAR_PHASER) {
+        dn(fx->ap[0], 16); dn(fx->ap[1], 16); dn(fx->ap_fb, 2);
+    }
+    dn(&fx->wah_low, 1); dn(&fx->wah_band, 1); dn(&fx->env, 1);
     dn(&fx->ex_lp, 1); dn(&fx->ex_hp.z1, 2); dn(fx->pre_hp, 2); dn(fx->dist_lp, 2); dn(&fx->wet_dc[0][0], 4);
-    for (int c = 0; c < 2; c++) for (int k = 0; k < 2; k++) { dn(&fx->v_eq[c][k].z1, 1); dn(&fx->v_eq[c][k].z2, 1); }
-    for (int c = 0; c < 2; c++) for (int k = 0; k < 2; k++) { dn(&fx->v_deq[c][k].z1, 1); dn(&fx->v_deq[c][k].z2, 1); }
-    for (int c = 0; c < 2; c++) for (int k = 0; k < 3; k++) { dn(&fx->eq[c][k].z1, 1); dn(&fx->eq[c][k].z2, 1); }
-    dn(fx->dly_hp, 2); dn(fx->dly_lp, 2); dn(&fx->rev_bw, 1); dn(fx->rev_damp_st, 2); dn(fx->rev_tank_fb, 2);
+    if (fx->v_eq_on) for (int c = 0; c < 2; c++) for (int k = 0; k < 2; k++) { dn(&fx->v_eq[c][k].z1, 1); dn(&fx->v_eq[c][k].z2, 1); }
+    if (fx->s.var_type >= FX_VAR_DIST) for (int c = 0; c < 2; c++) for (int k = 0; k < 2; k++) { dn(&fx->v_deq[c][k].z1, 1); dn(&fx->v_deq[c][k].z2, 1); }
+    for (int k = 0; k < 3; k++) if (fx->eq_on[k]) for (int c = 0; c < 2; c++) { dn(&fx->eq[c][k].z1, 1); dn(&fx->eq[c][k].z2, 1); }
+    if (fx->s.dly_return > 0.f) { dn(fx->dly_hp, 2); dn(fx->dly_lp, 2); }
+    if (fx->s.rev_return <= 0.f) return;
+    dn(&fx->rev_bw, 1); dn(fx->rev_damp_st, 2); dn(fx->rev_tank_fb, 2);
     dn(fx->rev_hp, 2); dn(fx->rev_lp, 2);
 }
 
@@ -869,9 +883,9 @@ FM1ANX_HOT static void fx_loop(fm1anx_fx_t *fx, const float *inl, const float *i
             dly_process(fx, l * dsend, r * dsend, &dl, &dr);
             dl *= dreturn; dr *= dreturn;
         }
-        float rin = 0.5f * (l + r);
-        if (s->serial) rin += 0.5f * (dl + dr) * s->dly_return;
         if (s->rev_return > 0.f) {                    /* at half rate: two samples in, one step, outputs interpolated */
+            float rin = 0.5f * (l + r);
+            if (s->serial) rin += 0.5f * (dl + dr) * s->dly_return;
             fx->rev_in += rin * rsend;
             if ((fx->rev_ph ^= 1) == 0) {
                 float nl, nr;
