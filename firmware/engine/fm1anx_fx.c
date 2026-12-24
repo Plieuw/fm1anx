@@ -154,76 +154,179 @@ static void rev_build(fm1anx_fx_t *fx)
     fx->rev_built_type = fx->s.rev_type; fx->rev_built_sr = fx->rsr;
 }
 
-/* Schroeder allpass on a 16-bit line: v = x + g*d, y = d - g*v */
-static inline float ap_run(fx_line_t *l, float x, float g, float d_samples)
+/* --- VOP machine ------------------------------------------------------------------------------------------------
+ * One delay RAM that a pointer walks down an address a sample; every address is an offset from it, so a delay line
+ * is a range of the RAM and a tap an offset into that range (worked out when the program is built). Steps:
+ * RD   acc += c * mem[a]  (lr = it)        RDRAW acc += c * mem[a] as a Q15 integer (exact tap sums)
+ * RDI  acc += c * mem[d], interpolated, d = c of the next step -/+ reg (flag 1: plus); a = line start, b = length;
+ *      flag 2: the line was written earlier in this program, so its lags count one nearer
+ * WR   mem[a] = acc (flag 1: break one-bit cycles); acc *= c      WRAP  mem[a] = acc; acc = acc * c + lr
+ * LDR  acc = reg   ADDR acc += reg * c   WRR reg = acc; acc *= c   MUL acc *= c   CLR acc = 0
+ * LP   reg += (acc - reg) * c; acc = reg   HP  reg += (acc - reg) * c; acc -= reg
+ * Fused, as microcode would: AP (RD b, c then WRAP a, -c), DLY (WR a then RD b), TAPS (sum of b taps from a, x c). */
+/* Each step runs over a whole pass of samples (step-major, as block microcode): allowed because every feedback goes
+ * through the RAM with a lag longer than the pass (checked when built); the filter states are the only recursion
+ * inside a step. Temporary registers hold a pass of values; LP/HP keep their state in vstate[r]. */
+enum { VR_IN, VR_X, VR_MOD, VR_TL, VR_TR, VR_EL, VR_ER, VR_OL, VR_OR, VR_N };
+enum { VS_BW, VS_ST0, VS_ST1, VS_HP0, VS_HP1, VS_LP0, VS_LP1 };
+static inline int16_t vop_q15(float x, int gate)
 {
-    float d = d_samples > 0.f ? ln_readf(l, d_samples) : ln_tap(l, l->len - 1);
-    float v = x + g * d;
-    /* Break one-bit rounding cycles in the recirculating allpasses. */
-    ln_write(l, fabsf(v) < (1.f / 32767.f) ? 0.f : v);
-    return d - g * v;
+    if (gate && fabsf(x) < (1.f / 32767.f)) x = 0.f;
+    float v = x * 32767.f;
+    v = v > 32767.f ? 32767.f : v < -32768.f ? -32768.f : v;      /* saturating 16-bit store, rounding as ln_write */
+    union { float f; uint32_t u; } bias = {v};
+    bias.u = (bias.u & 0x80000000u) | 0x3f000000u;
+    return (int16_t)(v + bias.f);
 }
-
-static void rev_process(fm1anx_fx_t *fx, float in, float *ol, float *or_, float u)
+/* address of offset x for the pass's sample j (the pointer walks down one a sample): one wrap for the step, one for j */
+static inline int32_t vop_base(uint32_t ptr, uint32_t x) { uint32_t a = ptr + x; return (int32_t)(a >= FM1ANX_FX_REV_LEN ? a - FM1ANX_FX_REV_LEN : a); }
+#define AT(x) ({ int32_t a_ = vop_base(ptr, (x)) - j; a_ < 0 ? a_ + (int32_t)FM1ANX_FX_REV_LEN : a_; })
+#define AB(b) ({ int32_t a_ = (b) - j; a_ < 0 ? a_ + (int32_t)FM1ANX_FX_REV_LEN : a_; })
+#define FORJ for (int j = 0; j < nb; j++)
+/* fm1anx_fx.c is built with the wrap check per access; the taps take a plain path when the pass doesn't wrap */
+FM1ANX_HOT static void vop_run(fm1anx_fx_t *fx, float T[VR_N][VOP_B], int nb)
 {
-    const rev_type_t *t = &k_rev[fx->s.rev_type];
-
-    /* predelay line also feeds the early reflections */
-    ln_write(&fx->rl[R_PRE], in);
-    float x = ln_readf(&fx->rl[R_PRE], fx->rev_pre);
-    { float q = 1.f - t->bw; fx->rev_bw += (x - fx->rev_bw) * (1.f - q * q); }   /* input bandwidth (2 samples a step) */
-    x = fx->rev_bw;
-    float gi = fx->rev_diff_in;
-    x = ap_run(&fx->rl[R_IN1], x, gi, 0); x = ap_run(&fx->rl[R_IN2], x, gi, 0);
-    x = ap_run(&fx->rl[R_IN3], x, gi * 0.83f, 0); x = ap_run(&fx->rl[R_IN4], x, gi * 0.83f, 0);
-
-    float mod = fx->rev_mod_span * (fx->bl_rev[0] + (fx->bl_rev[1] - fx->bl_rev[0]) * u);
-    float dec = fx->rev_decay, gt = fx->rev_diff_tank, dk = fx->rev_damp_k * fx->rev_damp_k;   /* 2 samples a step */
-
-    float a = x + dec * fx->rev_tank_fb[1];
-    a = ap_run(&fx->rl[R_APA], a, -gt, (float)fx->rl[R_APA].len - 22.f - mod);
-    ln_write(&fx->rl[R_DA1], a); a = ln_tap(&fx->rl[R_DA1], fx->rl[R_DA1].len - 1);
-    fx->rev_damp_st[0] += (a - fx->rev_damp_st[0]) * (1.f - dk); a = fx->rev_damp_st[0] * dec;
-    a = ap_run(&fx->rl[R_APA2], a, 0.5f, 0);
-    ln_write(&fx->rl[R_DA2], a);
-    float fa = ln_tap(&fx->rl[R_DA2], fx->rl[R_DA2].len - 1);
-
-    float b = x + dec * fx->rev_tank_fb[0];
-    b = ap_run(&fx->rl[R_APB], b, -gt, (float)fx->rl[R_APB].len - 22.f + mod);
-    ln_write(&fx->rl[R_DB1], b); b = ln_tap(&fx->rl[R_DB1], fx->rl[R_DB1].len - 1);
-    fx->rev_damp_st[1] += (b - fx->rev_damp_st[1]) * (1.f - dk); b = fx->rev_damp_st[1] * dec;
-    b = ap_run(&fx->rl[R_APB2], b, 0.5f, 0);
-    ln_write(&fx->rl[R_DB2], b);
-    float fb = ln_tap(&fx->rl[R_DB2], fx->rl[R_DB2].len - 1);
-    fx->rev_tank_fb[0] = fa; fx->rev_tank_fb[1] = fb;
-
-    const uint16_t *tp = fx->rev_tap;                       /* output taps, set when the reverb is built */
-#define TAP(k, line) ln_raw(&fx->rl[line], tp[k])
-    float L = TAP(0, R_DB1) + TAP(1, R_DB1) - TAP(2, R_APB2) + TAP(3, R_DB2)
-            - TAP(4, R_DA1) - TAP(5, R_APA2) - TAP(6, R_DA2);
-    float R = TAP(7, R_DA1) + TAP(8, R_DA1) - TAP(9, R_APA2) + TAP(10, R_DA2)
-            - TAP(11, R_DB1) - TAP(12, R_APB2) - TAP(13, R_DB2);
-#undef TAP
-    L *= 1.f / 32768.f; R *= 1.f / 32768.f;
-    /* early reflections from the predelay line (halls, rooms, stages) */
-    float el = 0.f, er = 0.f;
-    if (fx->rev_er_gain > 0.f) {
-        static const float g[8]  = { 0.9f, -0.8f, 0.7f, -0.6f, 0.5f, -0.45f, 0.4f, -0.35f };
-        for (int i = 0; i < 8; i += 2) {
-            el += ln_tap(&fx->rl[R_PRE], fx->rev_early[i]) * g[i];
-            er += ln_tap(&fx->rl[R_PRE], fx->rev_early[i+1]) * g[i+1];
+    float acc[VOP_B], lr[VOP_B], *st = fx->vstate;
+    int16_t *m = fx->rev_mem;
+    const uint32_t ptr = fx->vop_ptr;
+    for (const vop_step_t *s = fx->vop, *e = fx->vop + fx->vop_n; s < e; s++) {
+        float c = s->c, *R = T[s->r];
+        switch (s->op) {
+        case VOP_CLR:   FORJ acc[j] = 0.f; break;
+        case VOP_LDR:   FORJ acc[j] = R[j]; break;
+        case VOP_ADDR:  FORJ acc[j] += R[j] * c; break;
+        case VOP_WRR:   FORJ { R[j] = acc[j]; acc[j] *= c; } break;
+        case VOP_MUL:   FORJ acc[j] *= c; break;
+        case VOP_RD:  { int32_t ba = vop_base(ptr, s->a); FORJ { lr[j] = m[AB(ba)] * (1.f / 32768.f); acc[j] += c * lr[j]; } break; }
+        case VOP_AP:  { int32_t ba = vop_base(ptr, s->a), bb = vop_base(ptr, s->b);
+                        FORJ { float d = m[AB(bb)] * (1.f / 32768.f), v = acc[j] + c * d;
+                               m[AB(ba)] = vop_q15(v, 1); acc[j] = v * -c + d; } break; }
+        case VOP_DLY: { int32_t ba = vop_base(ptr, s->a), bb = vop_base(ptr, s->b);
+                        FORJ { m[AB(ba)] = vop_q15(acc[j], 0); acc[j] = m[AB(bb)] * (1.f / 32768.f); } break; }
+        case VOP_TAPS: { const uint16_t *tp = fx->vop_tap + s->a; int nt = s->b, t[VOP_B];
+                        FORJ t[j] = 0;
+                        for (int k = 0; k < nt; k++) {               /* tap-major: one address wrap a tap */
+                            int32_t bk = vop_base(ptr, tp[k] & 0x7fffu);
+                            if (bk >= nb - 1) {                       /* no wrap in this pass: plain indices */
+                                const int16_t *q = m + bk;
+                                if (tp[k] & 0x8000u) { FORJ t[j] -= q[-j]; } else { FORJ t[j] += q[-j]; }
+                            } else if (tp[k] & 0x8000u) { FORJ t[j] -= m[AB(bk)]; } else { FORJ t[j] += m[AB(bk)]; }
+                        }
+                        FORJ { acc[j] = (float)t[j] * c; } break; }
+        case VOP_RDI: {
+            uint32_t len = s->b, sh = s->flag >> 1; float k0 = s[1].c;
+            FORJ {
+                float d = (s->flag & 1) ? k0 + R[j] : k0 - R[j];
+                if (d < 1.f) d = 1.f;
+                uint32_t i = (uint32_t)d; float x;
+                if (i >= len - 1) x = m[AT(s->a + len - 1 - sh)] * (1.f / 32768.f);
+                else { float f = d - (float)i;
+                       x = (m[AT(s->a + i - sh)] * (1.f - f) + m[AT(s->a + i + 1 - sh)] * f) * (1.f / 32768.f); }
+                lr[j] = x; acc[j] += c * x;
+            }
+            s++; break; }
+        case VOP_WR:  { int32_t ba = vop_base(ptr, s->a); FORJ { m[AB(ba)] = vop_q15(acc[j], s->flag); acc[j] *= c; } break; }
+        case VOP_WRAP:{ int32_t ba = vop_base(ptr, s->a); FORJ { m[AB(ba)] = vop_q15(acc[j], s->flag); acc[j] = acc[j] * c + lr[j]; } break; }
+        case VOP_LP:  { float z = st[s->r]; FORJ { z += (acc[j] - z) * c; acc[j] = z; } st[s->r] = z; break; }
+        case VOP_HP:  { float z = st[s->r]; FORJ { z += (acc[j] - z) * c; acc[j] -= z; } st[s->r] = z; break; }
         }
-        el *= fx->rev_er_gain; er *= fx->rev_er_gain;
+    }
+    uint32_t p = ptr + FM1ANX_FX_REV_LEN - (uint32_t)nb;
+    fx->vop_ptr = p >= FM1ANX_FX_REV_LEN ? p - FM1ANX_FX_REV_LEN : p;
+}
+#undef AT
+#undef AB
+#undef FORJ
+
+/* the program builder: lines are the reverb's ranges of the RAM (rl[]), lags from the step's write */
+typedef struct { fm1anx_fx_t *fx; int n, nt; uint32_t minlag; } vop_asm_t;
+static uint32_t vb(vop_asm_t *a, int line) { return line >= 0 ? (uint32_t)(a->fx->rl[line].buf - a->fx->rev_mem) : 0u; }
+static void vs(vop_asm_t *a, int op, int r, int flag, uint32_t x, uint32_t y, float c)
+{
+    if (a->n >= VOP_MAX_STEPS) return;
+    vop_step_t *s = &a->fx->vop[a->n++];
+    s->op = (uint8_t)op; s->r = (uint8_t)r; s->flag = (uint8_t)flag; s->pad = 0;
+    s->a = (uint16_t)x; s->b = (uint16_t)y; s->c = c;
+}
+#define LEN(l) (a->fx->rl[l].len)
+static void lag_before_write(vop_asm_t *a, uint32_t lag) { if (lag < a->minlag) a->minlag = lag; }
+static void vop_allpass(vop_asm_t *a, int line, float g)       /* v = x + g d, y = d - g v */
+{
+    vs(a, VOP_AP, 0, 0, vb(a, line), vb(a, line) + LEN(line) - 1, g);
+    lag_before_write(a, LEN(line) - 1);
+}
+static void vop_delay(vop_asm_t *a, int line)                  /* write, then the line's far end */
+{
+    vs(a, VOP_DLY, 0, 0, vb(a, line), vb(a, line) + LEN(line) - 2, 0.f);
+}
+static void vop_taps(vop_asm_t *a, const uint8_t *line, const uint16_t *lag, const signed char *sign, int n, float c)
+{
+    int at = a->nt;
+    for (int k = 0; k < n && a->nt < 16; k++)
+        a->fx->vop_tap[a->nt++] = (uint16_t)((vb(a, line[k]) + lag[k]) | (sign[k] < 0 ? 0x8000u : 0u));
+    vs(a, VOP_TAPS, 0, 0, (uint32_t)at, (uint32_t)(a->nt - at), c);
+}
+/* The tank, step for step: the same arithmetic as the hand-written version above. */
+static void vop_compile_dattorro(fm1anx_fx_t *fx)
+{
+    vop_asm_t A = { fx, 0, 0, 0xffffffffu }, *a = &A;
+    const rev_type_t *t = &k_rev[fx->s.rev_type];
+    float q = 1.f - t->bw, gi = fx->rev_diff_in, gt = fx->rev_diff_tank, dec = fx->rev_decay;
+    float dk = fx->rev_damp_k * fx->rev_damp_k;
+    vs(a, VOP_LDR, VR_IN, 0, 0, 0, 0.f);
+    vs(a, VOP_WR, 0, 0, vb(a, R_PRE), 0, 0.f);                 /* predelay in, acc 0 */
+    vs(a, VOP_RDI, VR_X, 2, vb(a, R_PRE), LEN(R_PRE), 1.f); vs(a, VOP_CLR, 0, 0, 0, 0, fx->rev_pre);   /* X still 0 */
+    vs(a, VOP_LP, VS_BW, 0, 0, 0, 1.f - q * q);
+    vop_allpass(a, R_IN1, gi); vop_allpass(a, R_IN2, gi);
+    vop_allpass(a, R_IN3, gi * 0.83f); vop_allpass(a, R_IN4, gi * 0.83f);
+    vs(a, VOP_WRR, VR_X, 0, 0, 0, 1.f);
+    for (int side = 0; side < 2; side++) {                     /* tank A, then B */
+        int ap = side ? R_APB : R_APA, d1 = side ? R_DB1 : R_DA1, ap2 = side ? R_APB2 : R_APA2, d2 = side ? R_DB2 : R_DA2;
+        /* the other branch's output last sample: the far end of its last line, one lag further (not yet written) */
+        int other = side ? R_DA2 : R_DB2;
+        vs(a, VOP_CLR, 0, 0, 0, 0, 0.f);
+        vs(a, VOP_RD, 0, 0, vb(a, other) + LEN(other) - 1, 0, dec);
+        lag_before_write(a, LEN(other) - 1);
+        vs(a, VOP_ADDR, VR_X, 0, 0, 0, 1.f);
+        vs(a, VOP_RDI, VR_MOD, side, vb(a, ap), LEN(ap), -gt); vs(a, VOP_CLR, 0, 0, 0, 0, (float)LEN(ap) - 22.f);
+        lag_before_write(a, (uint32_t)((float)LEN(ap) - 22.f - fx->rev_mod_span) - 1u);
+        vs(a, VOP_WRAP, 0, 1, vb(a, ap), 0, gt);
+        vop_delay(a, d1);
+        vs(a, VOP_LP, side ? VS_ST1 : VS_ST0, 0, 0, 0, 1.f - dk);
+        vs(a, VOP_MUL, 0, 0, 0, 0, dec);
+        vop_allpass(a, ap2, 0.5f);
+        vop_delay(a, d2);
+    }
+    static const uint8_t tl[14] = { R_DB1, R_DB1, R_APB2, R_DB2, R_DA1, R_APA2, R_DA2,
+                                    R_DA1, R_DA1, R_APA2, R_DA2, R_DB1, R_APB2, R_DB2 };
+    static const signed char sg[7] = { 1, 1, -1, 1, -1, -1, -1 };
+    for (int ch = 0; ch < 2; ch++) {
+        uint16_t lag[7]; for (int k = 0; k < 7; k++) lag[k] = (uint16_t)(fx->rev_tap[ch * 7 + k] - 1u);
+        vop_taps(a, tl + ch * 7, lag, sg, 7, 1.f / 32768.f);
+        vs(a, VOP_WRR, ch ? VR_TR : VR_TL, 0, 0, 0, 1.f);
+    }
+    if (fx->rev_er_gain > 0.f) {
+        static const float g[8] = { 0.9f, -0.8f, 0.7f, -0.6f, 0.5f, -0.45f, 0.4f, -0.35f };
+        for (int ch = 0; ch < 2; ch++) {
+            vs(a, VOP_CLR, 0, 0, 0, 0, 0.f);
+            for (int i = ch; i < 8; i += 2) vs(a, VOP_RD, 0, 0, vb(a, R_PRE) + fx->rev_early[i] - 1u, 0, g[i]);
+            vs(a, VOP_MUL, 0, 0, 0, 0, fx->rev_er_gain);
+            vs(a, VOP_WRR, ch ? VR_ER : VR_EL, 0, 0, 0, 1.f);
+        }
     }
     float tank = 1.f - 0.5f * fx->rev_er_gain;
-    L = L * 0.6f * tank + el; R = R * 0.6f * tank + er;
-    /* reverb HPF / LPF */
-    float hg = fx->k_rev_hg, lg = fx->k_rev_lg;
-    fx->rev_hp[0] += (L - fx->rev_hp[0]) * hg; L -= fx->rev_hp[0];
-    fx->rev_hp[1] += (R - fx->rev_hp[1]) * hg; R -= fx->rev_hp[1];
-    fx->rev_lp[0] += (L - fx->rev_lp[0]) * lg; fx->rev_lp[1] += (R - fx->rev_lp[1]) * lg;
-    *ol = fx->rev_lp[0]; *or_ = fx->rev_lp[1];
+    for (int ch = 0; ch < 2; ch++) {
+        vs(a, VOP_LDR, ch ? VR_TR : VR_TL, 0, 0, 0, 0.f);
+        vs(a, VOP_MUL, 0, 0, 0, 0, 0.6f); vs(a, VOP_MUL, 0, 0, 0, 0, tank);
+        if (fx->rev_er_gain > 0.f) vs(a, VOP_ADDR, ch ? VR_ER : VR_EL, 0, 0, 0, 1.f);
+        vs(a, VOP_HP, ch ? VS_HP1 : VS_HP0, 0, 0, 0, fx->k_rev_hg);
+        vs(a, VOP_LP, ch ? VS_LP1 : VS_LP0, 0, 0, 0, fx->k_rev_lg);
+        vs(a, VOP_WRR, ch ? VR_OR : VR_OL, 0, 0, 0, 1.f);
+    }
+    fx->vop_n = A.n;
+    fx->vop_chunk = A.minlag < VOP_B ? (int)(A.minlag < 1u ? 1u : A.minlag) : VOP_B;
 }
+#undef LEN
 
 /* --- delay ------------------------------------------------------------------------ */
 static inline float msamp(const fm1anx_fx_t *fx, float ms)
@@ -347,6 +450,7 @@ static inline float xg_clip(float x, float edge)
     return s + (h - s) * edge;
 }
 
+#define VOP_MAX_PASS 40                         /* reverb steps a block at most (n <= 64 + 1 + headroom) */
 float fm1anx_dist_trim = 0.18f;              /* distortion output vs the dry level (calibration) */
 /* Keep this shared stereo helper in the same RAM section as fx_loop.
  * A direct PI32V2 call from the loop cannot reach flash. */
@@ -666,6 +770,7 @@ void fm1anx_fx_apply(fm1anx_fx_t *fx)
     fx->k_rev_hg = 1.f - expf(-2.f * PI_F * s->rev_hpf_hz / sr);
     fx->k_rev_lg = 1.f - expf(-2.f * PI_F * clampf(s->rev_lpf_hz, 20.f, 0.45f * sr) / sr);
     for (int b = 0; b < 3; b++) fx->eq_on[b] = s->eq_g[b] > 0.05f || s->eq_g[b] < -0.05f;
+    vop_compile_dattorro(fx);
     var_apply(fx);
 }
 
@@ -842,8 +947,7 @@ static void flush_denormals(fm1anx_fx_t *fx)
     for (int k = 0; k < 3; k++) if (fx->eq_on[k]) for (int c = 0; c < 2; c++) { dn(&fx->eq[c][k].z1, 1); dn(&fx->eq[c][k].z2, 1); }
     if (fx->s.dly_return > 0.f) { dn(fx->dly_hp, 2); dn(fx->dly_lp, 2); }
     if (fx->s.rev_return <= 0.f) return;
-    dn(&fx->rev_bw, 1); dn(fx->rev_damp_st, 2); dn(fx->rev_tank_fb, 2);
-    dn(fx->rev_hp, 2); dn(fx->rev_lp, 2);
+    dn(fx->vstate, 8);
 }
 
 /* the per-sample part of the effects (in RAM on the device: FM1ANX_HOT) */
@@ -858,6 +962,7 @@ FM1ANX_HOT static void fx_loop(fm1anx_fx_t *fx, const float *inl, const float *i
     /* Offline 2.5.6 reference. */
     const float dsend = .5f, dreturn = 2.f, rsend = .125f, rreturn = 3.f;
 #endif
+    float T[3][VOP_MAX_PASS]; uint8_t step[2 * VOP_MAX_PASS]; int ns = 0;   /* this block's reverb steps */
     for (int i = 0; i < n; i++) {
         float l, r, u = (float)i * du;
         /* Independent transfer into the effects processor. Preserve the
@@ -875,7 +980,7 @@ FM1ANX_HOT static void fx_loop(fm1anx_fx_t *fx, const float *inl, const float *i
             if (fx->eq_on[b]) { l = bq_run(&fx->eq[0][b], l); r = bq_run(&fx->eq[1][b], r); }
             trace_pair(LOW_EQ + b, l, r);
         }
-        float dl = 0, dr = 0, rl = 0, rr = 0;
+        float dl = 0, dr = 0;
         /* Reserve headroom in the 16-bit delay and reverb lines.
          * Restore their nominal gain at the returns. Keep the dry bus
          * and the level into drive/amp simulation unchanged. */
@@ -887,19 +992,38 @@ FM1ANX_HOT static void fx_loop(fm1anx_fx_t *fx, const float *inl, const float *i
             float rin = 0.5f * (l + r);
             if (s->serial) rin += 0.5f * (dl + dr) * s->dly_return;
             fx->rev_in += rin * rsend;
-            if ((fx->rev_ph ^= 1) == 0) {
-                float nl, nr;
-                rev_process(fx, fx->rev_in, &nl, &nr, u);
+            if ((fx->rev_ph ^= 1) == 0) {                /* a reverb step: its input and LFO position, run below */
+                step[i] = 1; T[VR_IN][ns] = fx->rev_in;
+                T[VR_MOD][ns] = fx->rev_mod_span * (fx->bl_rev[0] + (fx->bl_rev[1] - fx->bl_rev[0]) * u);
+                T[VR_X][ns] = 0.f; ns++;
                 fx->rev_in = 0.f;
+            } else step[i] = 0;
+        }
+        /* Digital return mix. PCM conversion belongs to the platform output. */
+        outl[i] = l + dl * s->dly_return; outr[i] = r + dr * s->dly_return;   /* the reverb comes in after its pass */
+        trace_pair(DELAY, dl * s->dly_return, dr * s->dly_return);
+    }
+    float ol[VOP_MAX_PASS], orr[VOP_MAX_PASS];
+    for (int k = 0; k < ns; ) {                            /* the reverb program, a pass of steps at a time */
+        int nb = ns - k < fx->vop_chunk ? ns - k : fx->vop_chunk;
+        float P[VR_N][VOP_B];
+        for (int q = 0; q < nb; q++) { P[VR_IN][q] = T[VR_IN][k + q]; P[VR_MOD][q] = T[VR_MOD][k + q]; P[VR_X][q] = 0.f; }
+        vop_run(fx, P, nb);
+        for (int q = 0; q < nb; q++) { ol[k + q] = P[VR_OL][q]; orr[k + q] = P[VR_OR][q]; }
+        k += nb;
+    }
+    for (int i = 0, k = 0; i < n; i++) {
+        float rl = 0, rr = 0;
+        if (s->rev_return > 0.f) {                        /* half rate: outputs interpolated between steps */
+            if (step[i]) {
+                float nl = ol[k], nr = orr[k]; k++;
                 fx->rev_mid[0] = 0.5f * (fx->rev_out[0] + nl); fx->rev_mid[1] = 0.5f * (fx->rev_out[1] + nr);
                 fx->rev_out[0] = nl; fx->rev_out[1] = nr;
                 rl = fx->rev_mid[0]; rr = fx->rev_mid[1];
             } else { rl = fx->rev_out[0]; rr = fx->rev_out[1]; }
         }
-        /* Digital return mix. PCM conversion belongs to the platform output. */
-        float sum_l = l + dl * s->dly_return + rl * s->rev_return * rreturn;
-        float sum_r = r + dr * s->dly_return + rr * s->rev_return * rreturn;
-        trace_pair(DELAY, dl * s->dly_return, dr * s->dly_return);
+        float sum_l = outl[i] + rl * s->rev_return * rreturn;
+        float sum_r = outr[i] + rr * s->rev_return * rreturn;
         trace_pair(REVERB, rl * s->rev_return * rreturn, rr * s->rev_return * rreturn);
         trace_pair(SUM, sum_l, sum_r);
         outl[i] = fm1anx_dsp_knee(sum_l, 0.75f, 1.09f) * 0.92f;

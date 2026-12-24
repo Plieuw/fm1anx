@@ -23,6 +23,14 @@
 #endif
 
 typedef struct { int16_t *buf; uint32_t len, w; } fx_line_t;
+
+/* VOP-style effect microcode (the AN1x loads its effects as 12-byte steps into the tone chip's DSP): one delay RAM
+ * that a pointer walks down one address a sample, an accumulator, the last memory read (lr) and a few registers. */
+enum { VOP_CLR, VOP_LDR, VOP_ADDR, VOP_WRR, VOP_MUL, VOP_RD, VOP_RDRAW, VOP_RDI, VOP_WR, VOP_WRAP, VOP_LP, VOP_HP,
+       VOP_AP, VOP_DLY, VOP_TAPS };
+typedef struct { uint8_t op, r, flag, pad; uint16_t a, b; float c; } vop_step_t;   /* 12 bytes, as on the chip */
+#define VOP_MAX_STEPS 96
+#define VOP_B 16          /* steps a pass (the shortest feedback lag through the RAM is longer) */
 typedef struct { float b0, b1, b2, a1, a2, z1, z2; } fx_biquad_t;
 
 enum { FX_VAR_CHORUS1, FX_VAR_CHORUS2, FX_VAR_FLANGER, FX_VAR_SYMPHONIC, FX_VAR_PHASER,
@@ -69,10 +77,10 @@ typedef struct {
     fx_line_t dly_l, dly_r;
     uint32_t dly_tap[12];  /* up to 12 early reflections */
     float dly_lp[2], dly_hp[2], dly_hp_k, dly_lp_k;
-    /* reverb (Dattorro-style tank) */
+    /* reverb (Dattorro-style tank, run as a VOP program: rl[] are its ranges of rev_mem) */
     int16_t rev_mem[FM1ANX_FX_REV_LEN];
     fx_line_t rl[14];
-    float rev_bw, rev_damp_st[2], rev_tank_fb[2], rev_lfo, rev_hp[2], rev_lp[2];
+    float rev_lfo;
     float rsr, rev_in, rev_out[2], rev_mid[2];        /* the reverb at half rate: its rate, input sum, outputs */
     int   rev_ph;
     float rev_pre, rev_mod_span;
@@ -85,6 +93,9 @@ typedef struct {
     /* block LFO values (start, end of block), linearly interpolated per sample */
     float bl_s0[2], bl_c0[2], bl_saw[2], bl_rev[2], bl_phc[2], bl_wah_f;
     int   rev_built_type; float rev_built_sr;
+    /* the reverb as a VOP program (compiled by fm1anx_fx_apply) */
+    vop_step_t vop[VOP_MAX_STEPS]; int vop_n, vop_chunk; uint32_t vop_ptr; float vstate[8];
+    uint16_t vop_tap[16];                             /* TAPS: addresses (+ sign in bit 15) */
 } fm1anx_fx_t;
 
 void fm1anx_fx_init(fm1anx_fx_t *fx, float sample_rate);
