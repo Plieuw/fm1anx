@@ -66,3 +66,21 @@ python3 tools/check_rom104.py "$ROM" --strict
 ```
 
 Standaard falen afwijkingen in woord- en conversietests. Vergelijk daarnaast de CSV om veranderingen in de overige tests te zien. De strikte opdracht geeft bij deze nulmeting bewust exitcode 1 voor de resterende verschillen. Een afwijkende dump wordt geweigerd. Wijzig bij een nieuwe meting alleen de referentie als de oorzaak per veranderd resultaat is vastgelegd.
+
+## Drie DSP-programma's (aanvulling 24-12)
+
+Loader 0x056028 wordt drie keer aangeroepen. Telkens laadt `mov.l #ptr, er0` het programma-adres; het eerste woord is het aantal stappen van 12 bytes. Alleen adressen en tellingen staan hier, geen inhoud.
+
+| Aanroep | Programma | Stappen | Waarschijnlijke rol |
+|---|---|---:|---|
+| 0x056BAE | 0x0D2058 | 133 | Initialisatie: oplopend adresveld met een vast patroon, past bij het wissen of klaarzetten van werkgeheugen |
+| 0x056BE6 | 0x0D0638 | 512 | Hoofdprogramma (de eerder genoemde kandidaat) |
+| 0x06CB5A | 0x0E38FC | 321 | Tweede programma in een andere modus (vermoedelijk test- of demomodus) |
+
+Bevindingen in het hoofdprogramma (bytes 0-1 als 16-bits constante, Q15):
+
+- 0.4400 en 0.4200 komen elk precies tien keer voor. Ze staan in twee groepen van vijf (stappen 154–222 en 261–310), met een periode van 13 stappen. Dat past bij vijf diffusie-allpasses per kanaal in de reverb, niet bij tien stemmen.
+- Een tweede blok (stappen 357–438) gebruikt vijf keer 0.9688, −0.5, −0.7659 en −1.0, met periodes van 7 tot 17 stappen. Een vijftrapsstructuur; de rol is nog open.
+- Bytes 5 en 11 lopen per herhaling op. Dat zijn adres- of registervelden. Byte 2 is altijd 0.
+
+Gevolg: het hoofdprogramma lijkt het effectprogramma te zijn. De oscillatoren en het filter van de stemmen zitten dan in de vaste hardware van de toonchip; hun signaalbewerking staat niet als code in deze ROM. Zonder de instructieset van de chip blijft een volledige decodering speculatief. Wat direct toetsbaar is: de H8-tabellen (zie hierboven) en de constanten van het effectprogramma, zodra de toewijzing per stap bekend is.
