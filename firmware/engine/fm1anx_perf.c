@@ -390,6 +390,10 @@ void fm1anx_perf_set_patch(fm1anx_perf_t *pf, const an1x_voice_t *patch)
     fm1anx_engine_t *e = pf->e;
     stop_all_steps(pf);
     fm1anx_all_off(e);
+    /* Recall ends the old allocation. Normal note-off still uses the
+     * musical release. A slot reused before rendering cancels its fade. */
+    for (int i = 0; i < e->nvoices; ++i)
+        if (e->voice[i].aeg.stage) e->voice[i].kill = 1;
     pf->p = patch;
     fm1anx_set_patch(e, patch);
     decode_patch(pf, patch, 0);

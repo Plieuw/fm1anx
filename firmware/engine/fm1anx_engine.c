@@ -19,7 +19,7 @@ float fm1anx_lad_k = 4.2f, fm1anx_lad_c = 5.f;   /* ladder input headroom: a ful
 float fm1anx_mix_k = 6.f, fm1anx_mix_c = 10.f;   /* mixer: clean up to 6 (~10x a saw's rms), ceiling 10 */
 static inline float bip(float v)  { return (v - 64.f) * (1.f / 64.f); }   /* 64-centred -> -1..1 */
 static inline float uni(float v)  { return v * (1.f / 127.f); }
-static inline float semis(float s) { return exp2f(s * (1.f / 12.f)); }
+static inline float semis(float s) { return s == 0.f ? 1.f : exp2f(s * (1.f / 12.f)); }
 /* Factor the octave ROM into two 6-bit addresses. Generate from
  * 2^(i/64) and 2^(i/4096), retaining precision for slow beating. */
 static const float pitch_hi[] = {
@@ -291,7 +291,7 @@ typedef struct {
     int   alg, sync_src, sync_modsw, fm_src1, fm_src2, vcf_type, mode, peg_target, port_mode, lfo_reset, lfo1_wave;
     float sync_semis, sync_depth, fm_depth;
     float ring, noise, feedback;
-    float hpf_hz, cutoff_oct, res, feg_oct, feg_vel, keytrk, vcf_mod_oct;
+    float hpf_g, cutoff_oct, res, feg_oct, feg_vel, keytrk, vcf_mod_oct;
     float volume, aeg_vel, vca_mod;
     int peg_reverse;
     float peg_depth, peg_coef, port_s, lfo1_delay_s, pb_up, pb_down;
@@ -437,7 +437,8 @@ static void derive(block_p_t *b, const float *s, float sr)
     b->noise      = uni(s[AN1X_S_NOISE]) * uni(s[AN1X_S_NOISE]) * 2.9f;   /* x sum of 4 uniforms: noise 127 ~13 dB over a saw */
     b->feedback   = grid(s[AN1X_S_VCA_FEEDBACK] * 171.f) / 19000.f; /* 4B4BA, estimated bus scale */
     b->feg        = eg_coefs(s, AN1X_S_FEG_A, sr);
-    b->hpf_hz     = hpf_hz(s[AN1X_S_HPF_CUTOFF]);
+    float hp = hpf_hz(s[AN1X_S_HPF_CUTOFF]);
+    b->hpf_g = hp > 0.f ? 1.f - expf(-2.f * PI_F * hp * (1.f / sr)) : 0.f;
     b->vcf_type   = (int)s[AN1X_S_VCF_TYPE];
     b->cutoff_oct = log2f(cut_hz(s[AN1X_S_VCF_CUTOFF]));
     b->res        = clampf((s[AN1X_S_RESONANCE] - 25.f) / 102.f, -0.12f, 1.f);   /* 0x0D..0x7F = -12..+102 */
@@ -635,6 +636,7 @@ static inline __attribute__((always_inline)) float osc_tick(fm1anx_osc_t *o, con
             uint32_t pre = old + (uint32_t)before;
             o->phase = (uint32_t)after;
             c = wave_value(w, o->phase) + o->nxt; o->nxt = 0.f;
+            if (inv == 0.f && inc) inv = 1.f / fabsf((float)inc);
             pb_events(o, w, old, before, inv, fa, &c);
 
             /* A hard-sync reset is not an ordinary band-limited edge.
@@ -650,6 +652,12 @@ static inline __attribute__((always_inline)) float osc_tick(fm1anx_osc_t *o, con
     }
     o->phase += (uint32_t)inc;
     c = wave_value(w, o->phase) + o->nxt; o->nxt = 0.f;
+    /* All waves have one wrap edge and at most one extra edge.
+     * With FM defer the reciprocal until an edge actually needs it. */
+    if (inc > 0 && o->phase >= old &&
+        (w->n == 1 || w->pos[1] - old - 1u >= (uint32_t)inc))
+        return pb_out(o, c);
+    if (inv == 0.f && inc) inv = 1.f / fabsf((float)inc);
     pb_events(o, w, old, inc, inv, 0.f, &c);
     return pb_out(o, c);
 }
@@ -732,13 +740,15 @@ static inline __attribute__((always_inline)) void osc_pair(const pair_p_t *p, fm
     if (p->ed2.sw > 0.f) s2 += (voice_sine(ph2 + p->ed2.ph) * p->ed2.sg - s2) * p->ed2.sw;
     /* FM modulator (source 2): VCO2, VCO1 (self), VCO1 sub-octave, or a slow source. Oscillator modulators are
      * unipolar (0..1) on the AN1x: FM depth also raises the carrier pitch (recorded: 264 -> 538 Hz over a sweep) */
-    float fmod;
-    switch (p->fm_src2) {
+    /* The sub oscillator must keep phase even at zero depth. */
+    if (p->fm_src2 == 2) *subph += wrap_distance(p->sub_inc);
+    float fmod = 0.f;
+    if (p->fm_k != 0.f) switch (p->fm_src2) {
     case 0:  fmod = fm_control(o2->last, p->fm_norm); break;
     case 1:  /* Model the self-FM feedback filter with two delayed samples.
               * Unity at DC and a zero at Nyquist. No filtering of VCO2. */
         fmod = fm_control(0.5f * (o1->last + o1->prior), p->fm_norm); break;
-    case 2:  *subph += wrap_distance(p->sub_inc); fmod = (*subph & 0x80000000u) ? 0.f : 1.f; break;
+    case 2:  fmod = (*subph & 0x80000000u) ? 0.f : 1.f; break;
     default: fmod = p->fm_slow; break;
     }
     /* VCO1: linear FM on the integer phase increment (can go through zero) */
@@ -753,7 +763,7 @@ static inline __attribute__((always_inline)) void osc_pair(const pair_p_t *p, fm
         }
         if (p->fm_to_master) im = (int32_t)clampf((float)p->incm + d, 1.f, 1932735283.f);
     }
-    float in1 = i1 == p->inc1 ? p->inv1 : (i1 ? 1.f / fabsf((float)i1) : 0.f);   /* FM moves the increment */
+    float in1 = i1 == p->inc1 ? p->inv1 : 0.f;   /* FM moves the increment */
     float s1 = wide != 0.f ? overrate_tick(o1, &p->w1, wide, p->sync ? im : 0) : osc_tick(o1, &p->w1, i1, in1, p->sync ? im : 0);
     if (p->ed1.lp < 1.f) { o1->lp += (s1 - o1->lp) * p->ed1.lp; o1->lp2 += (o1->lp - o1->lp2) * p->ed1.lp; s1 = o1->lp2; }
     s1 *= p->ed1.g;
@@ -1466,7 +1476,7 @@ static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *li
         float fm_amt = bp->fm_depth * (bp->fm_src1 == 0 ? 1.f : mod_src(bp->fm_src1, peg, fegl, l1v, l2, l2p, l2f));
         float fm_slow = bp->fm_src2 >= 3 ? mod_src(bp->fm_src2 - 2, peg, fegl, l1v, l2, l2p, l2f) : 0.f;   /* PEG/FEG/LFO1/LFO2 */
         edge_t ed1 = edge_setup(&bp->v1, f1 * sync_mul, sr), ed2 = edge_setup(&bp->v2, f2, sr);
-        float hpf_g = bp->hpf_hz > 0.f ? 1.f - expf(-2.f * PI_F * bp->hpf_hz * isr) : 0.f;
+        float hpf_g = bp->hpf_g;
 
         /* filter cutoff for this block */
         float velf = 1.f + bp->feg_vel * (vel - 1.f) * (bp->feg_vel > 0 ? 1.f : -1.f);

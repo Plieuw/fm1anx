@@ -336,6 +336,30 @@ static void advance_frames(int frames)
     }
 }
 
+static void recall_release(void)
+{
+    base_patch();
+    P.common[0x0C] = FM1ANX_LAYER_DUAL;
+    setup();
+    fm1anx_perf_note_on(&PF, 60, 100);
+    advance_frames(512);
+    CHECK(active_voices() == 2, "dual voices before recall");
+    fm1anx_perf_refresh(&PF);
+    CHECK(active_voices() == 2, "live edits retain voices");
+    an1x_voice_t next = P;
+    next.common[0x0C] = FM1ANX_LAYER_SINGLE;
+    fm1anx_perf_set_patch(&PF, &next);
+    fm1anx_perf_note_on(&PF, 64, 100);
+    advance_frames(FM1ANX_BLOCK);
+    int busy = 0;
+    for (int i = 0; i < E.nvoices; ++i) busy += E.voice[i].aeg.stage != 0;
+    CHECK(busy == 1 && active_voices() == 1, "only new allocation survives recall");
+    fm1anx_perf_set_patch(&PF, &P);
+    advance_frames(FM1ANX_BLOCK);
+    for (int i = 0; i < E.nvoices; ++i)
+        CHECK(!E.voice[i].aeg.stage, "old voice still rendering after recall");
+}
+
 static void auto_clock(void)
 {
     base_patch();
@@ -532,6 +556,7 @@ int main(void)
     home_and_patterns();
     independent_levels();
     test_banks();
+    recall_release();
     auto_clock();
     pattern_clock();
     detuned_phase();
