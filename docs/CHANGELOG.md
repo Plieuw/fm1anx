@@ -10,6 +10,15 @@ De notities van 2.0 tot 2.5.10, eerder in losse bestanden. Nieuwste onderaan. Me
 
 
 
+
+## 2.5.19 — niveaus tussen de effectblokken
+
+Per meetpunt van de effectketen (ingang, variation, EQ, delay, reverb, som, uitgang) gemeten over alle 128 fabriekspresets.
+
+- Distortion, OverDrive en AmpSim hadden een vaste uitgangsdeling (×0,18), afgesteld op een verzadigd signaal. Bij weinig drive zakte het effect daardoor 16 tot 17 dB weg (Acid 1, Acid 3). Nu wordt de uitgang per drive-stand gecorrigeerd met de RMS van de clipper. Daardoor klinkt elke drive even luid als drive 50, en Hardcore (drive 50) blijft gelijk. Acid 1 −16,2 → −7,5 dB, Acid 3 −17,4 → −8,5 dB. Bij hete ingangen blijft er verschil over, omdat een verzadigde distortion een vast plafond heeft.
+- Compressor: de vaste make-up vanaf de drempel gaf tot +14 dB (Industrial) en pieken tot 2,85 (Sub Sub; in de som 8,2). Nu brengt een trage niveaumatch (~0,3 s) het gemiddelde terug naar dat van de ingang, maal Output Level. Industrial +14,3 → 0,0 dB; piek in de som bij Sub Sub 8,2 → 2,4 (de rest is zijn eigen EQ, +10 dB laag).
+- Ongewijzigd en in orde: chorus, symphonic en rotary verliezen ~3 dB door de lineaire dry/wet (past bij de demo's). Delay-return gemiddeld −10 dB onder dry, reverb −16 dB. Alleen TekkLine raakt de 16-bit reverblijnen af en toe (273 keer); dat clippen hoort bij vaste-kommageheugen zoals in 1997.
+
 ## 2.5.18 — nagekeken tegen de ROM (1.04)
 
 - tools/check_rom104.py slaagt ongewijzigd: coarse, fine, sync, EG, cutoff, VCA en HPF exact; sinus, octaaf en LFO binnen 1–2 LSB.

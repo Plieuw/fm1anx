@@ -63,6 +63,7 @@ typedef struct {
     float bpm;                             /* the voice tempo (tempo delay) */
     float v_ex_drv, v_ex_norm;             /* exciter: harmonics drive, its level trim */
     float v_makeup, wet_dc[2][2];    /* compressor make-up, DC cut (AC coupling) after nonlinear types */
+    float v_dcomp, v_dcomp_g, comp_in, comp_out, v_cmk;   /* distortion level by drive; compressor level match */
     /* eq */
     fx_biquad_t eq[2][3];
     /* delay */

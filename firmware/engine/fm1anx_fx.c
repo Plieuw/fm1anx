@@ -352,6 +352,29 @@ static inline float xg_clip(float x, float edge)
 }
 
 float fm1anx_dist_trim = 0.18f;              /* distortion output vs the dry level (calibration) */
+/* The distortions keep their level over the drive: the output is scaled by the clipper's rms at drive 50 over its
+ * rms at this drive (a 0.5 sine), so a barely driven one isn't 17 dB under a driven one (0.18 is set where it
+ * saturates; Acid 1 / 3 sat there at -16 / -17 dB). Drive 50 is unchanged. */
+static float clip_rms(float g, float edge, int od)
+{
+    float e = 0.f;
+    for (int k = 0; k < 32; k++) {
+        float x = 0.5f * sinf(PI_F * (float)k / 16.f);
+        if (od) x += 0.08f * x * x;
+        float y = xg_clip(g * x, edge); e += y * y;
+    }
+    return sqrtf(e * (1.f / 32.f));
+}
+static void dist_level(fm1anx_fx_t *fx)
+{
+    int t = fx->s.var_type;
+    if (t != FX_VAR_DIST && t != FX_VAR_OVERDRIVE && t != FX_VAR_AMPSIM) { fx->v_dcomp = 1.f; return; }
+    if (fx->v_dcomp_g == fx->v_drive && fx->v_dcomp > 0.f) return;
+    int od = t == FX_VAR_OVERDRIVE;
+    float gref = od ? 7.f : 21.f;                                  /* drive 50 */
+    fx->v_dcomp = clip_rms(gref, fx->v_edge, od) / fmaxf(clip_rms(fx->v_drive, fx->v_edge, od), 1e-6f);
+    fx->v_dcomp_g = fx->v_drive;
+}
 /* Keep this shared stereo helper in the same RAM section as fx_loop.
  * A direct PI32V2 call from the loop cannot reach flash. */
 FM1ANX_HOT static float dist_block(fm1anx_fx_t *fx, float x, int ch)
@@ -362,7 +385,7 @@ FM1ANX_HOT static float dist_block(fm1anx_fx_t *fx, float x, int ch)
     float y = xg_clip(fx->v_drive * x, fx->v_edge);
     fx->dist_lp[ch] += (y - fx->dist_lp[ch]) * fx->v_lpf_k;
     y = bq_run(&fx->v_deq[ch][1], bq_run(&fx->v_deq[ch][0], fx->dist_lp[ch]));
-    return y * fx->v_out;
+    return y * fx->v_out * fx->v_dcomp;
 }
 
 static void var_process(fm1anx_fx_t *fx, float xl, float xr, float *ol, float *or_, float u)
@@ -479,7 +502,13 @@ static void var_process(fm1anx_fx_t *fx, float xl, float xr, float *ol, float *o
         float g = 1.f;
         if (fx->env > fx->v_thr) g = powf(fx->env / fx->v_thr, 1.f / fx->v_ratio - 1.f);
         fx->comp_gain += (g - fx->comp_gain) * 0.01f;
-        float y = x * fx->comp_gain * fx->v_makeup * fx->v_out;
+        /* make-up: the average level of the input (~0.3 s), not a fixed boost from the threshold (Industrial
+         * went +14 dB, Sub Sub peaked at 2.85): it evens the dynamics and leaves the level to Output Level */
+        float c = x * fx->comp_gain;
+        fx->comp_in += (x * x - fx->comp_in) * fx->v_cmk; fx->comp_out += (c * c - fx->comp_out) * fx->v_cmk;
+        float mk = fx->comp_out > 1e-12f ? sqrtf(fx->comp_in / fx->comp_out) : 1.f;
+        mk = mk < 1.f ? 1.f : mk > 8.f ? 8.f : mk;
+        float y = c * mk * fx->v_out;
         if (t == FX_VAR_COMP_DIST) y = dist_block(fx, y, 0);
         l = r = y;
         break; }
@@ -534,7 +563,7 @@ static void var_apply(fm1anx_fx_t *fx)
     fx->v_depth = clampf(p[1] / 100.f, 0.f, 1.27f);
     fx->v_fb = 0.f; fx->v_dly = 0.f; fx->v_offset = 0.f; fx->v_eq_on = 0; fx->v_amp = 0;
     fx->v_stages = 8; fx->v_mix = 0.f; fx->v_semis = 0.f; fx->v_pratio = 1.f; fx->v_q = 1.f;
-    fx->v_drive = 1.f; fx->v_edge = 0.6f; fx->v_out = 1.f;
+    fx->v_drive = 1.f; fx->v_edge = 0.6f; fx->v_out = 1.f; fx->v_dcomp = 1.f; fx->v_dcomp_g = -1.f;
     fx->v_hpf_k = 1.f - expf(-2.f * PI_F * 90.f / sr);
     fx->v_lpf_k = 1.f; fx->v_makeup = 1.f;
     for (int ch = 0; ch < 2; ch++) bq_set(&fx->v_deq[ch][0], 1, 1000.f, 0.f, 0.707f, sr);                  /* flat until a type sets it */
@@ -599,6 +628,7 @@ static void var_apply(fm1anx_fx_t *fx)
         fx->v_ratio = ratio[p[3] & 7];
         fx->v_out = clampf((p[4] ? p[4] : 100) / 100.f, 0.f, 1.27f);
         fx->v_makeup = powf(0.5f / fx->v_thr, 1.f - 1.f / fx->v_ratio);
+        fx->v_cmk = 1.f - expf(-1.f / (0.3f * sr));
         if (t == FX_VAR_COMP_DIST) { fx->v_drive = 8.f; fx->v_lpf_k = 1.f - expf(-2.f * PI_F * 5000.f / sr); fx->v_out *= 0.5f; }
         break; }
     case FX_VAR_WAH: case FX_VAR_WAH_DIST:
@@ -709,6 +739,7 @@ void fm1anx_fx_apply(fm1anx_fx_t *fx)
     fx->k_rev_lg = 1.f - expf(-2.f * PI_F * clampf(s->rev_lpf_hz, 20.f, 0.45f * sr) / sr);
     for (int b = 0; b < 3; b++) fx->eq_on[b] = s->eq_g[b] > 0.05f || s->eq_g[b] < -0.05f;
     var_apply(fx);
+    dist_level(fx);
 }
 
 /* Common Vari Param for factory Assign routes. Only change the live
@@ -721,6 +752,7 @@ void fm1anx_fx_variation_control(fm1anx_fx_t *fx, float raw)
         fx->v_rate = k_xg_lfo[index];
     } else if (t >= FX_VAR_DIST && t <= FX_VAR_AMPSIM) {
         fx->v_drive = 1.f + clampf(raw * 0.01f, 0.f, 1.f) * (t == FX_VAR_OVERDRIVE ? 12.f : 40.f);
+        dist_level(fx);
     }
 }
 
