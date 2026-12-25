@@ -1,4 +1,4 @@
-# AN1x ROM 1.04 vergeleken met FM1ANX 2.5.5
+# AN1x ROM 1.04 vergeleken met FM1ANX
 
 Nulmeting op [68b8410](https://github.com/Plieuw/fm1anx/tree/68b84100ea8d4d2c24f938726a46017e0ce16a64). De eerste prioriteit is de overdracht van H8 naar VOP3. De FM1 reconstrueert de geteste gehele pitch-, EG- en cutoffwoorden en de VCA-mantisse exact. De tijdstap, busniveaus en signaalbewerking achter die woorden zijn nog open. Daarom blijft de luisterversie bij deze vergelijking ongewijzigd.
 
@@ -48,7 +48,7 @@ Voor de LFO vergelijken we tabelindex 4 × (stand − 1) na delen door drie, afr
 | P0 – filter | Cutoff 0x04EDA6, resonantie 0x04F8A8 en 0x04F8F6, tabellen 0x0CAA42 en 0x0CE244. De FM1 gebruikt cut_hz en mengt 35% van de H8-curve bij. | Volg beide resonantietabellen per filtertype. Test Hi Q Reso met stilte, kleine impuls en zacht continu ingangssignaal. Meet uitsterftijd en frequentie apart. |
 | P1 – tijd | EG 0x0522E8 en 0x05385A, LFO 0x043B70. vop_seconds en segment_seconds bevatten tijdsaannames. | Bepaal de tijd tussen updates, test EG op 0, 32, 64, 96, 127 en LFO rond 36…38. Meet Free EG tegen SEQ over meerdere omlopen. |
 | P1 – FM en sync | 0x0477F4, 0x046D9A, Edge 0x048EC2 en 0x048EE8. fm_index schaalt het getekende kwadraat naar een piek van 4. osc_pair en overrate_tick modelleren fase en reset. | Traceer bron, draaggolf, resetmoment en afronding. Vergelijk Ice Pad en Stabba op vaste C-toetsen vóór FX. Meet zweving en teruggevouwen zijbanden zonder extra ruis toe te voegen. |
-| P2 – effecten en uitgang | [Performance](../firmware/engine/fm1anx_perf.c) past bij onafhankelijke Dual-ontvangst factor 0,5 toe. De [FX-code](../firmware/engine/fm1anx_fx.c) is een eigen model. | Zoek de DSP3-schrijfroute apart. Vergelijk bypass, dry en wet bij gelijke ingang voor We All Die en Chemtrails Acid. Bewaar fm1anx_perf_dac als laatste stap. |
+| P2 – effecten en uitgang | [Performance](../firmware/engine/fm1anx_perf.c) past bij onafhankelijke Dual-ontvangst factor 0,5 toe. De [FX-code](../firmware/engine/fm1anx_fx.c) is een eigen model; de effecten zitten niet op de VOP3 (zie de correctie onderaan). | Zoek de effectchip en zijn schrijfroute apart. Vergelijk bypass, dry en wet bij gelijke ingang voor We All Die en Chemtrails Acid. Bewaar fm1anx_perf_dac als laatste stap. |
 
 Dit zijn geplande luister- en hardwarecontroles. De tabel hierboven bevat uitsluitend hostmetingen. HOME, MIDI-toewijzingen en de keuze om ARP/SEQ zonder extra toetsnoot te spelen blijven afzonderlijke bedieningskeuzes.
 
@@ -83,4 +83,10 @@ Bevindingen in het hoofdprogramma (bytes 0-1 als 16-bits constante, Q15):
 - Een tweede blok (stappen 357–438) gebruikt vijf keer 0.9688, −0.5, −0.7659 en −1.0, met periodes van 7 tot 17 stappen. Een vijftrapsstructuur; de rol is nog open.
 - Bytes 5 en 11 lopen per herhaling op. Dat zijn adres- of registervelden. Byte 2 is altijd 0.
 
-Gevolg: het hoofdprogramma lijkt het effectprogramma te zijn. De oscillatoren en het filter van de stemmen zitten dan in de vaste hardware van de toonchip; hun signaalbewerking staat niet als code in deze ROM. Zonder de instructieset van de chip blijft een volledige decodering speculatief. Wat direct toetsbaar is: de H8-tabellen (zie hierboven) en de constanten van het effectprogramma, zodra de toewijzing per stap bekend is.
+**Correctie (25-12, na musicastudio/VOP3).** De conclusie hieronder was fout. De toonchip van de AN1x is een YSS236 "VOP3", en het programma van 512 stappen is het **klankprogramma**, niet het effectprogramma. Eén VOP3 rekent vijf stemmen; de tien vondsten van 0.44 en 0.42 in twee groepen van vijf zijn per-stemconstanten, geen diffusers. De chip hangt in de AN1x aan een mask-ROM met tabellen (sinus, pow2, decay, soft-clippers) in plaats van delaygeheugen, dus de effecten draaien op een andere chip. Gebruikte bronnen, alleen als referentie (niets daarvan staat in deze repo):
+
+- [musicastudio/VOP3](https://github.com/musicastudio/VOP3): instructieset (`docs/vop3_isa.md`), het AN1x-klankprogramma gedisassembleerd met parameternamen (`docs/vop3_disasm/an1x_voice.txt`), de koppeling scèneparameter → H8-handler → VOP3-stappen (`docs/an1x_param_map.md`, tabel 0x0CFCEC, 0x22 bytes per veld) en de mask-ROM (`docs/vop3_an_ram.md`).
+- De stemmenmixer staat per stem in stap 0x146–0x15E: feedback `k·r[5c]` (handler 0x04B4BA), dan ring, VCO1, VCO2 en ruis, elk met een eigen constante (0x04ABA0). Feedback en de VCO-niveaus delen dus één schaal; de FM1-deling door 19000 is daarmee te vervangen zodra de woorden van beide handlers uit de ROM zijn gerekend.
+- Edge schrijft per stem naar de stappen 0x09A/0x0AC/0x0B9/0x0C6/0x0D3 (VCO1) en 0x105/0x111/0x113/0x123/0x124 (VCO2), cutoff naar 0x165/0x16D/0x174/0x17C/0x185.
+
+De effecten (Hall1 … Basement, Chorus … AmpSim) horen bij dezelfde XG-familie als de FS1R-effecten (VOP3-2), waarvan de repo de parameterkoppeling documenteert. De FM1-mapping van nagalmtijd, filterfrequentie-index, high damp en feedbackniveau komt daarmee overeen.
