@@ -43,6 +43,7 @@ def main(site):
             s = s[:pos] + """<section style="border:1px solid currentColor;border-radius:12px;padding:1em;margin:1em 0">
 <h2 style="margin-top:0">Voltwerk 128</h2>
 <p>Rave · Techno · Hardcore · Psy · Goa · Trance · Electro · Kraftwerk</p>
+<p>45 step-sequencer patterns (hold a key: it transposes), 6 arpeggios, FM, sync and all 14 variation effects.</p>
 <p>Choose Install, then Add Voltwerk 128. Already running FM1ANX? Load the bank directly over USB.</p>
 <p><strong>Back up first.</strong> Select a bank A voice. Replaces A001–A128. Keep bank A selected.</p>
 <button type="button" class="plain" id="voltbank">Install presets only</button>

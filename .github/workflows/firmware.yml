@@ -78,7 +78,7 @@ jobs:
         run: |
           base/.venv/bin/python base/tools/make_site.py app "app/build/fm1anx-$V.fwsc" "$V" site
           cp app/site/Voltwerk128.syx site/install/
-          echo 'd56a90016b01dbe95d6c2a36c26dfee24678fe4087f8180294d2ba5093867038  site/install/Voltwerk128.syx' | sha256sum -c -
+          echo 'ca2dcfb4303662d32691a6ade297a9f5a0fe3bb393fd736a0ea8ef92b6724114  site/install/Voltwerk128.syx' | sha256sum -c -
           python3 tools/patch_installer.py site
           sed -i "s/@DSPVERSION@/$VERSION_BASE/g" site/install/index.html
           grep -Fq 'id="voltbank"' site/install/index.html

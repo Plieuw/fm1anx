@@ -12,6 +12,21 @@ De notities van 2.0 tot 2.5.10, eerder in losse bestanden. Nieuwste onderaan. Me
 
 
 
+
+## 2.5.21 — Voltwerk 128 uitgewerkt
+
+De presetbank is opnieuw uitgewerkt met tools/make_voltwerk.py. De basis is de eerste set (tools/voltwerk_base.syx: namen, oscillatoren, filters, envelopes). Het script werkt elke stem uit naar thema (acht blokken van 16) en rol.
+
+- SEQ: 45 stemmen spelen nu de stepsequencer (eerst geen). Een ingedrukte toets transponeert het patroon.
+  - Patronen per thema: 303-lijnen met accenten en slides, offbeat-techno, gabber-stabs, tritonus-industrial, rollende psy-bassen, trance-plucks, chip-arpeggio's op 1/32 en een Autobahn-ostinato.
+  - Elk patroon heeft een CC-lane (cutoff, FM-diepte, sync-pitch, edge of resonantie), een eigen tempo per thema en soms swing. Zes stemmen houden de arpeggiator.
+- FM: in ~70 stemmen (was 33).
+  - Algoritme, diepte (beide richtingen), modulatie van de diepte (PEG/FEG/LFO), modulator (VCO2, VCO1 of sub) en soms een ratio via VCO2.
+  - Scene 2 heeft een andere diepte, zodat de SCENE-knop door de FM veegt.
+- Sync: in ~60 stemmen (was 16), met een bron voor de sync-diepte. In scene 2 ligt de sync hoger.
+- Effecten: alle 14 variatietypes uit de menu's (was 5), de delaytypes (tempo, echo, cross, gate, reverse, ER) en de 12 reverbtypes, verdeeld per rol.
+- Categorie per stem. Niveau: elke stem gelijkgetrokken op de gemeten VCA-curve (~0,375 dB per stap), met build/bank_levels. Alle stemmen liggen nu binnen 5 dB van elkaar (was 24 dB).
+
 ## 2.5.20 — release
 
 - Schermvoet opgeschoond: de meters per DSP-blok, de stemmenteller en de CPU/dropout-weergave zijn eruit. Wat overblijft: octaaf, tempo of de gevolgde klok, ARP/SEQ en één brede uitgangsmeter.
