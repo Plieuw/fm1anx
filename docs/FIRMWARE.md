@@ -184,6 +184,8 @@ fine; from a computer, leave ~50 ms between voices.
   16 kHz).
 - DAC + output stage on the final mix, fitted to the AN1x's own output (noise 127 recorded, flat to ~8 kHz, -1.2 dB
   at 12, -2.4 at 15, -4.3 at 18, -7.4 at 20, -10 at 21 kHz): a pole (k 0.8436 at 44.1 kHz) and a biquad low pass
-  (21.2 kHz, Q 0.3), within 0.7 dB; a 6 Hz coupling high pass; ~-98 dBFS converter hiss.
+  (21.2 kHz, Q 0.3), within 0.7 dB; a 6 Hz coupling high pass; ~-98 dBFS converter hiss. From 2.5.15 in the
+  hardware's order: an 18-bit DAC (rounded to 2^17 steps a side, held at full scale), the two uPC4570 stages
+  (pole, biquad), the NJM4556 driver (unity buffer, coupling, hiss).
 - Aural Exciter as the Aphex it is licensed from: side chain HPF 12 dB/oct at P1, a harmonics generator (nearly
   linear when quiet, 3rd + 2nd harmonics as the level rises; P2 drive), HPF again, mixed in low under the dry (P3).

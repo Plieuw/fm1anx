@@ -1000,7 +1000,20 @@ static void fx_post(void *ctx)
 #define FM1ANX_DAC 1
 #endif
 #if FM1ANX_DAC
-/* the DAC + output stage on the final mix */
+/* The AN1x output stage on the final mix, in signal order:
+ *  1. DAC, 18 bits (as the CS1x and MU-series of the time): each sample rounded to 2^17 steps a side and held at
+ *     digital full scale. The quantisation sits ~108 dB down; it is heard only in the last bits of fades and tails.
+ *  2. Two uPC4570 dual op-amps, two stages a channel: the reconstruction pole (fitted at 44.1 kHz) and the
+ *     second-order low-pass (21.2 kHz, Q 0.3) behind it.
+ *  3. NJM4556 line / headphone driver: a unity buffer with the AC coupling (6 Hz high-pass) and the analogue hiss
+ *     floor (~ -93 dB). With the DAC holding full scale it never nears its rails, so it adds no shaping. */
+#define DAC18 131072.f                                 /* 2^17: steps a side */
+static inline float dac18(float x)
+{
+    float v = x * DAC18;
+    v = v > DAC18 - 1.f ? DAC18 - 1.f : v < -DAC18 ? -DAC18 : v;
+    return (float)(int32_t)(v + (v >= 0.f ? 0.5f : -0.5f)) * (1.f / DAC18);
+}
 static void dac_out(fm1anx_perf_t *pf, float *outl, float *outr, int m)
 {
     /* both channels in one pass, the state in registers; one random step gives both channels' hiss (16 bits each) */
@@ -1013,7 +1026,7 @@ static void dac_out(fm1anx_perf_t *pf, float *outl, float *outr, int m)
     for (int i = 0; i < m; i++) {
         r = r * 1664525u + 1013904223u;
         float hl = (float)(int16_t)(r >> 16) * (2.2e-5f / 32768.f), hr = (float)(int16_t)(r >> 8) * (2.2e-5f / 32768.f);
-        lpl += (outl[i] - lpl) * k; lpr += (outr[i] - lpr) * k;
+        lpl += (dac18(outl[i]) - lpl) * k; lpr += (dac18(outr[i]) - lpr) * k;
         float yl = b0 * (lpl + 2.f * l0 + l1) - a1 * l2 - a2 * l3;
         float yr = b0 * (lpr + 2.f * r0 + r1) - a1 * r2 - a2 * r3;
         l1 = l0; l0 = lpl; l3 = l2; l2 = yl;

@@ -6,6 +6,15 @@ De notities van 2.0 tot 2.5.10, eerder in losse bestanden. Nieuwste onderaan. Me
 
 
 
+
+## 2.5.15 — uitgangstrap als de AN1x-hardware
+
+De uitgangstrap volgt nu de hardware van de AN1x, in signaalvolgorde:
+
+1. **DAC, 18 bit:** elke sample wordt afgerond op 2^17 stappen per kant en begrensd op digitaal vol. Dat zit ~108 dB onder vol, dus je hoort het alleen in de laatste bits van fades en staarten. Dit is nieuw.
+2. **Twee uPC4570's, twee trappen per kanaal:** de reconstructiepool en het tweede-orde laagdoorlaatfilter (21,2 kHz, Q 0,3). Ongewijzigd; gefit op de opname van de AN1x zelf (ruis 127): −1,2 dB bij 12 kHz, −10 dB bij 21 kHz.
+3. **NJM4556-driver:** een buffer met de koppelcondensator (6 Hz) en de analoge ruisvloer. Omdat de DAC op vol begrenst, komt de driver niet aan zijn rails en vormt hij het signaal niet.
+
 ## 2.5.14 — portamento en mixer volgens de ROM
 
 - Portamento (ROM 0x04D2DC): de AN1x begrenst de tijd op 8…126 en halveert hem voor de chip. Daardoor glijdt hij in 60 stappen en klinkt alles onder 8 als 8. Tijd 0 met de Porta-schakelaar aan geeft nu de kortste glijding (3 ms) in plaats van geen. Curve: exponentieel in toonhoogte, met een vaste tijd per glijding ongeacht het interval; dat blijft zo.
