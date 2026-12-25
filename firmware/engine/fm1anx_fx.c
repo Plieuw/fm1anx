@@ -280,13 +280,14 @@ static void dly_process(fm1anx_fx_t *fx, float il, float ir, float *ol, float *o
         *ol = t; *or_ = ln_tap(L, fx->dly_tap[1]);
         break; }
     default: {                                        /* ER1, ER2, gate, reverse gate: tap patterns */
-        ln_write(L, 0.5f * (il + ir));
+        float in = 0.5f * (il + ir) + fx->er_fb * fx->er_last;
+        ln_write(L, DAMP(0, in));
         float l = 0, r = 0;
-        for (int i = 0; i < 12; i++) {
-            float g = s->dly_type == FX_DLY_REVERSE ? 0.2f + 0.07f * i : 1.f - 0.07f * i;
-            float v = ln_tap(L, fx->dly_tap[i]) * g * 0.35f;
-            if (i & 1) r += v; else l += v;
+        for (int i = 0; i < fx->er_n; i++) {
+            float v = ln_tap(L, fx->dly_tap[i]);
+            l += v * fx->er_gl[i]; r += v * fx->er_gr[i];
         }
+        fx->er_last = fm1anx_dsp_sat(0.5f * (l + r));
         *ol = l; *or_ = r;
         break; }
     }
@@ -441,14 +442,21 @@ static void var_process(fm1anx_fx_t *fx, float xl, float xr, float *ol, float *o
         l = tl * (1.f + am * c0); r = tr * (1.f - am * c0);
         break; }
     case FX_VAR_PITCH: {
-        /* pitch change: two taps with triangular crossfade (P1 pitch) */
-        float ratio = fx->v_pratio, win = 0.03f * sr;      /* exp2(semis / 12), set with the effect */
-        fx->pitch_ph += (1.f - ratio) / win; fx->pitch_ph -= floorf(fx->pitch_ph);
-        ln_write(&fx->var_l, x);
-        float p2 = fx->pitch_ph + 0.5f; p2 -= floorf(p2);
-        float a = ln_readf(&fx->var_l, 2.f + fx->pitch_ph * win), b = ln_readf(&fx->var_l, 2.f + p2 * win);
-        float wa = 1.f - fabsf(2.f * fx->pitch_ph - 1.f), wb = 1.f - fabsf(2.f * p2 - 1.f);
-        l = r = a * wa + b * wb;
+        /* pitch change: per side two taps with a triangular crossfade. P1 pitch, P2 initial delay, P3 / P4 fine
+         * (L / R, cents), P5 feedback of the shifted sound back into the line */
+        float win = 0.03f * sr, base = 2.f + fx->v_pdly;
+        ln_write(&fx->var_l, x + fx->v_pfb * fx->pitch_fb);
+        float *ph[2] = { &fx->pitch_ph, &fx->pitch_ph2 }, out[2];
+        float ratio[2] = { fx->v_pratio, fx->v_pratio2 };
+        for (int c = 0; c < 2; c++) {
+            float q = *ph[c] + (1.f - ratio[c]) / win; q -= floorf(q); *ph[c] = q;
+            float p2 = q + 0.5f; p2 -= floorf(p2);
+            float a = ln_readf(&fx->var_l, base + q * win), b = ln_readf(&fx->var_l, base + p2 * win);
+            float wa = 1.f - fabsf(2.f * q - 1.f), wb = 1.f - fabsf(2.f * p2 - 1.f);
+            out[c] = a * wa + b * wb;
+        }
+        l = out[0]; r = out[1];
+        fx->pitch_fb = fm1anx_dsp_sat(0.5f * (l + r));
         break; }
     case FX_VAR_EXCITER: {
         /* Aural Exciter (Aphex, licensed into Yamaha's XG effects): P1 HPF cutoff, P2 drive, P3 mix level.
@@ -556,10 +564,18 @@ static void var_apply(fm1anx_fx_t *fx)
         fx->v_hpf_k = p[2] ? 1.f - expf(-2.f * PI_F * clampf(xg_freq(p[2]), 20.f, 8000.f) / sr) : 0.f;
         fx->v_lpf_k = (p[3] && p[3] < 60) ? 1.f - expf(-2.f * PI_F * clampf(xg_freq(p[3]), 1000.f, 18000.f) / sr) : 1.f;
         break;
-    case FX_VAR_PITCH:
-        fx->v_semis = (float)((int)(p[0] & 0x7F) - 24);                    /* estimate */
-        fx->v_pratio = exp2f(fx->v_semis / 12.f);
-        break;
+    case FX_VAR_PITCH: {
+        /* Data List: Pitch 0..48 (-24..+24), Init Delay 0..127, Fine 1 / 2 14..114 (-50..+50 cents, L / R),
+         * FB Level 29..227 (-99..+99). The delay step (0.5 ms) is an estimate. */
+        fx->v_semis = (float)((int)(p[0] & 0x7F) - 24);
+        float f1 = (float)(p[2] ? (int)p[2] - 64 : 0), f2 = (float)(p[3] ? (int)p[3] - 64 : 0);
+        f1 = clampf(f1, -50.f, 50.f); f2 = clampf(f2, -50.f, 50.f);
+        fx->v_pratio = exp2f((fx->v_semis + f1 * 0.01f) / 12.f);
+        fx->v_pratio2 = exp2f((fx->v_semis + f2 * 0.01f) / 12.f);
+        fx->v_pdly = clampf((float)(p[1] & 0x7F) * 0.0005f * sr, 0.f, (float)FM1ANX_FX_VAR_LEN - 0.04f * sr);
+        fx->v_pfb = p[4] ? clampf((float)((int)p[4] - 128) / 99.f, -0.99f, 0.99f) * 0.9f : 0.f;
+        if (f1 == f2) fx->pitch_ph2 = fx->pitch_ph;                       /* the same voice twice: keep them together */
+        break; }
     case FX_VAR_EXCITER:
         {
             float fc = clampf(xg_freq(p[0]), 500.f, 16000.f);
@@ -638,12 +654,26 @@ void fm1anx_fx_apply(fm1anx_fx_t *fx)
         fx->dly_tap[0] = (uint32_t)msamp(fx, s->dly_ms[0]);
         fx->dly_tap[2] = (uint32_t)msamp(fx, s->dly_ms[2]);
     } else {
+        /* XG early reflections: ER / gate / reverse type, room size, diffusion, initial delay, feedback, density,
+         * high damp (Data List). Tap times from two prime patterns, scaled by the room; the type picks the
+         * pattern and its spread. Values are estimates of the XG set; Room 19, Diffusion 5 match the old fixed taps. */
         static const float er1[12] = { 3, 7, 11, 13, 19, 23, 29, 31, 37, 43, 47, 53 };
         static const float er2[12] = { 5, 9, 15, 21, 27, 33, 41, 49, 57, 65, 73, 81 };
-        const float *tp = s->dly_type == FX_DLY_ER1 ? er1 : er2;
-        float span = s->dly_type >= FX_DLY_GATE ? 3.f : 1.f;
-        for (int i = 0; i < 12; ++i)
-            fx->dly_tap[i] = (uint32_t)msamp(fx, tp[i] * span);
+        static const float tscale[6] = { 1.f, 1.f, 0.75f, 0.75f, 1.4f, 1.4f };
+        int type = s->er_type < 0 ? 0 : s->er_type > 5 ? 5 : s->er_type;
+        int gate = s->dly_type >= FX_DLY_GATE, rev = s->dly_type == FX_DLY_REVERSE;
+        const float *tp = gate ? (type & 1 ? er1 : er2) : (s->dly_type == FX_DLY_ER1) != (type & 1) ? er1 : er2;
+        float span = exp2f((s->er_room - 19.f) / 14.f) * (gate ? (type & 1 ? 2.2f : 3.f) : tscale[type]);
+        fx->er_n = 6 + 2 * (s->er_density < 0 ? 0 : s->er_density > 3 ? 3 : s->er_density);
+        float side = 0.5f + 0.05f * clampf(s->er_diff, 0.f, 10.f);             /* 10: each tap hard to its side */
+        for (int i = 0; i < 12; ++i) {
+            fx->dly_tap[i] = (uint32_t)msamp(fx, s->er_init_ms + tp[i] * span);
+            int k = i * 12 / fx->er_n;                                          /* fewer taps: same decay curve */
+            float g = (rev ? 0.2f + 0.07f * (float)k : 1.f - 0.07f * (float)k) * 0.35f * 12.f / (float)fx->er_n;
+            float a = g * side * 2.f, b = g * (1.f - side) * 2.f;
+            fx->er_gl[i] = i & 1 ? b * 0.5f : a * 0.5f; fx->er_gr[i] = i & 1 ? a * 0.5f : b * 0.5f;
+        }
+        fx->er_fb = s->er_fb;
     }
     if (fx->rev_built_type != s->rev_type || fx->rev_built_sr != fx->rsr) rev_build(fx);
     const rev_type_t *t = &k_rev[s->rev_type];
@@ -706,6 +736,7 @@ void fm1anx_fx_init(fm1anx_fx_t *fx, float sample_rate)
     s->var_type = FX_VAR_CHORUS1; s->var_wet = 0.f;
     { static const uint8_t ch1[4] = { 6, 54, 77, 106 }; memcpy(s->var_p, ch1, 4); }   /* chorus-like default */
     s->eq_f[0] = 200.f; s->eq_f[1] = 2000.f; s->eq_f[2] = 8000.f; s->eq_q = 1.f;
+    s->er_room = 19.f; s->er_diff = 10.f; s->er_init_ms = 0.f; s->er_density = 3; s->er_type = 0;
     s->dly_type = FX_DLY_LCR; s->dly_ms[0] = 250.f; s->dly_ms[1] = 375.f; s->dly_ms[2] = 500.f; s->dly_ms[3] = 500.f;
     s->dly_damp = 0.3f; s->dly_clevel = 0.5f;
     s->rev_type = FX_REV_HALL1; s->rev_time = 2.f; s->rev_damp = 0.5f; s->rev_diffusion = 1.f;
@@ -775,6 +806,11 @@ void fm1anx_fx_from_patch(fm1anx_fx_t *fx, const an1x_voice_t *patch)
         s->dly_ms[0] = d[0] * 0.1f; s->dly_fb = lvl14(d[1]);
         s->dly_ms[2] = d[2] * 0.1f; s->dly_fb2 = lvl14(d[3]);
         break;
+    case FX_DLY_ER1: case FX_DLY_ER2: case FX_DLY_GATE: case FX_DLY_REVERSE:
+        /* type, room size 0-44, diffusion 0-10, initial delay 0-63 (ms, estimate), FB level, density 0-3, damp */
+        s->er_type = d[0]; s->er_room = (float)(d[1] > 44 ? 44 : d[1]); s->er_diff = (float)(d[2] > 10 ? 10 : d[2]);
+        s->er_init_ms = (float)(d[3] > 63 ? 63 : d[3]); s->er_fb = lvl14(d[4]); s->er_density = d[5] > 3 ? 3 : d[5];
+        break;
     case FX_DLY_TEMPO:                                    /* note value (on the voice tempo), FB level */
         s->dly_note = d[0] < 11 ? d[0] : 10;
         s->dly_ms[0] = tempo_ms(s->dly_note, fx->bpm); s->dly_fb = lvl14(d[1]);
@@ -783,7 +819,8 @@ void fm1anx_fx_from_patch(fm1anx_fx_t *fx, const an1x_voice_t *patch)
     }
     {   /* Legacy damping for other delay modes */
         int hd = s->dly_type == FX_DLY_TEMPO ? d[2]
-               : (s->dly_type == FX_DLY_ECHO || s->dly_type == FX_DLY_CROSS) ? d[4] : 0;
+               : (s->dly_type == FX_DLY_ECHO || s->dly_type == FX_DLY_CROSS) ? d[4]
+               : s->dly_type >= FX_DLY_ER1 ? d[6] : 0;
         if (hd >= 1 && hd <= 10) s->dly_damp = clampf(0.95f - (float)hd * 0.095f, 0.f, 0.9f);
     }
     /* reverb: type 0x40, return 0x41, then time, high damp, diffusion, init delay, Er:Rev, HPF, LPF */

@@ -302,7 +302,7 @@ typedef struct {
 /* --- edge: 1997-DSP style -------------------------------------------------------------
  * Owner's manual: higher values are harsher, "a value of 0 results in a sine wave".
  * Built as a DSP of the time would: a 2-pole lowpass that tracks the note (coefficient from a
- * 128-entry table), the fundamental kept at its level, and below edge 24 a crossfade into a sine
+ * 128-entry table), the fundamental kept at its level, and below edge ~34 a crossfade into a sine
  * from a 4096-position sine table, reaching a pure sine at 0. The darker the wave, the louder the
  * fundamental (+8.8 dB at the sine end, as on the instrument). */
 static float edge_kc[128], edge_gn[128], edge_sg[128], edge_sine_w[128];
@@ -310,6 +310,7 @@ static int16_t sine_rom[1025]; /* one quadrant + endpoint, generated locally */
 static uint32_t edge_ph[128];
 static int edge_ready;
 
+#define EDGE_KC_MIN 0.8f
 static void edge_init(void)
 {
     if (edge_ready) return;
@@ -336,6 +337,10 @@ static void edge_init(void)
             }
             kc = sqrtf(lo * hi);
         }
+        /* The 2-pole can't lose more than 24 dB at harmonic 4: below the floor it would sit at its search bound and
+         * boost the fundamental (and every onset transient) up to x401. Stop at kc 0.8 (x2.6) and carry the darker
+         * values on as the crossfade into the sine (below). */
+        if (kc < EDGE_KC_MIN) kc = EDGE_KC_MIN;
         edge_kc[v] = kc;
         /* fundamental gain vs r = 10^(db/20) (+8.8 dB towards the sine), linear interpolation */
         static const float rr[8] = { 0.f, 0.386f, 0.605f, 0.753f, 0.867f, 0.92f, 0.947f, 1.f };
@@ -346,10 +351,12 @@ static void edge_init(void)
         g *= trim;
         edge_sg[v] = 2.f / PI_F * g;                  /* sine level: a saw fundamental at this edge */
         edge_gn[v] = g * (1.f + (kc < 1e8f ? 1.f / (kc * kc) : 0.f));   /* + undo the 2-pole loss at f0 */
-        edge_sine_w[v] = v >= 24 ? 0.f : (24.f - (float)v) / 24.f;
     }
-    for (int v = 0; v < 128; v++) {               /* below 24 the filter stays at 24; the sine is phase-aligned */
-        if (v < 24) { edge_kc[v] = edge_kc[24]; edge_gn[v] = edge_gn[24]; }
+    int vth = 0;                                  /* the lowest edge the 2-pole reaches by itself */
+    while (vth < 127 && edge_kc[vth] <= EDGE_KC_MIN) vth++;
+    for (int v = 0; v < 128; v++) {               /* below it the filter stays there and fades into the sine */
+        edge_sine_w[v] = v >= vth ? 0.f : (float)(vth - v) / (float)vth;
+        if (v < vth) { edge_kc[v] = edge_kc[vth]; edge_gn[v] = edge_gn[vth]; edge_sg[v] = edge_sg[vth]; }
         float th = edge_kc[v] < 1e8f ? -2.f * atanf(1.f / edge_kc[v]) : 0.f;   /* 2-pole phase at f0 */
         edge_ph[v] = (uint32_t)(int32_t)(th / (2.f * PI_F) * 4294967296.f);
     }

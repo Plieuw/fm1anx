@@ -4,6 +4,14 @@ De notities van 2.0 tot 2.5.10, eerder in losse bestanden. Nieuwste onderaan. Me
 
 
 
+
+## 2.5.13 — Edge, DX E.Piano en effecten die niets deden
+
+- VCO Edge onder ~34: de 2-pole kon het gevraagde verlies niet halen en bleef op zijn zoekgrens staan (kc 0,05), wat de grondtoon en elke inzet ×401 versterkte: laag gerommel, DC en clippen (DX E.Piano, Loud, Condenser, 16+2.2/3, Garage, House, Pipes). Nu stopt het filter bij kc 0,8 en loopt het donkerder worden door als overvloeier naar de sinus. Edge ≥ 34 ongewijzigd; Edge 32 ligt dichter bij de opname (square, 0/32/64/127). DX E.Piano: laag <40 Hz −3 → −25 dB, piek 1,0 → 0,6.
+- AmpSim: het menu toonde zes Dist-parameters, de engine leest (Data List) Drive, Amp Type, LPF, Out Level. Labels en standaardwaarden rechtgezet; Out Level werkt.
+- Pitch Change: Init Delay, Fine 1 (L), Fine 2 (R) en FB Level deden niets en werken nu.
+- Delay EarlyRef1/2, Gate Rev, Rev Gate: alle zeven parameters (type, room size, diffusion, init delay, FB, density, high damp) werden genegeerd en werken nu.
+
 ## 2.5.12 — besturing per parametergroep (zoals de H8)
 
 - De afgeleide coëfficiënten (oscillatoren, filter, envelopes, LFO's, VCA) zijn in tien groepen verdeeld. Een bewogen byte rekent alleen de groep opnieuw die hem leest, net zoals de H8 per parameter omrekent.

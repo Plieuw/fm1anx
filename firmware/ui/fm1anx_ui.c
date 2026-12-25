@@ -265,7 +265,8 @@ static const fxp_t k_fx_var[14][6] = {
     /* Wah */       { { "Mod Freq", 0, 127, K_LFO }, { "Mod Depth", 0, 127, K_RAW }, { "Cutoff Ofs", 0, 127, K_RAW }, { "Resonance", 10, 120, K_Q }, FXN, FXN },
     /* Dist */      { { "Drive", 0, 127, K_PCT }, { "Mid Freq", 0, 60, K_FREQ }, { "Mid Gain", 52, 76, K_DB }, { "High Freq", 0, 60, K_FREQ }, { "High Gain", 52, 76, K_DB }, { "Out Level", 0, 127, K_PCT } },
     /* OverDrive */ { { "Drive", 0, 127, K_PCT }, { "Mid Freq", 0, 60, K_FREQ }, { "Mid Gain", 52, 76, K_DB }, { "High Freq", 0, 60, K_FREQ }, { "High Gain", 52, 76, K_DB }, { "Out Level", 0, 127, K_PCT } },
-    /* AmpSim */    { { "Drive", 0, 127, K_PCT }, { "Mid Freq", 0, 60, K_FREQ }, { "Mid Gain", 52, 76, K_DB }, { "High Freq", 0, 60, K_FREQ }, { "High Gain", 52, 76, K_DB }, { "Out Level", 0, 127, K_PCT } } };
+    /* AmpSim (Data List: Drive, AMP Type, LPF Cutoff, Output Level) */
+                    { { "Drive", 0, 127, K_PCT }, { "Amp Type", 0, 3, K_RAW }, { "LPF", 34, 60, K_FREQ }, { "Out Level", 0, 127, K_PCT }, FXN, FXN } };
 
 /* the parameter a Param slot of DELAY / VARI EF / DLY/REV 2 is for the effect chosen: 0 = none for this type */
 static int fx_param(const fm1anx_ui_t *ui, prm_t *out)
@@ -295,7 +296,7 @@ static const int16_t k_var_def[14][6] = {
     { 6, 54, 0, 77, 0, 0 }, { 8, 70, 0, 50, 0, 0 }, { 14, 60, 10, 158, 0, 0 }, { 12, 60, 100, 0, 0, 0 },
     { 20, 60, 50, 148, 0, 0 }, { 20, 127, 0, 0, 0, 0 }, { 40, 64, 0, 60, 0, 0 }, { 36, 0, 64, 64, 128, 0 },
     { 44, 50, 64, 0, 0, 0 }, { 2, 4, 24, 3, 100, 0 }, { 30, 80, 40, 30, 0, 0 },
-    { 60, 40, 64, 50, 64, 64 }, { 40, 40, 64, 50, 64, 64 }, { 50, 40, 64, 46, 64, 64 } };
+    { 60, 40, 64, 50, 64, 64 }, { 40, 40, 64, 50, 64, 64 }, { 50, 0, 60, 46, 0, 0 } };   /* AmpSim: as the old default sounded */
 static void fx_defaults(an1x_voice_t *v, int off, int t)
 {
     uint8_t *c = v->common;

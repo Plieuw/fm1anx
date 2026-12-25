@@ -41,6 +41,7 @@ typedef struct {
     uint8_t var_p[16];               /* variation parameters P1.. as stored by the AN1x (2-byte values, up to 255) */
     int   eq_on; float eq_f[3], eq_g[3], eq_q;
     int   dly_type; float dly_return, dly_ms[4], dly_fb, dly_fb2, dly_clevel, dly_damp; int dly_note;
+    int   er_type, er_density; float er_room, er_diff, er_init_ms, er_fb;   /* ER / gate / reverse */
     int   rev_type; float rev_return, rev_time, rev_damp, rev_diffusion, rev_predelay_ms,
           rev_er, rev_hpf_hz, rev_lpf_hz;
     int   serial;                    /* delay feeds reverb */
@@ -68,6 +69,8 @@ typedef struct {
     int16_t dly_mem[2][FM1ANX_FX_DLY_LEN];
     fx_line_t dly_l, dly_r;
     uint32_t dly_tap[12];  /* up to 12 early reflections */
+    int   er_n; float er_gl[12], er_gr[12], er_fb, er_last;   /* ER / gate / reverse: taps in use, their L/R gains, feedback */
+    float pitch_ph2, pitch_fb, v_pratio2, v_pdly, v_pfb;        /* pitch change: R voice, init delay, feedback */
     float dly_lp[2], dly_hp[2], dly_hp_k, dly_lp_k;
     /* reverb (Dattorro-style tank) */
     int16_t rev_mem[FM1ANX_FX_REV_LEN];
