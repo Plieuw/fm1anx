@@ -9,6 +9,14 @@ De notities van 2.0 tot 2.5.10, eerder in losse bestanden. Nieuwste onderaan. Me
 
 
 
+
+## 2.5.18 — nagekeken tegen de ROM (1.04)
+
+- tools/check_rom104.py slaagt ongewijzigd: coarse, fine, sync, EG, cutoff, VCA en HPF exact; sinus, octaaf en LFO binnen 1–2 LSB.
+- Edge (handler 0x048E62) leest per waarde twee woorden. Het eerste komt uit 0x0CA640 en was al exact (123 van 128 woorden; de rest 1 LSB afronding). Het tweede komt uit 0x0CA840 en staat op 13762 tot Edge 100; daarna zakt het. Onze benadering van dat tweede woord lag tot 0,8 dB te laag bij Edge 127. Nu volgt een formule het binnen 0,001 dB. Edge 127 komt daarmee dichter bij de opname: −10,4 dB tegen −7,9 in de opname (was −11,2).
+- Feedback (×171), mixerniveau (×103) en portamento (8…126, gehalveerd): eerder al uit de handlers gelezen, ongewijzigd.
+- Volume CC7/CC11 getoetst tegen de VCA-tabel uit de ROM (0,376 dB per stap). Die past slechter bij de Splinklr-fade (gemiddeld 6,6 dB fout tegen 3,0 dB), dus de kwadratische curve blijft.
+
 ## 2.5.17 — VCA-feedback maakt niet meer harder
 
 - Je opnames filter_max_decay_res102 (feedback 0) en filter_decay_max_res_102_fb105 tonen dat feedback op de AN1x het totale niveau niet verandert. De ruisvloer vóór de noot verschilt 18,1 dB, precies zoveel als de noot, dus dat verschil is opnameniveau. Feedback verandert wel de klank: oneven harmonischen omhoog, even omlaag.

@@ -331,7 +331,9 @@ static void edge_init(void)
         float shape = (float)(int)(0.2403f * n * (n + 100.f));
         float bend = shape / 14418.f;
         float edge = v + 10.f * (bend - v / 100.f);
-        float trim = n > 200.f ? 60000.f / (n * (n + 100.f)) : 1.f;
+        /* 0x0CA840 (the second word) holds 13762 to n = 200, then falls: 1 / (1 + a d + b d^2), d = n - 200, follows
+         * it within 0.001 dB (60000 / (n (n + 100)) was up to 0.8 dB under it at edge 127) */
+        float dn = n - 200.f, trim = n > 200.f ? 1.f / (1.f + 0.006119f * dn + 0.00001227f * dn * dn) : 1.f;
         float db = fmaxf(-0.05f * exp2f((100.f - edge) * (1.f / 9.6f)), -80.f);   /* dB per harmonic */
         float target = -3.f * db;                    /* loss at harmonic 4 relative to the fundamental */
         float kc = 1e9f;
