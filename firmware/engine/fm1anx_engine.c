@@ -447,7 +447,13 @@ static void derive_groups(block_p_t *b, const float *s, float sr, unsigned m)
     float pd = fabsf(s[AN1X_S_PEG_DECAY] - 64.f) * 2.f;  /* -64..+63 */
     b->peg_coef   = pd > 0.5f ? eg_gain(env_seconds(pd), sr) : 1.f;
     b->port_mode  = (int)s[AN1X_S_PORT_MODE];
-    b->port_s     = s[AN1X_S_PORT_TIME] > 0.5f ? 0.0015f * exp2f(s[AN1X_S_PORT_TIME] * (12.f / 127.f)) : 0.f;
+    /* ROM 0x04D2DC: the time is clamped to 8..126 and halved before the chip gets it, so the AN1x glides in 60
+     * steps and anything below 8 is 8 (the Porta switch, not time 0, turns it off). */
+    {
+        int pt = (int)(s[AN1X_S_PORT_TIME] + 0.5f);
+        pt = (pt < 8 ? 8 : pt > 126 ? 126 : pt) & ~1;
+        b->port_s = 0.0015f * exp2f((float)pt * (12.f / 127.f));
+    }
     b->lfo_reset  = (int)s[AN1X_S_LFO_RESET];
     }
     if (m & G_LFO) {
@@ -476,7 +482,10 @@ static void derive_groups(block_p_t *b, const float *s, float sr, unsigned m)
     if (m & G_MIX) {
     b->ring       = uni(s[AN1X_S_RING]);
     b->noise      = uni(s[AN1X_S_NOISE]) * uni(s[AN1X_S_NOISE]) * 2.9f;   /* x sum of 4 uniforms: noise 127 ~13 dB over a saw */
-    b->feedback   = grid(s[AN1X_S_VCA_FEEDBACK] * 171.f) / 19000.f; /* 4B4BA, estimated bus scale */
+    /* ROM 0x04B4BA writes feedback x 171 and 0x04ABA0 each VCO level x 103 into the same voice mixer (VOP3 steps
+     * 0x146..0x149): 171 v / (103 x 127) against a full VCO. The fed-back register (post VCA) sits ~3.2 dB under a
+     * VCO output: 19000 fits the demos (Hardcore 5 dB too loud and duller at 13081). */
+    b->feedback   = grid(s[AN1X_S_VCA_FEEDBACK] * 171.f) / 19000.f;
     }
     if (m & G_FEG) b->feg = eg_coefs(s, AN1X_S_FEG_A, sr);
     if (m & G_VCF) {
