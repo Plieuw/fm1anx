@@ -952,6 +952,7 @@ static void modulate(fm1anx_perf_t *pf)
     }
 }
 
+float fm1anx_rev_load = 1.6f;
 /* --- process ------------------------------------------------------------------------------ */
 /* the effects' share of a block (runs on the second core when there is one): the dry block FM1ANX_BLOCK samples back */
 #define DRY_MASK (2u * FM1ANX_BLOCK - 1u)
@@ -1126,6 +1127,11 @@ void fm1anx_perf_mix(fm1anx_perf_t *pf, float *outl, float *outr, int n)
             }
             if (pf->fx) {                                /* the effects, a block behind, beside the voices */
                 fm1anx_fx_set_var_drywet(pf->fx, pf->e->s.v[AN1X_S_VAR_DRYWET]);
+                {   /* their cost in voices (measured on TekkLine): chain 0.3, variation 0.5, delay 0.3, reverb 1.6 */
+                    const fm1anx_fx_settings_t *fs = &pf->fx->s;
+                    pf->e->fx_load = 0.3f + (fs->var_wet > 0.f ? 0.5f : 0.f) + (fs->dly_return > 0.f ? 0.3f : 0.f)
+                                   + (fs->rev_return > 0.f ? (pf->fx->rev_div == 4 ? fm1anx_rev_load * 0.5f : fm1anx_rev_load) : 0.f);
+                }
                 fm1anx_fx_set_tempo(pf->fx, (float)bpm);
                 pf->fx_m = m;
                 fm1anx_set_post(pf->e, fx_post, pf);

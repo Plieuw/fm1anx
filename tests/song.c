@@ -54,6 +54,7 @@ int main(int argc, char **argv)
     }
     fclose(f);
     double tps = argc > 5 && atof(argv[5]) > 0 ? atof(argv[5]) : 384.0;
+    { extern float fm1anx_ctrl_load, fm1anx_rev_load; if (getenv("CTRLW")) fm1anx_ctrl_load = (float)atof(getenv("CTRLW")); if (getenv("REVW")) fm1anx_rev_load = (float)atof(getenv("REVW")); }
     if (getenv("FCMAX")) fm1anx_fc_max = (float)atof(getenv("FCMAX"));
     if (getenv("CUTR")) fm1anx_cut_range = (float)atof(getenv("CUTR"));
     if (getenv("CUTP")) fm1anx_cut_pivot = (float)atof(getenv("CUTP"));

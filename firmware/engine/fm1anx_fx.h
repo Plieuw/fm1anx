@@ -77,6 +77,8 @@ typedef struct {
     fx_line_t rl[14];
     float rev_bw, rev_damp_st[2], rev_tank_fb[2], rev_lfo, rev_hp[2], rev_lp[2];
     float rsr, rev_in, rev_out[2], rev_mid[2];        /* the reverb at half rate: its rate, input sum, outputs */
+    int   rev_div;                                    /* 2, or 4 when its LPF leaves nothing above 5 kHz */
+    float rev_prev[2], rev_aa[2], rev_aa_b0, rev_aa_b1, rev_aa_a1, rev_aa_a2;   /* quarter rate: last output, input anti-alias */
     int   rev_ph;
     float rev_pre, rev_mod_span;
     uint16_t rev_early[8];

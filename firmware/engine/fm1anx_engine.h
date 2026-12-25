@@ -93,6 +93,7 @@ typedef struct {
     uint32_t noise;
     uint32_t age, frame;
     int worker_fallback;
+    float fx_load;          /* what the effects cost this block, in voices (set by the performance layer) */
     int nvoices;
     int cap;                     /* voices new notes may take (an overload lowers it; the rest fade out) */
     fm1anx_voice_t voice[FM1ANX_MAX_VOICES];

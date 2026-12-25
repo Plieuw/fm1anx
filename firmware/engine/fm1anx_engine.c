@@ -15,6 +15,7 @@ float fm1anx_fc_max = 18000.f;               /* top of the cutoff range */
 float fm1anx_feg_oct = 16.1f, fm1anx_key_scale = 1.f;    /* FEG depth range over +-127 (0.127 oct/step, recorded), keytrack scale */
 float fm1anx_lvl_exp = 1.f;                 /* VCO level curve exponent */
 float fm1anx_vol_db = 0.3762875f;               /* VCA volume dB per step (calibration) */
+float fm1anx_ctrl_load = 0.5f;
 float fm1anx_lad_k = 4.2f, fm1anx_lad_c = 5.f;   /* ladder input headroom: a full-level sine (edge 0) passes clean, hot stacks bend */
 float fm1anx_mix_k = 6.f, fm1anx_mix_c = 10.f;   /* mixer: clean up to 6 (~10x a saw's rms), ceiling 10 */
 static inline float bip(float v)  { return (v - 64.f) * (1.f / 64.f); }   /* 64-centred -> -1..1 */
@@ -1764,7 +1765,14 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
     c.tune_ratio = e->tune_semis == 0.f ? 1.f : semis(e->tune_semis);
     for (int idx = 0; idx < 3; idx++)
         if (!idx || need[idx]) c.mod[idx] = advance_lfo(e, idx, &bset[idx], n);
+    /* The second core runs the effects as well as its voices: give it that much fewer, so both finish together
+     * (the first core's control work is about half a voice). */
     int n1 = (cnt + 1) / 2;
+    if (worker && e->post && cnt > 1) {
+        n1 = (int)(((float)cnt + e->fx_load - fm1anx_ctrl_load) * 0.5f + 0.5f);
+        if (n1 < 0) n1 = 0;
+        if (n1 > cnt) n1 = cnt;
+    }
     e->live_age = 0;
     /* Use the odd voice during FX. Preserve both bank boundaries and
      * addition order, including when a job was refused or cancelled. */

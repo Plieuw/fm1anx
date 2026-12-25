@@ -7,6 +7,13 @@ De notities van 2.0 tot 2.5.10, eerder in losse bestanden. Nieuwste onderaan. Me
 
 
 
+
+## 2.5.16 — minder CPU bij zware presets (Poptart, TekkLine)
+
+- Reverb op een kwart van de samplefrequentie wanneer de reverb-LPF op 5 kHz of lager staat. Dat geldt voor 80 van de 92 fabriekspresets met reverb, waaronder TekkLine (4,5 kHz) en Poptart (1 kHz). De staart bevat boven de LPF toch niets. De ingang krijgt een tweede-orde anti-aliasfilter (4,7 kHz). Demping, bandbreedte en de marge van de gemoduleerde allpass zijn omgerekend, zodat de klank gelijk blijft: TekkLine binnen 0,1 dB per band. Halve snelheid blijft bit-gelijk. De reverb kost zo de helft.
+- Stemverdeling over de twee kernen naar wat de effecten kosten (gemeten in stemmen: keten 0,3, variation 0,5, delay 0,3, reverb 1,6 of 0,8). Kern 1 kan nu ook minder dan de helft van de stemmen krijgen voor zijn besturingswerk.
+- Zwaarst belaste kern, host-meting met een akkoord van vier noten: TekkLine 796M → 726M (−9%), Poptart 929M → 820M (−12%), Plastik 603M → 485M (−20%).
+
 ## 2.5.15 — uitgangstrap als de AN1x-hardware
 
 De uitgangstrap volgt nu de hardware van de AN1x, in signaalvolgorde:

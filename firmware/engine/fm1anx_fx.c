@@ -171,7 +171,8 @@ static void rev_process(fm1anx_fx_t *fx, float in, float *ol, float *or_, float 
     /* predelay line also feeds the early reflections */
     ln_write(&fx->rl[R_PRE], in);
     float x = ln_readf(&fx->rl[R_PRE], fx->rev_pre);
-    { float q = 1.f - t->bw; fx->rev_bw += (x - fx->rev_bw) * (1.f - q * q); }   /* input bandwidth (2 samples a step) */
+    { float q = 1.f - t->bw, p = q * q; if (fx->rev_div == 4) p *= p;               /* input bandwidth (a pole per 2 samples) */
+      fx->rev_bw += (x - fx->rev_bw) * (1.f - p); }
     x = fx->rev_bw;
     float gi = fx->rev_diff_in;
     x = ap_run(&fx->rl[R_IN1], x, gi, 0); x = ap_run(&fx->rl[R_IN2], x, gi, 0);
@@ -179,9 +180,11 @@ static void rev_process(fm1anx_fx_t *fx, float in, float *ol, float *or_, float 
 
     float mod = fx->rev_mod_span * (fx->bl_rev[0] + (fx->bl_rev[1] - fx->bl_rev[0]) * u);
     float dec = fx->rev_decay, gt = fx->rev_diff_tank, dk = fx->rev_damp_k * fx->rev_damp_k;   /* 2 samples a step */
+    if (fx->rev_div == 4) dk *= dk;                                                        /* the same pole, 4 samples */
+    float margin = fx->rev_div == 4 ? 11.f : 22.f;                                          /* 22 half-rate samples */
 
     float a = x + dec * fx->rev_tank_fb[1];
-    a = ap_run(&fx->rl[R_APA], a, -gt, (float)fx->rl[R_APA].len - 22.f - mod);
+    a = ap_run(&fx->rl[R_APA], a, -gt, (float)fx->rl[R_APA].len - margin - mod);
     ln_write(&fx->rl[R_DA1], a); a = ln_tap(&fx->rl[R_DA1], fx->rl[R_DA1].len - 1);
     fx->rev_damp_st[0] += (a - fx->rev_damp_st[0]) * (1.f - dk); a = fx->rev_damp_st[0] * dec;
     a = ap_run(&fx->rl[R_APA2], a, 0.5f, 0);
@@ -189,7 +192,7 @@ static void rev_process(fm1anx_fx_t *fx, float in, float *ol, float *or_, float 
     float fa = ln_tap(&fx->rl[R_DA2], fx->rl[R_DA2].len - 1);
 
     float b = x + dec * fx->rev_tank_fb[0];
-    b = ap_run(&fx->rl[R_APB], b, -gt, (float)fx->rl[R_APB].len - 22.f + mod);
+    b = ap_run(&fx->rl[R_APB], b, -gt, (float)fx->rl[R_APB].len - margin + mod);
     ln_write(&fx->rl[R_DB1], b); b = ln_tap(&fx->rl[R_DB1], fx->rl[R_DB1].len - 1);
     fx->rev_damp_st[1] += (b - fx->rev_damp_st[1]) * (1.f - dk); b = fx->rev_damp_st[1] * dec;
     b = ap_run(&fx->rl[R_APB2], b, 0.5f, 0);
@@ -675,6 +678,15 @@ void fm1anx_fx_apply(fm1anx_fx_t *fx)
         }
         fx->er_fb = s->er_fb;
     }
+    /* The tail can't hold more than its LPF passes: at 5 kHz or less the reverb runs at a quarter of the rate
+     * (Nyquist 5.5 kHz; most AN1x presets), half the work. Input anti-aliased with a 2nd-order low-pass. */
+    fx->rev_div = s->rev_lpf_hz <= 5000.f ? 4 : 2;
+    fx->rsr = fx->sr / (float)fx->rev_div;
+    {
+        float w = 2.f * PI_F * 4700.f / fx->sr, cw = cosf(w), al = sinf(w) / (2.f * 0.7071f), a0 = 1.f + al;
+        fx->rev_aa_b0 = (1.f - cw) * 0.5f / a0; fx->rev_aa_b1 = (1.f - cw) / a0;
+        fx->rev_aa_a1 = -2.f * cw / a0; fx->rev_aa_a2 = (1.f - al) / a0;
+    }
     if (fx->rev_built_type != s->rev_type || fx->rev_built_sr != fx->rsr) rev_build(fx);
     const rev_type_t *t = &k_rev[s->rev_type];
     float half = (k_dat[R_APA] + k_dat[R_DA1] + k_dat[R_APA2] + k_dat[R_DA2]) / 29761.f * fx->rev_size;
@@ -725,7 +737,7 @@ void fm1anx_fx_set_var_drywet(fm1anx_fx_t *fx, float raw)
 void fm1anx_fx_init(fm1anx_fx_t *fx, float sample_rate)
 {
     memset(fx, 0, sizeof *fx);
-    fx->sr = sample_rate; fx->rsr = 0.5f * sample_rate;
+    fx->sr = sample_rate; fx->rsr = 0.5f * sample_rate; fx->rev_div = 2;
     ln_init(&fx->var_l, fx->var_mem[0], FM1ANX_FX_VAR_LEN);
     ln_init(&fx->var_r, fx->var_mem[1], FM1ANX_FX_VAR_LEN);
     ln_init(&fx->dly_l, fx->dly_mem[0], FM1ANX_FX_DLY_LEN);
@@ -879,7 +891,7 @@ static void flush_denormals(fm1anx_fx_t *fx)
     for (int k = 0; k < 3; k++) if (fx->eq_on[k]) for (int c = 0; c < 2; c++) { dn(&fx->eq[c][k].z1, 1); dn(&fx->eq[c][k].z2, 1); }
     if (fx->s.dly_return > 0.f) { dn(fx->dly_hp, 2); dn(fx->dly_lp, 2); }
     if (fx->s.rev_return <= 0.f) return;
-    dn(&fx->rev_bw, 1); dn(fx->rev_damp_st, 2); dn(fx->rev_tank_fb, 2);
+    dn(&fx->rev_bw, 1); dn(fx->rev_damp_st, 2); dn(fx->rev_tank_fb, 2); dn(fx->rev_aa, 2);
     dn(fx->rev_hp, 2); dn(fx->rev_lp, 2);
 }
 
@@ -923,6 +935,24 @@ FM1ANX_HOT static void fx_loop(fm1anx_fx_t *fx, const float *inl, const float *i
         if (s->rev_return > 0.f) {                    /* at half rate: two samples in, one step, outputs interpolated */
             float rin = 0.5f * (l + r);
             if (s->serial) rin += 0.5f * (dl + dr) * s->dly_return;
+            if (fx->rev_div == 4) {                    /* quarter rate: anti-alias, four samples in, outputs ramped */
+                float y = fx->rev_aa_b0 * rin + fx->rev_aa[0];                     /* transposed direct form II */
+                fx->rev_aa[0] = fx->rev_aa_b1 * rin - fx->rev_aa_a1 * y + fx->rev_aa[1];
+                fx->rev_aa[1] = fx->rev_aa_b0 * rin - fx->rev_aa_a2 * y;
+                fx->rev_in += y * (rsend * 0.5f);
+                if (++fx->rev_ph >= 4) {
+                    float nl, nr;
+                    fx->rev_ph = 0;
+                    rev_process(fx, fx->rev_in, &nl, &nr, u);
+                    fx->rev_in = 0.f;
+                    fx->rev_prev[0] = fx->rev_out[0]; fx->rev_prev[1] = fx->rev_out[1];
+                    fx->rev_out[0] = nl; fx->rev_out[1] = nr;
+                }
+                float w = (float)(fx->rev_ph + 1) * 0.25f;
+                rl = fx->rev_prev[0] + (fx->rev_out[0] - fx->rev_prev[0]) * w;
+                rr = fx->rev_prev[1] + (fx->rev_out[1] - fx->rev_prev[1]) * w;
+            } else {
+            if (fx->rev_ph > 1) fx->rev_ph = 0;
             fx->rev_in += rin * rsend;
             if ((fx->rev_ph ^= 1) == 0) {
                 float nl, nr;
@@ -932,6 +962,7 @@ FM1ANX_HOT static void fx_loop(fm1anx_fx_t *fx, const float *inl, const float *i
                 fx->rev_out[0] = nl; fx->rev_out[1] = nr;
                 rl = fx->rev_mid[0]; rr = fx->rev_mid[1];
             } else { rl = fx->rev_out[0]; rr = fx->rev_out[1]; }
+            }
         }
         /* Digital return mix. PCM conversion belongs to the platform output. */
         float sum_l = l + dl * s->dly_return + rl * s->rev_return * rreturn;
