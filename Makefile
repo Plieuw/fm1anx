@@ -50,6 +50,10 @@ build/test_ui: tests/test_ui.c $(UI_SRC) firmware/ui/fm1anx_ui.h $(ENGINE_SRC) $
 	@mkdir -p build
 	$(CC) $(CFLAGS) -Ifirmware/an1x -Ifirmware/engine -Ifirmware/ui -o $@ tests/test_ui.c $(UI_SRC) $(ENGINE_SRC) -lm
 
+build/gen_presets: tests/gen_presets.c firmware/an1x/an1x_sysex.c firmware/an1x/an1x_init.c
+	@mkdir -p build
+	$(CC) $(CFLAGS) -I firmware/an1x tests/gen_presets.c firmware/an1x/an1x_sysex.c firmware/an1x/an1x_init.c -o $@
+
 build/bank_levels: tests/bank_levels.c $(ENGINE_SRC) $(ENGINE_HDR)
 	@mkdir -p build
 	$(CC) $(CFLAGS) -I firmware/an1x -I firmware/engine tests/bank_levels.c $(ENGINE_SRC) -lm -o $@

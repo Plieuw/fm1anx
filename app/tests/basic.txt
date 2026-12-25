@@ -134,8 +134,8 @@ expect used0 1
 spin PRESET 1
 wait 400
 expect voice 1
-# A002: the built-in Acid Line
-expect cutoff 52
+# A002: the built-in HooverDam (Voltwerk 128)
+expect cutoff 93
 spin PRESET -1
 wait 400
 expect voice 0

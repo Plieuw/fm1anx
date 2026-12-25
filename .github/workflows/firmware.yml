@@ -85,7 +85,9 @@ jobs:
           grep -Fq "$V" site/install/index.html
           grep -Fq "FM1ANX DSP $VERSION_BASE" site/install/index.html
           mkdir -p site/voices && cp app/site/voices.html site/voices/index.html
-          python3 tools/make_presets.py --syx site/voices/fm1anx-voices.syx --mid site/voices/fm1anx-voices.mid > /dev/null
+          cp app/site/Voltwerk128.syx site/voices/fm1anx-voices.syx
+          python3 tools/syx2mid.py site/voices/fm1anx-voices.syx site/voices/fm1anx-voices.mid
+          make -s build/gen_presets && ./build/gen_presets app/site/Voltwerk128.syx | cmp - firmware/an1x/an1x_presets.c
           if [ "${{ vars.PUBLISH_SITE }}" = "false" ]; then
             rm -rf site && mkdir site
             printf '%s\n' '<!doctype html><meta charset="utf-8"><title>fm1anx</title>' \

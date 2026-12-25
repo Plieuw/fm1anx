@@ -12,7 +12,8 @@ voice out further, by its theme (eight blocks of 16) and its role (bass, lead, p
   - effects: all 14 variation types the menus offer, the delay types and reverb types spread by role;
   - category and level: each voice to the same loudness (build/bank_levels, three passes).
 
-  python3 tools/make_voltwerk.py            writes app/site/Voltwerk128.syx
+  python3 tools/make_voltwerk.py            writes app/site/Voltwerk128.syx and the built-in bank A
+                                            (firmware/an1x/an1x_presets.c, through build/gen_presets)
   python3 tools/make_voltwerk.py --list     prints what each voice became
 """
 import random
@@ -323,4 +324,7 @@ if __name__ == "__main__":
     short = [f"{name(v)} {x:.1f}" for v, x in zip(vs, res) if abs(x + 31.0) > 2.0]
     if short: print("off target:", ", ".join(short))
     print(f"{OUT.relative_to(ROOT)}: 128 voices, level {rms[0]:.1f} .. {rms[-1]:.1f} dB (median {rms[64]:.1f})")
+    subprocess.run(["make", "-s", "build/gen_presets"], cwd=ROOT, check=True)
+    c = subprocess.run([str(ROOT / "build/gen_presets"), str(OUT)], capture_output=True, text=True, check=True).stdout
+    (ROOT / "firmware/an1x/an1x_presets.c").write_text(c)
     if "--list" in sys.argv: print("\n".join(log))

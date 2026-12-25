@@ -1818,7 +1818,7 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
         }
     } else {
         int taken = late && worker && e->run2(fx_job, 0);
-        if (n1 > lead) render_voices(e, &c, list, n1, outl, outr, n, 1);
+        if (n1 > lead) render_voices(e, &c, list + lead, n1 - lead, outl, outr, n, 1);   /* the lead voice is done */
         bus_pack(outl, outr, g, n);
         if (late && (!taken || e->wait2() != 0)) {
             if (worker) e->worker_fallback = 1;

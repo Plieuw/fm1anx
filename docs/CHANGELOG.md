@@ -13,6 +13,12 @@ De notities van 2.0 tot 2.5.10, eerder in losse bestanden. Nieuwste onderaan. Me
 
 
 
+
+## 2.5.22 — Voltwerk 128 standaard in de firmware
+
+- Bank A (de ingebouwde stemmen) is nu Voltwerk 128, ook de Free EG-sporen. build/gen_presets leest de bank via de eigen SysEx-parser van de firmware en schrijft firmware/an1x/an1x_presets.c. Zo is een ingebouwde stem byte voor byte gelijk aan dezelfde stem via SysEx. CI controleert dat het bestand bij de bank hoort. De voices-pagina (.syx en .mid) is ook Voltwerk. Image ~+88 kB, past ruim.
+- Fout opgelost (sinds 2.5.16): bij twee kernen kon de eerste stem twee keer gerenderd worden. Dat gebeurde als de tweede kern alleen de effecten deed en het aantal stemmen oneven was (veel effecten, weinig stemmen), en gaf een dubbele, versnelde stem. Gevonden doordat test_cores met de nieuwe bank afweek.
+
 ## 2.5.21 — Voltwerk 128 uitgewerkt
 
 De presetbank is opnieuw uitgewerkt met tools/make_voltwerk.py. De basis is de eerste set (tools/voltwerk_base.syx: namen, oscillatoren, filters, envelopes). Het script werkt elke stem uit naar thema (acht blokken van 16) en rol.

@@ -96,9 +96,11 @@ What the demo songs showed (Dec 2026, recordings of Wonder, Splinklr, Slapper, H
 
 `ram_layout = "packed"`: RAM code, data and pool share one 464 KiB budget (the build checks it). First device
 build (0.1-b2): image 278 KB, SRAM 451 KB of 475 KB used (pool 343 KB, .data+.bss 101 KB), 23 KB free.
-Empty bank A slots play the built-in voices (`firmware/an1x/an1x_presets.c`, written by `tools/make_presets.py`:
-128 own voices as sparse changes to the init voice, levelled by `tools/level_presets.sh`; `make test` checks each
-against its SysEx export and renders it). Empty bank B slots play the own init voice `Basic Saw` (`firmware/an1x/an1x_init.c`, written from the parameter meanings;
+Empty bank A slots play the built-in voices: Voltwerk 128 (`app/site/Voltwerk128.syx`, made by
+`tools/make_voltwerk.py` and levelled with `build/bank_levels`). `build/gen_presets` reads that bank through the
+firmware's own SysEx parser and writes `firmware/an1x/an1x_presets.c` (sparse changes to the init voice, Free EG
+against a flat track), so a built-in voice is the voice the bank loads; CI checks the file is up to date, and
+`make test` renders each voice. (The earlier built-in set, `tools/make_presets.py`, is no longer used.) Empty bank B slots play the own init voice `Basic Saw` (`firmware/an1x/an1x_init.c`, written from the parameter meanings;
 no Yamaha voice data).
 
 ## Screen
