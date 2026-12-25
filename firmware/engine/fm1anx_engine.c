@@ -16,6 +16,11 @@ float fm1anx_feg_oct = 16.1f, fm1anx_key_scale = 1.f;    /* FEG depth range over
 float fm1anx_lvl_exp = 1.f;                 /* VCO level curve exponent */
 float fm1anx_vol_db = 0.3762875f;               /* VCA volume dB per step (calibration) */
 float fm1anx_ctrl_load = 0.5f;
+/* VCA feedback reshapes the voice (into the mixer's symmetric saturation: odd harmonics up, even down) but on the
+ * AN1x it doesn't make it louder: filter_max_decay_res102 against ..._fb105 have the same total (their noise floors
+ * differ by the same 18 dB as the notes). So the voice output is trimmed by the mixer energy without the fed-back
+ * part over the energy with it (~20 ms, only ever down, outside the loop: the sound in the loop is unchanged). */
+int fm1anx_fb_hold = 1;
 float fm1anx_lad_k = 4.2f, fm1anx_lad_c = 5.f;   /* ladder input headroom: a full-level sine (edge 0) passes clean, hot stacks bend */
 float fm1anx_mix_k = 6.f, fm1anx_mix_c = 10.f;   /* mixer: clean up to 6 (~10x a saw's rms), ceiling 10 */
 static inline float bip(float v)  { return (v - 64.f) * (1.f / 64.f); }   /* 64-centred -> -1..1 */
@@ -1018,6 +1023,7 @@ static void voice_start(fm1anx_engine_t *e, fm1anx_voice_t *v, int note, int vel
     if (!v->aeg.stage) v->stack_trim = v->stack_target;
     v->kill = 0;
     v->vb_age = 0; v->vb_idx = -1;                   /* its own parameter set: derived at once */
+    if (v->aeg.stage == 0) { v->fe_in = v->fe_mix = 0.f; v->fbc = 1.f; }   /* a fresh voice: feedback hold from 1 */
     float target = note_hz((float)note);
     int glide = e->porta_on && e->porta_s > 0.f && e->last_hz > 0.f;
     if (glide && e->patch) {                              /* mono/legato "fingered": glide only when legato */
@@ -1387,6 +1393,13 @@ FM1ANX_HOT static void voice_loop(fm1anx_voice_t *v, const vloop_t *L, float *ou
     float pre = v->probe[0], post = v->probe[1], amp = v->probe[2];
     float a = L->a0, da = L->da;
     fm1anx_env_t env = v->aeg;
+    const int hold = L->fbk > 0.f && fm1anx_fb_hold;
+    float fe_in = v->fe_in, fe_mix = v->fe_mix, fbc = v->fbc, dfbc = 0.f;
+    if (hold) {                                         /* this block ramps to the trim the last one measured */
+        float t = fe_mix > 1e-12f ? sqrtf(fe_in / fe_mix) : 1.f;
+        t = t > 1.f ? 1.f : t < 0.06f ? 0.06f : t;
+        dfbc = (t - fbc) / (float)n;
+    } else fbc = 1.f;
     for (int i = 0; i < n; i++) {
         float s1, s2;
         osc_pair(&L->pp, &v->o1, &v->o2, &v->subph, &s1, &s2);
@@ -1404,9 +1417,11 @@ FM1ANX_HOT static void voice_loop(fm1anx_voice_t *v, const vloop_t *L, float *ou
         float mix = 1.298f * v->cz1 - 0.149f * (om + v->cz2) + v->fb * L->fbk;
         v->cz2 = v->cz1; v->cz1 = om;
         if (L->noisy) mix += (white2(&v->noise) + white2(&v->noise)) * L->noise;   /* sum of 4 uniforms */
+        if (hold) { float dry = mix - v->fb * L->fbk; fe_in += (dry * dry - fe_in) * 0.0011f; }
 
         /* DC cut (~10 Hz): ring mod of correlated VCOs and sync/FM produce DC; then the saturation */
         { float y0 = mix - v->dc_x + 0.9987f * v->dc_y; v->dc_x = mix; v->dc_y = y0; mix = fm1anx_dsp_knee(y0, L->mk, L->mc); }
+        if (hold) fe_mix += (mix * mix - fe_mix) * 0.0011f;
 
         /* HPF (one-pole) */
         if (L->hpf_g > 0.f) { v->hpf += (mix - v->hpf) * L->hpf_g; mix -= v->hpf; }
@@ -1423,9 +1438,11 @@ FM1ANX_HOT static void voice_loop(fm1anx_voice_t *v, const vloop_t *L, float *ou
         if (fabsf(y) > post) post = fabsf(y);
         if (fabsf(v->fb) > amp) amp = fabsf(v->fb);
         float o = v->fb * L->volume;
+        if (hold) { fbc += dfbc; o *= fbc; }
         outl[i] += o * L->gl; outr[i] += o * L->gr;
     }
     v->probe[0] = pre; v->probe[1] = post; v->probe[2] = amp;
+    v->fe_in = fe_in; v->fe_mix = fe_mix; v->fbc = fbc;
     if (L->exact) v->aeg = env;
 }
 

@@ -8,6 +8,14 @@ De notities van 2.0 tot 2.5.10, eerder in losse bestanden. Nieuwste onderaan. Me
 
 
 
+
+## 2.5.17 — VCA-feedback maakt niet meer harder
+
+- Je opnames filter_max_decay_res102 (feedback 0) en filter_decay_max_res_102_fb105 tonen dat feedback op de AN1x het totale niveau niet verandert. De ruisvloer vóór de noot verschilt 18,1 dB, precies zoveel als de noot, dus dat verschil is opnameniveau. Feedback verandert wel de klank: oneven harmonischen omhoog, even omlaag.
+- Bij de FM1 maakte feedback juist harder: Acid 2 bij feedback 91 +9,7 dB, bij 127 +12,4 dB.
+- Nieuw: per stem de mixerenergie met en zonder het teruggekoppelde deel (~20 ms). De stemuitgang wordt naar die verhouding verzwakt, nooit versterkt, en buiten de lus, zodat de klank in de lus gelijk blijft. Feedback 40/91/127 bij Acid 2: binnen ±1 dB; het opgenomen paar: −0,6 dB (AN1x 0,0).
+- Acid 2 ging van +14,1 naar +6,6 dB boven de mediaan van alle presets. 28 presets met veel feedback worden 1,5 tot 8,6 dB zachter (Harmosync, Dust, Deep Blue, VirtlScene, Dog Bass, Acid 3, Hardcore …). Demo's: Slapper +4,2 → −2,4 dB, Hardcore −1,6 → −4,9 dB.
+
 ## 2.5.16 — minder CPU bij zware presets (Poptart, TekkLine)
 
 - Reverb op een kwart van de samplefrequentie wanneer de reverb-LPF op 5 kHz of lager staat. Dat geldt voor 80 van de 92 fabriekspresets met reverb, waaronder TekkLine (4,5 kHz) en Poptart (1 kHz). De staart bevat boven de LPF toch niets. De ingang krijgt een tweede-orde anti-aliasfilter (4,7 kHz). Demping, bandbreedte en de marge van de gemoduleerde allpass zijn omgerekend, zodat de klank gelijk blijft: TekkLine binnen 0,1 dB per band. Halve snelheid blijft bit-gelijk. De reverb kost zo de helft.

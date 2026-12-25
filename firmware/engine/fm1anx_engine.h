@@ -65,6 +65,7 @@ typedef struct {
     float    hpf, fb;            /* HPF state, VCA feedback sample */
     float    dc_x, dc_y;         /* DC cut after the mixer (AC coupling) */
     float    cz1, cz2;           /* oscillator top lift (polyBLEP-4 droop), two samples back */
+    float    fe_in, fe_mix, fbc;  /* VCA feedback level hold: mixer energy without / with it, the output trim */
     uint8_t  vb_age;
     int8_t   vb_idx;      /* the set its own coefficients came from */
     uint32_t vb_ver;      /* that set's version + the routes' version */
