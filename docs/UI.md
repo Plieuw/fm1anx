@@ -179,7 +179,8 @@ The **16 white keys F3–G5 = steps 1–16**, exactly the AN1x pattern length.
 │ A012  Padbells        [Pd]   │  bank/slot, name (10), category
 │ S1 ━━━━━━●━━━━━━━━━ S2   e:S1│  morph bar, edit target
 │ DUAL  ARP UpOct2  120 BPM  ● │  layer mode, arp/seq + type, tempo, beat
-│ VOI 6/8  CPU 41%  HOLD  OCT 0│
+│ OCT +0   120 BPM   ARP       │  octave, tempo or clock, arp/seq
+│ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━ │  output level
 └──────────────────────────────┘
 ```
 

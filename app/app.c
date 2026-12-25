@@ -2085,44 +2085,26 @@ static void draw_list(void)
 
 static void draw_footer(void)
 {
+    /* the footer: octave, tempo or the clock followed, ARP / SEQ, and the output level */
     char t[24];
     const uint8_t *c = vbuf[vcur].common;
     int tempo = (c[0x10] << 7) | c[0x11];
     int32_t x;
     cv_begin(240, 36, PANEL);
-    uint32_t w = meter_word;
-    for (int i = 0; i < 5; i++) {
-        char label[2] = {"MFAIO"[i], 0};
-        int xx = 5 + i * 36, level = (int)((w >> (4 * i)) & 15u);
-        cv_text(xx, 1, &FONT_XS, label, TXT_DIM);
-        cv_rect(xx + 10, 6, 22, 5, TRACK);
-        if (level) cv_rect(xx + 10, 6, (level * 22 + 14) / 15, 5, level >= 14 ? RGB(255,172,60) : MOD_GRN);
-    }
-    fm1anx_snprintf(t, sizeof t, "%u/%u%s", (unsigned)((w >> 20) & 15u),
-                   (unsigned)((w >> 24) & 15u), (w >> 28) ? "!" : "");
-    cv_text(187, 1, &FONT_XS, t, (w >> 28) ? RGB(255,90,70) : TXT);
     t[0] = 'O'; t[1] = 'C'; t[2] = 'T'; t[3] = ' '; t[4] = set.octave < 0 ? '-' : '+';
     t[5] = (char)('0' + (set.octave < 0 ? -set.octave : set.octave)); t[6] = 0;
-    x = cv_text(8, 18, &FONT_XS, t, TXT_DIM);
+    x = cv_text(8, 6, &FONT_XS, t, TXT_DIM);
     uint32_t sync = clock_display;
     if (sync) {
         unsigned src = sync >> 16;
-        fm1anx_snprintf(t, sizeof t, "%s%u", src == 1 ? "USB" : src == 2 ? "TRS" : src == 4 ? "HST" : "BLE", sync & 65535u);
+        fm1anx_snprintf(t, sizeof t, "%s %u", src == 1 ? "USB" : src == 2 ? "TRS" : src == 4 ? "HST" : "BLE", sync & 65535u);
     } else if (tempo >= 40 && tempo <= 240) fm1anx_snprintf(t, sizeof t, "%d BPM", tempo); else fm1anx_snprintf(t, sizeof t, "MIDI CLK");
-    x = cv_text(x + 12, 18, &FONT_XS, t, sync ? MOD_GRN : TXT_DIM);
-    x = cv_text(x + 12, 18, &FONT_XS, (c[0x50] & 1u) ? ((c[0x51] & 1u) ? "SEQ" : "ARP") : "ARP", (c[0x50] & 1u) ? MOD_GRN : TXT_DIM);
-    {                                                /* CPU load of the render (2C: two cores), dropouts since start */
-        uint32_t cpu = plat_cpu_pct(), xr = plat_xruns();
-        int on2 = two_cores && plat_cpu2_on();
-        if (xr) fm1anx_snprintf(t, sizeof t, "%s%u%% X%u", on2 ? "" : "1C ", (unsigned)cpu, (unsigned)(xr > 999u ? 999u : xr));
-        else if (on2) fm1anx_snprintf(t, sizeof t, "2C %u%%", (unsigned)cpu);
-        else fm1anx_snprintf(t, sizeof t, "1C/%d %u%%", plat_cpu2_gave_up(), (unsigned)cpu);   /* why: plat.h plat_cpu2_gave_up */
-        cv_text(x + 10, 18, &FONT_XS, t, cpu >= 85u || xr ? RGB(255, 90, 70) : TXT_DIM);
-    }
+    x = cv_text(x + 16, 6, &FONT_XS, t, sync ? MOD_GRN : TXT_DIM);
+    cv_text(x + 16, 6, &FONT_XS, (c[0x50] & 1u) ? ((c[0x51] & 1u) ? "SEQ" : "ARP") : "ARP", (c[0x50] & 1u) ? MOD_GRN : TXT_DIM);
     {
-        int32_t lv = peak_q * 56 / 1000;
-        cv_rect(176, 23, 56, 5, TRACK);
-        cv_rect(176, 23, lv > 56 ? 56 : lv, 5, peak_q >= 990 ? RGB(255, 90, 70) : AN_BLUE);
+        int32_t lv = peak_q * 224 / 1000;
+        cv_rect(8, 24, 224, 4, TRACK);
+        if (lv > 0) cv_rect(8, 24, lv > 224 ? 224 : lv, 4, peak_q >= 990 ? RGB(255, 90, 70) : AN_BLUE);
     }
     cv_blit(0, 204);
 }
@@ -2254,15 +2236,11 @@ void app_frame(void)
         set_changed_at = 0;
         plat_store_save(OBJ_SETTINGS, &set, sizeof set);
     }
-    {                                                /* the footer alone: level, CPU load, dropouts */
-        static uint32_t last_cpu = 999u, last_xr, last_fd;
-        uint32_t cpu = plat_cpu_pct() / 5u, xr = plat_xruns();
-        static uint32_t shown, shown_clock;
-        int fd = shown != meter_word || shown_clock != clock_display;
-        if (fd && now - last_fd >= 40u) { shown = meter_word; shown_clock = clock_display; }
+    {                                                /* the footer alone: the level and the clock followed */
+        static uint32_t last_fd, shown_clock;
+        int fd = shown_clock != clock_display;
         if ((peak_q >> 5) != (last_peak >> 5)) { last_peak = peak_q; fd = 1; }
-        if (cpu != last_cpu || xr != last_xr) { last_cpu = cpu; last_xr = xr; fd = 1; }
-        if (fd && !ui.redraw && now - last_fd >= 40u) { last_fd = now; draw_footer(); }
+        if (fd && !ui.redraw && now - last_fd >= 40u) { last_fd = now; shown_clock = clock_display; draw_footer(); }
     }
     uint32_t links = (uint32_t)plat_ble_connected() | ((uint32_t)plat_ble_device() << 1);
     if (links != last_ble) { last_ble = links; ui.redraw = 1; }

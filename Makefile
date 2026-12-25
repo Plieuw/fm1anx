@@ -27,13 +27,14 @@ build/test_dsp: tests/test_dsp.c firmware/engine/fm1anx_engine.c $(ENGINE_HDR)
 	@mkdir -p build
 	$(CC) $(CFLAGS) -I firmware/an1x -I firmware/engine tests/test_dsp.c -lm -o $@
 
-test: build/test_sysex build/test_osc build/test_dsp build/test_perf build/test_ui build/test_presets
+test: build/test_sysex build/test_osc build/test_dsp build/test_perf build/test_ui build/test_presets build/test_cores
 	./build/test_sysex
 	./build/test_osc
 	./build/test_dsp
 	./build/test_perf
 	./build/test_ui
 	./build/test_presets
+	./build/test_cores
 
 clean:
 	rm -rf build

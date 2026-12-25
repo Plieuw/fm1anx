@@ -1785,9 +1785,10 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
     for (int idx = 0; idx < 3; idx++)
         if (!idx || need[idx]) c.mod[idx] = advance_lfo(e, idx, &bset[idx], n);
     /* The second core runs the effects as well as its voices: give it that much fewer, so both finish together
-     * (the first core's control work is about half a voice). */
+     * (the first core's control work is about half a voice). The same split on one core, so both add up in the
+     * same order (bit-identical: tests/test_cores.c). */
     int n1 = (cnt + 1) / 2;
-    if (worker && e->post && cnt > 1) {
+    if (e->post && cnt > 1) {
         n1 = (int)(((float)cnt + e->fx_load - fm1anx_ctrl_load) * 0.5f + 0.5f);
         if (n1 < 0) n1 = 0;
         if (n1 > cnt) n1 = cnt;

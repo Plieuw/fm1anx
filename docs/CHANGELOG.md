@@ -11,6 +11,13 @@ De notities van 2.0 tot 2.5.10, eerder in losse bestanden. Nieuwste onderaan. Me
 
 
 
+
+## 2.5.20 — release
+
+- Schermvoet opgeschoond: de meters per DSP-blok, de stemmenteller en de CPU/dropout-weergave zijn eruit. Wat overblijft: octaaf, tempo of de gevolgde klok, ARP/SEQ en één brede uitgangsmeter.
+- Twee kernen geven weer bit-voor-bit hetzelfde als één kern. Sinds 2.5.16 verdeelde de engine de stemmen alleen anders zodra de tweede kern meedeed, waardoor de optelvolgorde verschoof. tests/test_cores draait nu mee in `make test` en in CI.
+- Releasecheck: alle tests en de ROM-tabelcheck slagen. De 128 fabriekspresets renderen zonder NaN, stilte of DC. Er staat geen Yamaha-ROM of fabrieksdata in de repo of de historie; Voltwerk 128 is eigen werk. De beta staat alleen versleuteld op beta-enc.
+
 ## 2.5.19 — niveaus tussen de effectblokken
 
 Per meetpunt van de effectketen (ingang, variation, EQ, delay, reverb, som, uitgang) gemeten over alle 128 fabriekspresets.
