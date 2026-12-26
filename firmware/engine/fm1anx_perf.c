@@ -771,9 +771,12 @@ static void apply_target(fm1anx_perf_t *pf, int t, float amount, float *tune, fl
     }
 }
 
+/* 192 steps fill the length: step s starts at s/192, so a bar is 12 steps a sixteenth, 16 a triplet eighth, and the
+ * half loops turn at step 96. The last step holds to the end. (Over 191, step s came s/(191 x 192) of the length late.) */
 static float fe_value(const fm1anx_perf_t *pf, int t)
 {
-    float fp = (float)pf->fe_read * 191.f; int i0 = (int)fp; float fr = fp - (float)i0; int i1 = i0 < 191 ? i0 + 1 : 191;
+    float fp = (float)(pf->fe_read * 192.0); int i0 = (int)fp; if (i0 > 191) i0 = 191;
+    float fr = fp - (float)i0; int i1 = i0 < 191 ? i0 + 1 : 191;
     const uint8_t *tr = pf->p->free_eg + 192 * t;
     return tr[i0] + (tr[i1] - tr[i0]) * fr;
 }

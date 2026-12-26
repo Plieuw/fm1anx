@@ -463,6 +463,41 @@ static void pattern_clock(void)
     CHECK(fabs(PF.fe_pos - 0.25) < 1e-8, "four seconds remains four seconds");
 }
 
+/* A Free EG jump drawn on a sixteenth (12 EG steps) has landed when the SEQ plays that sixteenth, at any length. */
+static void free_eg_on_grid(void)
+{
+    static const struct { int len, bars; } k[] = { {3, 1}, {7, 4}, {9, 8} };
+    for (unsigned q = 0; q < sizeof k / sizeof *k; q++) {
+        base_patch();
+        P.common[0x50] = P.common[0x51] = P.common[0x5C] = P.common[0x5D] = 1;
+        P.common[0x5E] = (uint8_t)k[q].len; P.common[0x60] = 43; P.common[0x61] = 3;
+        P.seq[1] = 16; memset(P.seq + 22, 0, 16);
+        for (int s = 144; s < 192; s++) P.free_eg[s] = 178;
+        setup(); fm1anx_perf_note_on(&PF, 60, 100);
+        advance_frames(k[q].bars * 72000 - 1000 * k[q].bars);     /* two EG steps before 3/4 of the length (120 BPM) */
+        CHECK(E.mod[AN1X_S_VCF_CUTOFF] == 0.f, "%d bars: jump too early", k[q].bars);
+        advance_frames(1000 * k[q].bars + 32);
+        CHECK(PF.step == 12 * k[q].bars + 1 && E.mod[AN1X_S_VCF_CUTOFF] == 50.f, "%d bars: jump %.2f at step %d",
+              k[q].bars, E.mod[AN1X_S_VCF_CUTOFF], PF.step);
+    }
+}
+
+/* The seq's CC lane sets a parameter's value; a Free EG track on the same parameter moves from there. */
+static void free_eg_on_cc_lane(void)
+{
+    for (int dual = 0; dual < 2; dual++) {
+        base_patch();
+        if (dual) P.common[0x0C] = FM1ANX_LAYER_DUAL;
+        P.common[0x50] = P.common[0x51] = 1; P.common[0x5E] = 3;
+        P.common[0x60] = 14; P.common[0x61] = 3;                  /* FM Depth */
+        P.seq[1] = 1; P.seq[3] = 35; P.seq[54] = 80; P.seq[22] = 100;
+        memset(P.free_eg, 138, 192);
+        setup(); fm1anx_perf_note_on(&PF, 60, 100); advance_frames(9600);
+        float fm = dual ? E.sm[1][AN1X_S_FM_DEPTH] : E.s.v[AN1X_S_FM_DEPTH];
+        CHECK(fabsf(fm - 90.f) < 0.01f, "CC lane 80 + Free EG 10 = %.2f", fm);
+    }
+}
+
 static int mode, posts;
 static int worker(void (*fn)(uint32_t), uint32_t arg)
 {
@@ -559,6 +594,8 @@ int main(void)
     recall_release();
     auto_clock();
     pattern_clock();
+    free_eg_on_grid();
+    free_eg_on_cc_lane();
     detuned_phase();
     dual_modulation();
     /* At 44.1 kHz a sixteenth takes 5512.5 frames. Neither the next

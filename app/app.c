@@ -1861,7 +1861,7 @@ static void freeeg_graph(int32_t x0, int32_t y0, int32_t w, int32_t h, int draw)
             int on = c[0x60 + 2 * t] != 0;
             const uint8_t *tr = fe + 192 * t;
             for (int i = 0; i < w; i++) {
-                float fp = (float)i / (float)(w - 1) * 191.f; int i0 = (int)fp, i1 = i0 < 191 ? i0 + 1 : 191; float fr = fp - (float)i0;
+                float fp = (float)i / (float)(w - 1) * 192.f; int i0 = fp < 191.f ? (int)fp : 191, i1 = i0 < 191 ? i0 + 1 : 191; float fr = fp - (float)i0;
                 gy[i] = yb - ((float)tr[i0] + ((float)tr[i1] - (float)tr[i0]) * fr) / 255.f * H;
             }
             if (t == sel) { aa_fill(gy, 0, yb - H * 0.5f, x0, w, tc[t], 0.28f); aa_poly(gy, x0, w, 2.f, tc[t], 1.f); }
@@ -1882,7 +1882,7 @@ static void freeeg_graph(int32_t x0, int32_t y0, int32_t w, int32_t h, int draw)
         float pos = fm_clampf((float)pf.fe_pos, 0.f, 1.f), x = (float)x0 + 0.5f + pos * (float)(w - 1);
         aa_seg(x, (float)y0 + 3.f, x, (float)(y0 + h) - 3.f, 1.f, G_WHITE, 0.55f);
         const uint8_t *tr = fe + 192 * sel;
-        float fp = pos * 191.f; int i0 = (int)fp, i1 = i0 < 191 ? i0 + 1 : 191;
+        float fp = pos * 192.f; int i0 = fp < 191.f ? (int)fp : 191, i1 = i0 < 191 ? i0 + 1 : 191;
         live_dot(x, yb - ((float)tr[i0] + ((float)tr[i1] - (float)tr[i0]) * (fp - (float)i0)) / 255.f * H, tc[sel]);
     }
     if (draw) {                                        /* FE DRAW: the points, the cursor */

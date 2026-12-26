@@ -17,6 +17,12 @@ De notities van 2.0 tot 2.5.10, eerder in losse bestanden. Nieuwste onderaan. Me
 
 
 
+## 2.5.26 — Free EG gelijk met de SEQ, FM-diepte zonder trapjes
+
+- **Free EG liep achter op de SEQ.** De 192 stappen werden over 191 intervallen uitgesmeerd. Stap s kwam daardoor steeds later en bij elke loop begon dat opnieuw. Gemeten bij 120 BPM: een sprong op 3/4 van de lengte kwam 8 ms te laat bij 1 maat, 31 ms bij 4 maten en 63 ms bij 8 maten. Nu begint stap s op s/192: 12 stappen per 1/16, en de halve loop keert op stap 96. De fout is nu 0,2 ms, ongeacht de lengte. FE DRAW en de grafiek gebruiken hetzelfde raster.
+- **CC-lane zette het Free EG-spoor stil.** Een waarde uit de CC-lane, een ontvangen CC of een Dirct-knop verving de parameter inclusief de offset van Free EG en matrix. Een spoor op dezelfde parameter deed dan niets meer (Hydraulik, MechFunk, Zugfunk: sync-pitch). Nu vervangt zo'n waarde alleen de scenewaarde en tellen de offsets erbij op.
+- **FM-diepte liep in trapjes.** De index werd op hele standen afgerond, ook tijdens slew, morph, matrix en Free EG. Bovenin was elke trap 0,12 index, met VCO2 een octaaf hoger ~47 cent in de draaggolf. Nu loopt de curve vloeiend. Op hele standen is hij ongewijzigd (getekend kwadraat × 8, zoals de H8). De eindwaarde (index ~3,9) blijft een schatting.
+
 ## 2.5.25 — oude verdeling over de kernen terug
 
 - De taakverdeling uit 2.5.24 is teruggedraaid naar die van 2.5.23. In die versie rendert de eerste kern stemmen terwijl de effecten lopen, en daarna wordt de rest gehalveerd. Op de host was dat lichter, maar op de FM-1 kregen patches met SEQ/ARP (Plastik, ChinaTech) tempoproblemen. Dat wijst erop dat een kern zijn blok niet op tijd af had. De verhouding tussen stemmen en effecten ligt op de FM-1 kennelijk anders dan op de host. Op de host is het tempo van beide versies gelijk.

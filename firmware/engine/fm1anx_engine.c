@@ -96,11 +96,13 @@ static inline float sync_pitch(float raw)
     return grid((raw - 64.f) * (4096.f / 24.f)) * (24.f / 4096.f);
 }
 /* H8 477f4: signed square, scaled by 8. The index at full scale
- * remains calibrated to the FM1 oscillator increment domain. */
+ * remains calibrated to the FM1 oscillator increment domain. Whole depths
+ * give the H8 word; the slew, morph, matrix and Free EG move between them
+ * without rounding (a whole depth is up to 0.12 of index: an audible stair). */
 static inline float fm_index(float raw)
 {
-    int d = grid(clampf(raw, 0.f, 127.f)) - 64;
-    return (float)(d * (d < 0 ? -d : d) * 8) * (4.f / 32768.f);
+    float d = clampf(raw, 0.f, 127.f) - 64.f;
+    return d * fabsf(d) * (8.f * 4.f / 32768.f);
 }
 /* H8 5225E/5378x. The panel only uses rates 13..254.
  * This closed form matches every integer entry at 0xCF03E. */
@@ -1355,20 +1357,25 @@ static void build_scene(const fm1anx_engine_t *e, float m, int layer, int set, f
         return;
     }
     g_bsame[set] = 0;
+    /* An override (a received CC, the seq's CC lane, a Dirct knob) replaces the scene's value. Free EG and matrix
+     * offsets still move from there, as they do from the scene's own. */
     for (int i = 0; i < SCN_USED; i++) {
-        float v = ov[i] >= 0 ? (float)ov[i] : (float)a[i] + (float)(b[i] - a[i]) * m + md[i];
+        float v = (ov[i] >= 0 ? (float)ov[i] : (float)a[i] + (float)(b[i] - a[i]) * m) + md[i];
         out[i] = v < 0.f ? 0.f : v > 127.f ? 127.f : v;
     }
-    if (ov[AN1X_S_PEG_DECAY] < 0 && md[AN1X_S_PEG_DECAY] != 0.f) {
+    if (md[AN1X_S_PEG_DECAY] != 0.f) {
         int i = AN1X_S_PEG_DECAY;
-        out[i] = peg_decay_offset((float)a[i] + (float)(b[i] - a[i]) * m, out[i]);
+        out[i] = peg_decay_offset(ov[i] >= 0 ? (float)ov[i] : (float)a[i] + (float)(b[i] - a[i]) * m, out[i]);
     }
     const uint8_t *pick = m < 0.5f ? a : b;
-    for (unsigned i = 0; i < sizeof k_switch; i++) if (ov[k_switch[i]] < 0) out[k_switch[i]] = pick[k_switch[i]];
+    for (unsigned i = 0; i < sizeof k_switch; i++) {
+        int s = k_switch[i];
+        out[s] = ov[s] >= 0 ? (float)ov[s] : pick[s];       /* a list value: no offsets */
+    }
     for (unsigned k = 0; k < sizeof k_lsb2; k++) {           /* low bytes of 2-byte values may carry over */
         int i = k_lsb2[k];
-        float v = a[i] + (b[i] - a[i]) * m + md[i];
-        out[i] = ov[i] >= 0 ? (float)ov[i] : clampf(v, -512.f, 512.f);
+        float v = (ov[i] >= 0 ? (float)ov[i] : a[i] + (b[i] - a[i]) * m) + md[i];
+        out[i] = clampf(v, -512.f, 512.f);
     }
     g_bsc[set].patch = e->patch; g_bsc[set].m = m; g_bsc[set].valid = 1;
     memcpy(g_bsc[set].a, a, SCN_USED); memcpy(g_bsc[set].b, b, SCN_USED);

@@ -38,7 +38,8 @@ void fm1anx_fd_load(fm1anx_fd_t *d, const uint8_t *trk, int nseg)
 {
     d->nseg = (uint8_t)nseg;
     for (int k = 0; k <= nseg; k++) {                /* the steps at the points */
-        int s = (k * 191 + nseg / 2) / nseg, v = (int)trk[s] - 128;
+        int s = (k * 192 + nseg / 2) / nseg; if (s > 191) s = 191;
+        int v = (int)trk[s] - 128;
         d->val[k] = (int8_t)(v < -127 ? -127 : v > 127 ? 127 : v);
     }
     if (d->cur > nseg) d->cur = (uint8_t)nseg;
@@ -68,14 +69,14 @@ void fm1anx_fd_render(const fm1anx_fd_t *d, uint8_t *trk)
 {
     int n = d->nseg ? d->nseg : 1;
     float y[192];
-    for (int s = 0; s < 192; s++) {                  /* step s plays at s/191 of the length (perf: pos * 191) */
-        float x = (float)s * (float)n / 191.f;
+    for (int s = 0; s < 192; s++) {                  /* step s plays at s/192 of the length (as perf); the last one is the end point */
+        float x = s < 191 ? (float)s * (float)n / 192.f : (float)n;
         int k = (int)x; if (k >= n) k = n - 1;
         float f = x - (float)k, a = (float)d->val[k], b = (float)d->val[k + 1];
         y[s] = a + (b - a) * ease(d->curve[k], f);
     }
     if (d->slew) {                                   /* slew: a lag of up to one grid step, run twice so a loop joins */
-        float tau = (float)d->slew / 127.f * (191.f / (float)n), c = 1.f / (1.f + tau), z = y[191];
+        float tau = (float)d->slew / 127.f * (192.f / (float)n), c = 1.f / (1.f + tau), z = y[191];
         for (int pass = 0; pass < 2; pass++)
             for (int s = 0; s < 192; s++) { z += (y[s] - z) * c; if (pass) y[s] = z; }
     }

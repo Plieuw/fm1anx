@@ -151,6 +151,11 @@ For a running pattern, MIDI Stop pauses the pattern and its bar-based EG,
 Continue resumes the position and Start rewinds both. This is the FM1
 transport policy. Time-based EG tracks retain their independent timing.
 
+The 192 EG steps divide the length: step s starts at s/192 (12 steps per
+sixteenth in a one-bar length). The last step holds to the end. A value from
+the CC lane replaces the scene value; a Free EG track on the same parameter
+adds its offset to it.
+
 Local ROM checks at 44.1 kHz with the 1.04 bank, after one Free EG length
 
 | Voice | Length | Steps | Free EG position |
