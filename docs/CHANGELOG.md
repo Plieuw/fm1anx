@@ -16,6 +16,12 @@ De notities van 2.0 tot 2.5.10, eerder in losse bestanden. Nieuwste onderaan. Me
 
 
 
+
+## 2.5.25 — oude verdeling over de kernen terug
+
+- De taakverdeling uit 2.5.24 is teruggedraaid naar die van 2.5.23. In die versie rendert de eerste kern stemmen terwijl de effecten lopen, en daarna wordt de rest gehalveerd. Op de host was dat lichter, maar op de FM-1 kregen patches met SEQ/ARP (Plastik, ChinaTech) tempoproblemen. Dat wijst erop dat een kern zijn blok niet op tijd af had. De verhouding tussen stemmen en effecten ligt op de FM-1 kennelijk anders dan op de host. Op de host is het tempo van beide versies gelijk.
+- Wat uit 2.5.24 blijft: geen subnormale getallen meer (PEG, scene-slew, DAC), de grootste winst voor Hypno; en de DX E.Piano-fix.
+
 ## 2.5.24 — Hypno kraakt niet meer, DX E.Piano heel
 
 **CPU (Hypno, preset 100):**

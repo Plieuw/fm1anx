@@ -1797,24 +1797,21 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
     c.tune_ratio = e->tune_semis == 0.f ? 1.f : semis(e->tune_semis);
     for (int idx = 0; idx < 3; idx++)
         if (!idx || need[idx]) c.mod[idx] = advance_lfo(e, idx, &bset[idx], n);
-    /* Two phases on two cores. A full block: the effects run on the second core while the first does the control work
-     * (above) and then the first `lead` voices, as many as the effects outlast that work; then the other voices are
-     * halved. A short span: the effects go with the second core's voices, so it gets that many fewer. The split
-     * leaves out whether the second core takes part, so one core adds the voices in the same order (bit for bit). */
-    int lead_plan = 0, n1;
-    if (e->post && n >= FM1ANX_BLOCK / 2) {
-        float spare = e->fx_load - CTRL_LOAD;
-        lead_plan = spare > 0.f ? (int)(spare + 0.5f) : 0;
-        if (lead_plan > cnt) lead_plan = cnt;
-        n1 = lead_plan + (cnt - lead_plan + 1) / 2;
-    } else if (e->post && cnt > 1) {
+    /* The second core runs the effects as well as its voices: give it that much fewer, so both finish together
+     * (the first core's control work is about half a voice). The same split on one core, so both add up in the
+     * same order (bit-identical: tests/test_cores.c). (2.5.24 tried rendering voices on the first core while the
+     * effects run and then halving the rest: lighter on the host, but seq/arp voices lost time on the FM-1.) */
+    int n1 = (cnt + 1) / 2;
+    if (e->post && cnt > 1) {
         n1 = (int)(((float)cnt + e->fx_load - CTRL_LOAD) * 0.5f + 0.5f);
         if (n1 < 0) n1 = 0;
         if (n1 > cnt) n1 = cnt;
-    } else n1 = (cnt + 1) / 2;
+    }
     e->live_age = 0;
-    int lead = pending ? lead_plan : 0;
-    if (lead) render_voices(e, &c, list, lead, outl, outr, n, 1);
+    /* Use the odd voice during FX. Preserve both bank boundaries and
+     * addition order, including when a job was refused or cancelled. */
+    int lead = pending && (cnt & 1);
+    if (lead) render_voices(e, &c, list, 1, outl, outr, n, 1);
     if (early && (!pending || e->wait2() != 0)) {
         e->worker_fallback = 1;
         worker = 0;
