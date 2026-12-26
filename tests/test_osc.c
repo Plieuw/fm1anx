@@ -280,7 +280,6 @@ static void test_scene_cache(void)
                 if (b == 200) e.mod[AN1X_S_VCF_CUTOFF] = 15.f;
                 if (b == 240) e.over[AN1X_S_VCO1_LEVEL] = 75;
                 if (b == 280) { e.nvmod = 1; e.vmod[0] = (fm1anx_vmod_t){ AN1X_S_VCF_CUTOFF, FM1ANX_VSRC_VEL, 0, 10.f }; }
-                if (b == 320) fm1anx_vol_db = 0.5f;
                 if (b == 360) fm1anx_set_morph(&e, 0.f);
                 if (b == 400) fm1anx_note_off(&e, 48);
                 if (!pass) g_bvalid = 0; /* reference: always derive */
@@ -293,7 +292,6 @@ static void test_scene_cache(void)
                     break;
                 }
             }
-            fm1anx_vol_db = 0.3762875f;
         }
     }
 }

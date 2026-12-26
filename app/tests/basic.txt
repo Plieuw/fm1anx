@@ -22,7 +22,6 @@ wav play.wav
 key 7 down
 wait 300
 expect sound 1
-expect meter_path 1
 # The legacy probe measures synthesis before MASTER; the output probe measures actual PCM.
 master 4096
 wait 100

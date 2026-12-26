@@ -187,19 +187,8 @@ const char *fm1anx_ui_page_name(int btn, int page)
     return i < 0 ? "" : k_pages[i].name;
 }
 
-static int same(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return *a == *b; }   /* (no string.h) */
 
-int fm1anx_ui_row_owned(int btn, int row)            /* has the button a page in that Edit matrix row */
-{
-    for (int i = 0; i < NPAGES; i++) if (k_pages[i].btn == btn && k_pages[i].list == LM && k_pages[i].row == row) return 1;
-    return 0;
-}
 
-int fm1anx_ui_owner(const char *page)                 /* the button a page is under, -1: none */
-{
-    for (int i = 0; i < NPAGES; i++) if (same(k_pages[i].name, page)) return k_pages[i].btn;
-    return -1;
-}
 
 int fm1anx_ui_page_group(int btn, int page)
 {

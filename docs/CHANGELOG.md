@@ -14,6 +14,18 @@ De notities van 2.0 tot 2.5.10, eerder in losse bestanden. Nieuwste onderaan. Me
 
 
 
+
+## 2.5.23 — opgeschoond
+
+Wat weg is, omdat niets het nog gebruikt:
+- **Niveauprobes:** de probes per stem en per effectblok voor de oude meters onderaan het scherm. Weg zijn de drie vergelijkingen per sample per stem in de voice-loop en de piekmeting voor en na de effecten. fm1anx_read_meters geeft alleen nog het aantal stemmen, het stemmenmaximum en de fallback van de tweede kern. De app rekent die meters niet meer uit.
+- **Kalibratieknoppen:** fc_max, feg_oct, vol_db, ladder- en mixerheadroom, dist_trim, ctrl/rev_load, cut_range/pivot en fb_hold waren globale variabelen, zodat tests ze konden afstellen via omgevingsvariabelen. Het zijn nu vaste constanten, en die omgevingsvariabelen zijn uit tests/song.c gehaald. De scene-cache vergelijkt alleen nog de samplerate.
+- **Overbodige berekeningen:** VCO-niveau tot de macht 1 (via de snelle powf, die een fractie afweek; de enige hoorbare verandering, verwaarloosbaar: maximaal 13 LSB op 16 bit), keytrack × 1.
+- **Ongebruikte functies:** fm1anx_fx_process, fm1anx_ui_owner, fm1anx_ui_row_owned, arc_point en het veld seq_dir.
+- **Oude gereedschappen:** make_presets.py, level_presets.sh en preset_levels.txt (vervangen door Voltwerk), trace_rom_fx.py (eenmalig), reso_demo.c en bench_fx.c.
+
+Alle tests slagen. De demo's en de Voltwerk-bank klinken bit-voor-bit gelijk, behalve het VCO-niveau hierboven.
+
 ## 2.5.22 — Voltwerk 128 standaard in de firmware
 
 - Bank A (de ingebouwde stemmen) is nu Voltwerk 128, ook de Free EG-sporen. build/gen_presets leest de bank via de eigen SysEx-parser van de firmware en schrijft firmware/an1x/an1x_presets.c. Zo is een ingebouwde stem byte voor byte gelijk aan dezelfde stem via SysEx. CI controleert dat het bestand bij de bank hoort. De voices-pagina (.syx en .mid) is ook Voltwerk. Image ~+88 kB, past ruim.

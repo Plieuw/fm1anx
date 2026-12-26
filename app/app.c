@@ -35,24 +35,6 @@ static volatile int32_t peak_q;          /* last block's post-MASTER peak, 0..10
 static int32_t signal_present;            /* pre-MASTER synth signal, for the existing 'sound' probe */
 #endif
 static volatile uint8_t overload;
-/* Publish one aligned word after both cores finish. Five 4-bit bars,
- * active count, voice budget and worker fallback. */
-static volatile uint32_t meter_word;
-static void capture_meters(uint32_t n)
-{
-    static uint32_t frames;
-    frames += n;
-    if (frames < 4410u) return;
-    frames -= 4410u;
-    fm1anx_meters_t m = fm1anx_read_meters(&pf);
-    uint32_t w = ((uint32_t)m.voices << 20) | ((uint32_t)m.cap << 24) | ((uint32_t)m.fallback << 28);
-    for (unsigned j = 0; j < 5; j++) {
-        unsigned steps = 0;
-        for (float threshold = 1.f / 8192.f; steps < 15 && m.peak[j] >= threshold; threshold *= 2.f) steps++;
-        w |= steps << (4 * j);
-    }
-    meter_word = w;
-}
 static uint8_t two_cores;                /* the second core renders the odd voices */
 static int run2(void (*fn)(uint32_t), uint32_t arg) { return plat_cpu2_on() && plat_cpu2_run(fn, arg); }
 static int wait2(void) { return plat_cpu2_wait(); }
@@ -216,7 +198,6 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     fm1anx_perf_mix(&pf, blk_l, blk_r, (int)n);
     float ext = fm1anx_perf_external_bpm(&pf);
     clock_display = ext > 0.f ? ((uint32_t)pf.clk_source << 16) | (uint32_t)(ext + 0.5f) : 0;
-    capture_meters(n);
     publish_keys(n);
     for (uint32_t i = 0; i < n; i++) {
         gain_now += (gain - gain_now) * 0.004f;
@@ -1218,12 +1199,6 @@ static void arc_pointf(int32_t cx, int32_t cy, float r, float t, float *x, float
     *y = (float)cy + 0.5f + r * fm_sinf(a);
 }
 
-static void arc_point(int32_t cx, int32_t cy, int32_t r, float t, int32_t *x, int32_t *y)
-{
-    float a = 2.356f + fm_clampf(t, 0.f, 1.f) * 4.712f;
-    *x = cx + (int32_t)((float)r * fm_cosf(a) + 0.5f);
-    *y = cy + (int32_t)((float)r * fm_sinf(a) + 0.5f);
-}
 
 static void text_center(int32_t cx, int32_t y, const felucca_font_t *f, const char *s, uint16_t c, int32_t maxw)
 {
@@ -1471,8 +1446,7 @@ static void panel_strip(void)
 /* --- the graphs: the pages that shape the sound draw it, as vectors (antialiased strokes, soft fills, live dots).
  * VCF: filter response + FEG, MIXER: filter, VCA: AEG, FX: one picture per effect type, FREE EG: the four tracks with
  * the playhead, SCENE SETUP: the morph (scene 1, scene 2 and where the morph is between them). */
-extern float fm1anx_cut_range, fm1anx_cut_pivot;
-static float cut_hz_ui(float v) { return 7.6f * fm_exp2f(fm1anx_cut_pivot * (10.5f / 127.f) + (v - fm1anx_cut_pivot) * (fm1anx_cut_range / 127.f)); }
+static float cut_hz_ui(float v) { return 7.6f * fm_exp2f(FM1ANX_CUT_PIVOT * (10.5f / 127.f) + (v - FM1ANX_CUT_PIVOT) * (FM1ANX_CUT_RANGE / 127.f)); }
 static const uint8_t *edit_scene(void) { return vbuf[vcur].scene[ui.m.target == FM1ANX_EDIT_S2 ? 1 : 0]; }
 
 static const fm1anx_voice_t *newest_voice(void)
@@ -2301,11 +2275,6 @@ int app_expect(const char *what, int *got)
     else if (!strcmp(what, "page")) *got = ui.m.btn * 100 + ui.m.page * 10 + ui.m.half;
     else if (!strcmp(what, "target")) *got = ui.m.target;
     else if (!strcmp(what, "morph")) *got = (ui.wheel * 64 + 63) / 127;
-    else if (!strcmp(what, "meter_path")) {
-        uint32_t w = meter_word;
-        *got = 1;
-        for (int j = 0; j < 5; j++) if (!((w >> (4 * j)) & 15u)) *got = 0;
-    }
     else if (!strcmp(what, "sound")) *got = signal_present;
     else if (!strcmp(what, "output_sound")) *got = peak_q > 20;
     else if (!strcmp(what, "cutoff")) *got = vbuf[vcur].scene[0][AN1X_S_VCF_CUTOFF];

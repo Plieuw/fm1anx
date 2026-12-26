@@ -73,7 +73,6 @@ So the filter is rebuilt with DSP techniques from that time:
 - **LPF12 / BPF / HPF12 / BEF:** Chamberlin state-variable filter (1985), 2× oversampled, band state clipped. Top cutoff capped by the stability limit f < 2 − q, as on old digital filters.
 - Resonance: see the table above; self-oscillation only at +102. Details and measurements: CALIBRATION.md.
 
-Listening test: `make build/reso_demo && ./build/reso_demo x reso.wav` (saw C2, cutoff sweep at resonance 0/40/80/110/127 LPF24, then LPF12 and BPF).
 **Next step for authenticity:** a recording of the same sweep on an AN200 or RS7000, so the curve and drive can be matched to it.
 
 ## Layers, stereo, portamento

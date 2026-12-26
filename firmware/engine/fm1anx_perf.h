@@ -41,7 +41,7 @@ typedef struct {
     uint8_t moved[128];                                  /* source touched since patch load (direct control pickup) */
     uint8_t direct_over[AN1X_SCENE_SIZE];                /* scene bytes currently set by direct control */
     int   scene_cc;                                      /* CC that drives the scene morph (default 1) */
-    int   seq_pos, seq_dir;
+    int   seq_pos;
     /* sources (index = code - 96) */
     float src[FM1ANX_SRC_END - FM1ANX_SRC_AT];
     float morph;
@@ -74,7 +74,6 @@ typedef struct {
     float fx_base_dly, fx_base_rev;    /* effect returns from the patch (matrix adds to these) */
     /* the effects run one render block behind the voices (on the second core beside its voices, when there is one):
      * the dry signal waits in a ring, the effects take the block FM1ANX_BLOCK samples back */
-    float fx_in_peak, fx_out_peak;
     float dry_l[2 * FM1ANX_BLOCK], dry_r[2 * FM1ANX_BLOCK];
     float wet_l[FM1ANX_BLOCK], wet_r[FM1ANX_BLOCK];
     uint32_t dry_w;
@@ -125,9 +124,8 @@ int fm1anx_perf_knob_start(const fm1anx_perf_t *pf, int knob);
 int fm1anx_perf_knob_info(const fm1anx_perf_t *pf, int knob, int *param, int *depth, const char **name);
 
 /* render: arp/seq timing, Free EG, matrix, engine, effects */
-/* Consume peaks only between render calls on the audio thread. */
+/* sounding voices, the voice cap and whether the second core fell back since the last read (between renders) */
 typedef struct {
-    float peak[5];
     int voices, cap, fallback;
 } fm1anx_meters_t;
 fm1anx_meters_t fm1anx_read_meters(fm1anx_perf_t *pf);

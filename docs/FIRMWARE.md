@@ -100,7 +100,7 @@ Empty bank A slots play the built-in voices: Voltwerk 128 (`app/site/Voltwerk128
 `tools/make_voltwerk.py` and levelled with `build/bank_levels`). `build/gen_presets` reads that bank through the
 firmware's own SysEx parser and writes `firmware/an1x/an1x_presets.c` (sparse changes to the init voice, Free EG
 against a flat track), so a built-in voice is the voice the bank loads; CI checks the file is up to date, and
-`make test` renders each voice. (The earlier built-in set, `tools/make_presets.py`, is no longer used.) Empty bank B slots play the own init voice `Basic Saw` (`firmware/an1x/an1x_init.c`, written from the parameter meanings;
+`make test` renders each voice. Empty bank B slots play the own init voice `Basic Saw` (`firmware/an1x/an1x_init.c`, written from the parameter meanings;
 no Yamaha voice data).
 
 ## Screen

@@ -23,7 +23,7 @@ int main(void)
         fm1anx_fd_render(&d, trk);
         CHECK(trk[0] == 64 && trk[191] == 192 && trk[96] > 126 && trk[96] < 131, "fe draw ramp");
         d.val[16] = 127; d.val[0] = -127; d.curve[0] = FM1ANX_FD_STEP; fm1anx_fd_render(&d, trk);
-        int ok = 1; for (int i = 0; i < 192; i++) ok &= trk[i] >= 1 && trk[i] <= 255;
+        int ok = 1; for (int i = 0; i < 192; i++) ok &= trk[i] >= 1;
         CHECK(ok && trk[0] == 1 && trk[191] == 255 && trk[5] == 1, "fe draw range 1..255, step holds");
         static fm1anx_fd_t e; fm1anx_fd_init(&e); fm1anx_fd_load(&e, trk, 16); fm1anx_fd_render(&e, back);
         int same = 1; for (int k = 0; k <= 16; k++) same &= e.val[k] == d.val[k];

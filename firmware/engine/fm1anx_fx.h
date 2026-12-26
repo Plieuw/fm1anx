@@ -101,7 +101,6 @@ void fm1anx_fx_apply(fm1anx_fx_t *fx);                 /* after editing fx->s by
 void fm1anx_fx_variation_control(fm1anx_fx_t *fx, float raw);
 void fm1anx_fx_set_var_drywet(fm1anx_fx_t *fx, float raw);
 /* mono in -> stereo out (in may alias outl) */
-void fm1anx_fx_process(fm1anx_fx_t *fx, const float *in, float *outl, float *outr, int n);
 /* stereo in -> stereo out (inputs may alias outputs) */
 void fm1anx_fx_process_stereo(fm1anx_fx_t *fx, const float *inl, const float *inr, float *outl, float *outr, int n);
 

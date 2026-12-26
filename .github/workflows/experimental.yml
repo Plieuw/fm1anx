@@ -39,8 +39,7 @@ jobs:
         env:
           PYTHON: base/.venv/bin/python
         run: |
-          make test-cores build/bench_fx
-          ./build/bench_fx
+          make test-cores
           sh tests/run_fm1_tests.sh
       - name: Firmware (release build)
         env:

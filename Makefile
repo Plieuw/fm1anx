@@ -41,9 +41,6 @@ clean:
 
 .PHONY: test clean render
 
-build/reso_demo: tests/reso_demo.c firmware/engine/fm1anx_engine.c firmware/engine/fm1anx_engine.h
-	@mkdir -p build
-	$(CC) $(CFLAGS) -I firmware/an1x -I firmware/engine tests/reso_demo.c firmware/engine/fm1anx_engine.c -lm -o $@
 
 UI_SRC = firmware/ui/fm1anx_ui.c firmware/ui/fm1anx_fmt.c firmware/ui/fm1anx_fedraw.c
 build/test_ui: tests/test_ui.c $(UI_SRC) firmware/ui/fm1anx_ui.h $(ENGINE_SRC) $(ENGINE_HDR)
@@ -85,6 +82,3 @@ build/trace_song: tests/song.c
 build/trace_guard: CFLAGS += -DTRACE_EXTRA_HEADROOM
 build/trace_fx build/trace_guard: firmware/an1x/an1x_presets.c
 
-build/bench_fx: tests/bench_fx.c firmware/engine/fm1anx_fx.c $(ENGINE_HDR)
-	@mkdir -p build
-	$(CC) $(CFLAGS) -I firmware/an1x -I firmware/engine tests/bench_fx.c firmware/engine/fm1anx_fx.c -lm -o $@

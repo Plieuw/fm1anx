@@ -6,6 +6,9 @@
  */
 #ifndef FM1ANX_ENGINE_H
 #define FM1ANX_ENGINE_H
+/* cutoff 0..127 -> Hz: the span (octaves over the range) and the pivot (ROM CADB0) */
+#define FM1ANX_CUT_RANGE 9.f
+#define FM1ANX_CUT_PIVOT 75.f
 
 #include <stdint.h>
 #include "an1x_voice.h"
@@ -61,7 +64,6 @@ typedef struct {
     float    peg;                /* pitch EG level (1 -> 0) */
     fm1anx_osc_t o1, o2;
     fm1anx_vcf_t vcf;
-    float probe[3];              /* VCF input, VCF output, VCA return */
     float    hpf, fb;            /* HPF state, VCA feedback sample */
     float    dc_x, dc_y;         /* DC cut after the mixer (AC coupling) */
     float    cz1, cz2;           /* oscillator top lift (polyBLEP-4 droop), two samples back */

@@ -351,7 +351,7 @@ static inline float xg_clip(float x, float edge)
     return s + (h - s) * edge;
 }
 
-float fm1anx_dist_trim = 0.18f;              /* distortion output vs the dry level (calibration) */
+#define DIST_TRIM 0.18f                      /* distortion output vs the dry level (calibration) */
 /* The distortions keep their level over the drive: the output is scaled by the clipper's rms at drive 50 over its
  * rms at this drive (a 0.5 sine), so a barely driven one isn't 17 dB under a driven one (0.18 is set where it
  * saturates; Acid 1 / 3 sat there at -16 / -17 dB). Drive 50 is unchanged. */
@@ -644,7 +644,7 @@ static void var_apply(fm1anx_fx_t *fx)
         fx->v_drive = 1.f + 40.f * clampf(p[0] * 0.01f, 0.f, 1.f);
         fx->v_edge = amp == 3 ? 0.2f : amp == 2 ? 0.45f : 0.7f;
         fx->v_lpf_k = p[2] >= 60 ? 1.f : 1.f - expf(-2.f * PI_F * xg_freq(p[2] < 34 ? 34 : p[2]) / sr);
-        fx->v_out = clampf(p[3] * 0.01f, 0.f, 1.f) * 0.9f * fm1anx_dist_trim;
+        fx->v_out = clampf(p[3] * 0.01f, 0.f, 1.f) * 0.9f * DIST_TRIM;
         if (amp) for (int ch = 0; ch < 2; ch++)
             bq_set(&fx->v_deq[ch][1], 2, amp == 1 ? 4000.f : 5500.f, amp == 1 ? -6.f : -3.f, 0.707f, sr);
         break; }
@@ -657,7 +657,7 @@ static void var_apply(fm1anx_fx_t *fx)
         for (int ch = 0; ch < 2; ch++) bq_set(&fx->v_deq[ch][0], 1, clampf(mf, 100.f, 10000.f), mg, 1.0f, sr);
         for (int ch = 0; ch < 2; ch++) bq_set(&fx->v_deq[ch][1], 2, clampf(hf, 500.f, 16000.f), hg, 0.707f, sr);
         fx->v_lpf_k = 1.f - expf(-2.f * PI_F * (t == FX_VAR_OVERDRIVE ? 4200.f : 9000.f) / sr);
-        fx->v_out = clampf(p[5] / 100.f, 0.f, 1.f) * 0.9f * fm1anx_dist_trim;
+        fx->v_out = clampf(p[5] / 100.f, 0.f, 1.f) * 0.9f * DIST_TRIM;
         if (t == FX_VAR_DIST_ROT) { fx->v_rate = k_xg_lfo[40]; fx->v_depth = 0.8f; }
         break; }
     default: break;
@@ -1016,13 +1016,3 @@ void fm1anx_fx_process_stereo(fm1anx_fx_t *fx, const float *inl, const float *in
     FM1ANX_FAR(fx_loop)(fx, inl, inr, outl, outr, n);
 }
 
-void fm1anx_fx_process(fm1anx_fx_t *fx, const float *in, float *outl, float *outr, int n)
-{
-    float tmp[64];
-    while (n > 0) {
-        int m = n < 64 ? n : 64;
-        memcpy(tmp, in, sizeof(float) * (size_t)m);
-        fm1anx_fx_process_stereo(fx, tmp, tmp, outl, outr, m);
-        in += m; outl += m; outr += m; n -= m;
-    }
-}

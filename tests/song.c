@@ -17,7 +17,6 @@
 #define SR 44100
 
 static an1x_voice_t voices[128], cur;
-extern float fm1anx_lad_k, fm1anx_lad_c, fm1anx_fc_max, fm1anx_cut_range, fm1anx_cut_pivot, fm1anx_feg_oct, fm1anx_key_scale, fm1anx_lvl_exp, fm1anx_vol_db, fm1anx_mix_k, fm1anx_mix_c, fm1anx_dist_trim;
 static uint8_t upat[128 * AN1X_SEQ_SIZE];
 static void (*pend)(uint32_t);                  /* a stand-in second core (TWO=1): the job runs at wait() */
 static int fake_run(void (*fn)(uint32_t), uint32_t a) { (void)a; pend = fn; return 1; }
@@ -54,20 +53,6 @@ int main(int argc, char **argv)
     }
     fclose(f);
     double tps = argc > 5 && atof(argv[5]) > 0 ? atof(argv[5]) : 384.0;
-    { extern float fm1anx_ctrl_load, fm1anx_rev_load; if (getenv("CTRLW")) fm1anx_ctrl_load = (float)atof(getenv("CTRLW")); if (getenv("REVW")) fm1anx_rev_load = (float)atof(getenv("REVW")); }
-    { extern int fm1anx_fb_hold; if (getenv("FBHOLD")) fm1anx_fb_hold = atoi(getenv("FBHOLD")); }
-    if (getenv("FCMAX")) fm1anx_fc_max = (float)atof(getenv("FCMAX"));
-    if (getenv("CUTR")) fm1anx_cut_range = (float)atof(getenv("CUTR"));
-    if (getenv("CUTP")) fm1anx_cut_pivot = (float)atof(getenv("CUTP"));
-    if (getenv("FEGO")) fm1anx_feg_oct = (float)atof(getenv("FEGO"));
-    if (getenv("KEYS")) fm1anx_key_scale = (float)atof(getenv("KEYS"));
-    if (getenv("LVLX")) fm1anx_lvl_exp = (float)atof(getenv("LVLX"));
-    if (getenv("VOLDB")) fm1anx_vol_db = (float)atof(getenv("VOLDB"));
-    if (getenv("DISTT")) fm1anx_dist_trim = (float)atof(getenv("DISTT"));
-    if (getenv("LADK")) fm1anx_lad_k = (float)atof(getenv("LADK"));
-    if (getenv("LADC")) fm1anx_lad_c = (float)atof(getenv("LADC"));
-    if (getenv("MIXC")) fm1anx_mix_c = (float)atof(getenv("MIXC"));
-    if (getenv("MIXK")) fm1anx_mix_k = (float)atof(getenv("MIXK"));
     static fm1anx_engine_t eng; static fm1anx_fx_t fx; static fm1anx_perf_t pf;
     fm1anx_init(&eng, SR, FM1ANX_MAX_VOICES); if (getenv("TWO")) fm1anx_set_worker(&eng, fake_run, fake_wait); fm1anx_fx_init(&fx, SR); fm1anx_perf_init(&pf, &eng, getenv("NOFX") ? 0 : &fx, SR);
     fm1anx_perf_set_user_patterns(&pf, upat);

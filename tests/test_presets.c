@@ -1,4 +1,4 @@
-/* fm1anx: the built-in voices match their SysEx export byte for byte (tools/make_presets.py --syx), every one
+/* fm1anx: the built-in voices match their SysEx export byte for byte (app/site/Voltwerk128.syx), every one
  * renders: sound, no NaN, no clipping far over full scale. plieuwski */
 #include <stdio.h>
 #include <string.h>

@@ -11,18 +11,18 @@
 
 /* --- helpers ------------------------------------------------------------ */
 static inline float clampf(float x, float lo, float hi) { return x < lo ? lo : x > hi ? hi : x; }
-float fm1anx_fc_max = 18000.f;               /* top of the cutoff range */
-float fm1anx_feg_oct = 16.1f, fm1anx_key_scale = 1.f;    /* FEG depth range over +-127 (0.127 oct/step, recorded), keytrack scale */
-float fm1anx_lvl_exp = 1.f;                 /* VCO level curve exponent */
-float fm1anx_vol_db = 0.3762875f;               /* VCA volume dB per step (calibration) */
-float fm1anx_ctrl_load = 0.5f;
+#define FC_MAX   18000.f                     /* top of the cutoff range */
+#define FEG_OCT  16.1f                       /* FEG depth range over +-127 (0.127 oct/step, recorded) */
+#define VOL_DB   0.3762875f                  /* VCA volume dB per step (calibration) */
+#define CTRL_LOAD 0.5f                       /* the first core's control work, in voices */
 /* VCA feedback reshapes the voice (into the mixer's symmetric saturation: odd harmonics up, even down) but on the
  * AN1x it doesn't make it louder: filter_max_decay_res102 against ..._fb105 have the same total (their noise floors
  * differ by the same 18 dB as the notes). So the voice output is trimmed by the mixer energy without the fed-back
  * part over the energy with it (~20 ms, only ever down, outside the loop: the sound in the loop is unchanged). */
-int fm1anx_fb_hold = 1;
-float fm1anx_lad_k = 4.2f, fm1anx_lad_c = 5.f;   /* ladder input headroom: a full-level sine (edge 0) passes clean, hot stacks bend */
-float fm1anx_mix_k = 6.f, fm1anx_mix_c = 10.f;   /* mixer: clean up to 6 (~10x a saw's rms), ceiling 10 */
+#define LAD_K 4.2f                           /* ladder input headroom: a full-level sine (edge 0) passes clean, */
+#define LAD_C 5.f                            /* hot stacks bend */
+#define MIX_K 6.f                            /* mixer: clean up to 6 (~10x a saw's rms), ceiling 10 */
+#define MIX_C 10.f
 static inline float bip(float v)  { return (v - 64.f) * (1.f / 64.f); }   /* 64-centred -> -1..1 */
 static inline float uni(float v)  { return v * (1.f / 127.f); }
 static inline float semis(float s) { return s == 0.f ? 1.f : exp2f(s * (1.f / 12.f)); }
@@ -80,7 +80,7 @@ static inline float h8_vca(float volume, float sense, int velocity)
 {
     if (volume <= 0.f) return 0.f;
     float touch = sense < 0.f ? -sense * velocity : sense * (127 - velocity);
-    int code = grid(clampf((127.f - volume) * (fm1anx_vol_db * (1024.f / 6.0206f)) + touch, 0.f, 16384.f));
+    int code = grid(clampf((127.f - volume) * (VOL_DB * (1024.f / 6.0206f)) + touch, 0.f, 16384.f));
     if (!code) return 32767.f / 32768.f;
     int word = (int)(32768.f * pitch_ratio(-4 * (((code - 1) & 1023) + 1)));
     return (float)(word >> ((code - 1) >> 10)) / 32768.f;
@@ -164,12 +164,11 @@ static inline float eg_remaining(float gain, int n)
 static inline float lfo_delay(float v) { return 0.001f * exp2f(v * (13.3f / 127.f)); }
 /* CADB0: map the signed control word to the measured octave span.
  * CAEB0: HPF one-pole coefficient corresponds to 16 steps per octave. */
-float fm1anx_cut_range = 9.f, fm1anx_cut_pivot = 75.f;
 static inline int cutoff_word(float v) { return grid(v * (256.f / 3.f)) - 2594; }
 static inline float cut_hz(float v)
 {
-    float delta = (cutoff_word(v) - cutoff_word(fm1anx_cut_pivot)) * (3.f / 256.f);
-    return 7.6f * exp2f(fm1anx_cut_pivot * (10.5f / 127.f) + delta * (fm1anx_cut_range / 127.f));
+    float delta = (cutoff_word(v) - cutoff_word(FM1ANX_CUT_PIVOT)) * (3.f / 256.f);
+    return 7.6f * exp2f(FM1ANX_CUT_PIVOT * (10.5f / 127.f) + delta * (FM1ANX_CUT_RANGE / 127.f));
 }
 static float hpf_hz(float v)
 {
@@ -415,7 +414,7 @@ static void vco_params(vco_p_t *p, const float *s, int base, float lvl)
     p->pwm_depth = bip(s[base + AN1X_VCO_PWM_DEPTH]) * 0.45f;
     p->pwm_src   = (int)s[base + AN1X_VCO_PWM_SRC];
     p->pmod      = pitch_mod_depth(w2(s, base + AN1X_VCO_PMOD_MSB) - 128.f);
-    p->level     = lvl > 0.f ? powf(lvl, fm1anx_lvl_exp) : 0.f;
+    p->level     = lvl > 0.f ? lvl : 0.f;
 }
 
 /* Parameter groups, as the H8 converts them: a moved byte reworks only the coefficients that read it. Each
@@ -502,9 +501,9 @@ static void derive_groups(block_p_t *b, const float *s, float sr, unsigned m)
     b->vcf_type   = (int)s[AN1X_S_VCF_TYPE];
     b->cutoff_oct = log2f(cut_hz(s[AN1X_S_VCF_CUTOFF]));
     b->res        = clampf((s[AN1X_S_RESONANCE] - 25.f) / 102.f, -0.12f, 1.f);   /* 0x0D..0x7F = -12..+102 */
-    b->feg_oct    = clampf(w2(s, AN1X_S_FEG_DEPTH) - 128.f, -128.f, 127.f) * (fm1anx_feg_oct / 127.f);  /* linear: +24, +32, +127 recorded (0.127 oct per step) */
+    b->feg_oct    = clampf(w2(s, AN1X_S_FEG_DEPTH) - 128.f, -128.f, 127.f) * (FEG_OCT / 127.f);  /* linear: +24, +32, +127 recorded (0.127 oct per step) */
     b->feg_vel    = bip(s[AN1X_S_FEG_VEL]);
-    b->keytrk     = bip(s[AN1X_S_VCF_KEYTRK]) * fm1anx_key_scale;
+    b->keytrk     = bip(s[AN1X_S_VCF_KEYTRK]);
     b->vcf_mod_oct= bip(s[AN1X_S_VCF_MOD]) * 4.f;
     }
     if (m & G_AEG) {
@@ -968,7 +967,7 @@ static inline __attribute__((always_inline)) float vcf_tick(fm1anx_vcf_t *f, flo
     if (type <= 1) {                                       /* ladder */
         /* compensated; the feedback term saturates at the old ceiling (k 4.15 x 2), so at
          * low resonance a full-level wave passes clean (the AN1x keeps a sine a sine) */
-        float in = fm1anx_dsp_knee(x * (1.f + c->k) - ladder_feedback(c->k * f->y[3]), fm1anx_lad_k, fm1anx_lad_c);
+        float in = fm1anx_dsp_knee(x * (1.f + c->k) - ladder_feedback(c->k * f->y[3]), LAD_K, LAD_C);
         float a = 1.f - 1.3f * c->g;
         for (int i = 0; i < 4; i++) {
             float y = c->g * (in + 0.3f * f->x[i]) + a * f->y[i];
@@ -1392,10 +1391,9 @@ typedef struct {
 } vloop_t;
 FM1ANX_HOT static void voice_loop(fm1anx_voice_t *v, const vloop_t *L, float *outl, float *outr, int n)
 {
-    float pre = v->probe[0], post = v->probe[1], amp = v->probe[2];
     float a = L->a0, da = L->da;
     fm1anx_env_t env = v->aeg;
-    const int hold = L->fbk > 0.f && fm1anx_fb_hold;
+    const int hold = L->fbk > 0.f;
     float fe_in = v->fe_in, fe_mix = v->fe_mix, fbc = v->fbc, dfbc = 0.f;
     if (hold) {                                         /* this block ramps to the trim the last one measured */
         float t = fe_mix > 1e-12f ? sqrtf(fe_in / fe_mix) : 1.f;
@@ -1435,15 +1433,10 @@ FM1ANX_HOT static void voice_loop(fm1anx_voice_t *v, const vloop_t *L, float *ou
 
         /* Return the modulated VCA to the mixer next sample, before level trim and pan. */
         v->fb = y * a * L->vca_gain;
-        /* Each core owns its voices until join. No shared meter writes. */
-        if (fabsf(mix) > pre) pre = fabsf(mix);
-        if (fabsf(y) > post) post = fabsf(y);
-        if (fabsf(v->fb) > amp) amp = fabsf(v->fb);
         float o = v->fb * L->volume;
         if (hold) { fbc += dfbc; o *= fbc; }
         outl[i] += o * L->gl; outr[i] += o * L->gr;
     }
-    v->probe[0] = pre; v->probe[1] = post; v->probe[2] = amp;
     v->fe_in = fe_in; v->fe_mix = fe_mix; v->fbc = fbc;
     if (L->exact) v->aeg = env;
 }
@@ -1482,19 +1475,15 @@ static fm1anx_vmod_t g_vmlast[32]; static int g_nvmlast = -1;
 static block_p_t g_vb[FM1ANX_MAX_VOICES];        /* per voice (matrix key / velocity / random) */
 static float g_scn[3][AN1X_SCENE_SIZE];
 static unsigned g_bvalid;
-static float g_bconfig[7];
+static float g_bconfig;
 
 /* The scenes above contain the actual smoothed, modulated values, not the raw patch bytes.
- * Reuse the derived coefficients only when those values and the calibration are unchanged.
+ * Reuse the derived coefficients only when those values and the sample rate are unchanged.
  * No extra per-voice storage; the same scene buffers already serve the layer/matrix paths. */
 static void shared_config(float sr)
 {
-    const float cfg[] = { sr, fm1anx_lvl_exp, fm1anx_vol_db, fm1anx_feg_oct,
-                          fm1anx_key_scale, fm1anx_cut_range, fm1anx_cut_pivot };
-    for (unsigned i = 0; i < sizeof cfg / sizeof cfg[0]; i++) {
-        if (g_bconfig[i] != cfg[i]) g_bvalid = 0;
-        g_bconfig[i] = cfg[i];
-    }
+    if (g_bconfig != sr) g_bvalid = 0;
+    g_bconfig = sr;
 }
 
 static uint32_t g_bver[3];                       /* bumped whenever a set's coefficients change */
@@ -1595,12 +1584,12 @@ static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *li
         float velf = 1.f + bp->feg_vel * (vel - 1.f) * (bp->feg_vel > 0 ? 1.f : -1.f);
         float oct = bp->cutoff_oct + bp->feg_oct * fegl * velf
                   + bp->keytrk * ((float)v->note - 60.f) / 12.f + bp->vcf_mod_oct * l1v;
-        float fc = clampf(exp2f(oct), 8.f, fminf(fm1anx_fc_max, sr * 0.45f));   /* AN1x top: resonant peak at ~18 kHz */
+        float fc = clampf(exp2f(oct), 8.f, fminf(FC_MAX, sr * 0.45f));   /* AN1x top: resonant peak at ~18 kHz */
         vcf_coef_t vc = vcf_coefs(fc, bp->res, sr, bp->vcf_type);
         if (live && v->age >= newest) {                       /* the screen's live values: the newest voice's */
             newest = v->age;
             e->live_age = v->age;
-            e->live_cutoff = clampf(fm1anx_cut_pivot + (oct - 2.92599941f - fm1anx_cut_pivot * (10.5f / 127.f)) * (127.f / fm1anx_cut_range), 0.f, 127.f);   /* cut_hz inverse */
+            e->live_cutoff = clampf(FM1ANX_CUT_PIVOT + (oct - 2.92599941f - FM1ANX_CUT_PIVOT * (10.5f / 127.f)) * (127.f / FM1ANX_CUT_RANGE), 0.f, 127.f);   /* cut_hz inverse */
             e->live_pw[0] = clampf(pw1 * 128.f, 0.f, 127.f);
             e->live_pw[1] = clampf(pw2 * 128.f, 0.f, 127.f);
             e->live_sync = clampf(64.f + (bp->alg >= 1 ? log2f(sync_mul) * 12.f : 0.f), 0.f, 127.f);
@@ -1676,7 +1665,7 @@ static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *li
             drive = fmaxf(drive, floor_gain - bp->v2.level - bp->ring - bp->noise - bp->feedback);
         }
         vloop_t L = { pp, bp->noise > 0.f, bp->ring > 0.f, drive, bp->v2.level, bp->feedback, bp->ring, bp->noise,
-                      hpf_g, clampf((bp->feedback - 0.6f) * 2.5f, 0.f, 1.f), vc, bp->vcf_type, vca_gain, level * v->stack_trim, gl, gr, a, da, fm1anx_mix_k, fm1anx_mix_c, exact, bp->aeg };
+                      hpf_g, clampf((bp->feedback - 0.6f) * 2.5f, 0.f, 1.f), vc, bp->vcf_type, vca_gain, level * v->stack_trim, gl, gr, a, da, MIX_K, MIX_C, exact, bp->aeg };
         FM1ANX_FAR(voice_loop)(v, &L, outl, outr, n);
         if (v->aeg.stage == 0) { v->note = -1; v->gate = 0; }
         /* denormal guard (see fm1anx_fx.c) */
@@ -1789,7 +1778,7 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
      * same order (bit-identical: tests/test_cores.c). */
     int n1 = (cnt + 1) / 2;
     if (e->post && cnt > 1) {
-        n1 = (int)(((float)cnt + e->fx_load - fm1anx_ctrl_load) * 0.5f + 0.5f);
+        n1 = (int)(((float)cnt + e->fx_load - CTRL_LOAD) * 0.5f + 0.5f);
         if (n1 < 0) n1 = 0;
         if (n1 > cnt) n1 = cnt;
     }

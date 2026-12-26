@@ -67,8 +67,6 @@ int  fm1anx_ui_page_group(int btn, int page);      /* FM1ANX_GRP_* of a page und
 int  fm1anx_ui_group(const fm1anx_ui_t *ui);        /* FM1ANX_GRP_* of the page shown */
 int  fm1anx_ui_row(const fm1anx_ui_t *ui);          /* FM1ANX_ROW_* (Edit matrix), -1 for a knob group */
 int  fm1anx_ui_is_matrix(const fm1anx_ui_t *ui);
-int  fm1anx_ui_owner(const char *page);
-int  fm1anx_ui_row_owned(int btn, int row);            /* the FM1ANX_BTN_* a page is under, -1: none */
 void fm1anx_ui_title(const fm1anx_ui_t *ui, char *out, int n);           /* "OSC VCO1  A 1/4  S1" */
 void fm1anx_ui_label(const fm1anx_ui_t *ui, int slot, char *name, char *val, int n);
 float fm1anx_ui_pickup_pos(const fm1anx_ui_t *ui, int k);                /* where pot k must go to pick up */

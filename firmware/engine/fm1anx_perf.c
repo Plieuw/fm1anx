@@ -952,7 +952,7 @@ static void modulate(fm1anx_perf_t *pf)
     }
 }
 
-float fm1anx_rev_load = 1.6f;
+#define REV_LOAD 1.6f
 /* --- process ------------------------------------------------------------------------------ */
 /* the effects' share of a block (runs on the second core when there is one): the dry block FM1ANX_BLOCK samples back */
 #define DRY_MASK (2u * FM1ANX_BLOCK - 1u)
@@ -975,8 +975,6 @@ static void fx_post(void *ctx)
     float pk = 0.f;
     for (int i = 0; i < m; i++) {
         float l = fabsf(il[i]), rpk = fabsf(ir[i]);
-        if (l > pf->fx_in_peak) pf->fx_in_peak = l;
-        if (rpk > pf->fx_in_peak) pf->fx_in_peak = rpk;
         float a = l + rpk;
         if (a > pk) pk = a;
     }
@@ -990,8 +988,6 @@ static void fx_post(void *ctx)
     float po = 0.f;
     for (int i = 0; i < m; i++) {
         float l = fabsf(pf->wet_l[i]), rp = fabsf(pf->wet_r[i]);
-        if (l > pf->fx_out_peak) pf->fx_out_peak = l;
-        if (rp > pf->fx_out_peak) pf->fx_out_peak = rp;
         if (l + rp > po) po = l + rp;
     }
     if (pk < 1e-6f && po < 3e-5f) pf->fx_quiet += (uint32_t)m; else pf->fx_quiet = 0;
@@ -1050,16 +1046,7 @@ fm1anx_meters_t fm1anx_read_meters(fm1anx_perf_t *pf)
 {
     fm1anx_engine_t *e = pf->e;
     fm1anx_meters_t m = {0};
-    for (int i = 0; i < e->nvoices; i++) {
-        fm1anx_voice_t *v = &e->voice[i];
-        if (v->aeg.stage) m.voices++;
-        for (int j = 0; j < 3; j++) {
-            if (v->probe[j] > m.peak[j]) m.peak[j] = v->probe[j];
-            v->probe[j] = 0.f;
-        }
-    }
-    m.peak[3] = pf->fx_in_peak; m.peak[4] = pf->fx_out_peak;
-    pf->fx_in_peak = pf->fx_out_peak = 0.f;
+    for (int i = 0; i < e->nvoices; i++) if (e->voice[i].aeg.stage) m.voices++;
     m.cap = e->cap; m.fallback = e->worker_fallback;
     e->worker_fallback = 0;
     return m;
@@ -1130,7 +1117,7 @@ void fm1anx_perf_mix(fm1anx_perf_t *pf, float *outl, float *outr, int n)
                 {   /* their cost in voices (measured on TekkLine): chain 0.3, variation 0.5, delay 0.3, reverb 1.6 */
                     const fm1anx_fx_settings_t *fs = &pf->fx->s;
                     pf->e->fx_load = 0.3f + (fs->var_wet > 0.f ? 0.5f : 0.f) + (fs->dly_return > 0.f ? 0.3f : 0.f)
-                                   + (fs->rev_return > 0.f ? (pf->fx->rev_div == 4 ? fm1anx_rev_load * 0.5f : fm1anx_rev_load) : 0.f);
+                                   + (fs->rev_return > 0.f ? (pf->fx->rev_div == 4 ? REV_LOAD * 0.5f : REV_LOAD) : 0.f);
                 }
                 fm1anx_fx_set_tempo(pf->fx, (float)bpm);
                 pf->fx_m = m;
