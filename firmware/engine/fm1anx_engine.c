@@ -1315,7 +1315,10 @@ static void slew(fm1anx_engine_t *e, int set, float *v, float k, int same)
         v[i] = value - v[i - 1] * 128.f;
     }
     for (int i = 0; i < SCN_USED; i++)
-        if (k_slew[i]) { sm[i] += (v[i] - sm[i]) * k; v[i] = sm[i]; } else sm[i] = v[i];
+        if (k_slew[i]) {                               /* arrived: exactly (no endless subnormal approach) */
+            float d = v[i] - sm[i];
+            sm[i] = d > -1e-5f && d < 1e-5f ? v[i] : sm[i] + d * k; v[i] = sm[i];
+        } else sm[i] = v[i];
     g_settled[set] = dmax < 1e-4f;
 }
 
@@ -1326,6 +1329,18 @@ static void slew(fm1anx_engine_t *e, int set, float *v, float k, int same)
 static struct { const void *patch; uint8_t a[SCN_USED], b[SCN_USED]; float m; float md[SCN_USED]; int16_t ov[SCN_USED];
                 float out[SCN_USED]; int valid; } g_bsc[3];
 static int g_bsame[3];                                 /* this block's build repeated the last one (slew may rest) */
+
+/* PEG Decay is signed: its sign picks the mode (negative: Depth is the end pitch, AN1x manual p.55), its size the time.
+ * A matrix or knob offset changes the time only: it keeps the side the voice's own value is on and stops at the
+ * shortest time, rather than crossing 0 (no decay at all) into the reverse mode. Without that, DX E.Piano's key ->
+ * PEG Decay turned every note under F#2 into a reversed PEG: its PEG-driven FM rose and held, a harsh tone instead
+ * of the bell attack. */
+static inline float peg_decay_offset(float base, float v)
+{
+    if (base == 64.f) return v;
+    float side = base > 64.f ? 1.f : -1.f, mag = (v - 64.f) * side;
+    return 64.f + side * (mag < 1.f ? 1.f : mag);
+}
 
 static void build_scene(const fm1anx_engine_t *e, float m, int layer, int set, float *out)
 {   /* set: 0 global, 1 / 2 the layers (the cache slot) */
@@ -1343,6 +1358,10 @@ static void build_scene(const fm1anx_engine_t *e, float m, int layer, int set, f
     for (int i = 0; i < SCN_USED; i++) {
         float v = ov[i] >= 0 ? (float)ov[i] : (float)a[i] + (float)(b[i] - a[i]) * m + md[i];
         out[i] = v < 0.f ? 0.f : v > 127.f ? 127.f : v;
+    }
+    if (ov[AN1X_S_PEG_DECAY] < 0 && md[AN1X_S_PEG_DECAY] != 0.f) {
+        int i = AN1X_S_PEG_DECAY;
+        out[i] = peg_decay_offset((float)a[i] + (float)(b[i] - a[i]) * m, out[i]);
     }
     const uint8_t *pick = m < 0.5f ? a : b;
     for (unsigned i = 0; i < sizeof k_switch; i++) if (ov[k_switch[i]] < 0) out[k_switch[i]] = pick[k_switch[i]];
@@ -1531,7 +1550,9 @@ static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *li
                     if (idx && m->layer_mask && !(m->layer_mask & (1 << (idx - 1)))) continue;
                     float src = m->src == FM1ANX_VSRC_KEY ? ((float)v->note - 60.f) / 64.f
                               : m->src == FM1ANX_VSRC_VEL ? vel : v->rnd;
-                    sc[m->dest] = clampf(sc[m->dest] + src * m->amount, 0.f, 127.f);
+                    float was = sc[m->dest];
+                    sc[m->dest] = clampf(was + src * m->amount, 0.f, 127.f);
+                    if (m->dest == AN1X_S_PEG_DECAY) sc[m->dest] = peg_decay_offset(was, sc[m->dest]);
                     if (m->dest < SCN_USED) gm |= g_grp[m->dest];
                 }
                 g_vb[vi] = g_bset[idx];
@@ -1656,6 +1677,9 @@ static void render_voices(fm1anx_engine_t *e, const rctx_t *c, const uint8_t *li
             v->kill = 0; v->gate = 0; v->note = -1;
         } else if (!exact) da = (eg_block(&v->aeg, &bp->aeg, n) - a) / (float)n;
         v->peg *= eg_remaining(bp->peg_coef, n);
+        if (v->peg < 1e-6f) v->peg = 0.f;   /* ended (under 0.0001 semitone at full depth): before it reaches the
+                                             * subnormal range, where every use of it, ~30 float operations a voice a
+                                             * block, takes the FPU's slow path */
         /* Provisional VCO1 bleed at the top two resonance settings.
          * Factory 095 has zero mixer levels. Use the actual oscillator,
          * never an impulse or free-running filter. Fade as other inputs rise. */
@@ -1773,20 +1797,24 @@ static void render_block(fm1anx_engine_t *e, float *outl, float *outr, int n)
     c.tune_ratio = e->tune_semis == 0.f ? 1.f : semis(e->tune_semis);
     for (int idx = 0; idx < 3; idx++)
         if (!idx || need[idx]) c.mod[idx] = advance_lfo(e, idx, &bset[idx], n);
-    /* The second core runs the effects as well as its voices: give it that much fewer, so both finish together
-     * (the first core's control work is about half a voice). The same split on one core, so both add up in the
-     * same order (bit-identical: tests/test_cores.c). */
-    int n1 = (cnt + 1) / 2;
-    if (e->post && cnt > 1) {
+    /* Two phases on two cores. A full block: the effects run on the second core while the first does the control work
+     * (above) and then the first `lead` voices, as many as the effects outlast that work; then the other voices are
+     * halved. A short span: the effects go with the second core's voices, so it gets that many fewer. The split
+     * leaves out whether the second core takes part, so one core adds the voices in the same order (bit for bit). */
+    int lead_plan = 0, n1;
+    if (e->post && n >= FM1ANX_BLOCK / 2) {
+        float spare = e->fx_load - CTRL_LOAD;
+        lead_plan = spare > 0.f ? (int)(spare + 0.5f) : 0;
+        if (lead_plan > cnt) lead_plan = cnt;
+        n1 = lead_plan + (cnt - lead_plan + 1) / 2;
+    } else if (e->post && cnt > 1) {
         n1 = (int)(((float)cnt + e->fx_load - CTRL_LOAD) * 0.5f + 0.5f);
         if (n1 < 0) n1 = 0;
         if (n1 > cnt) n1 = cnt;
-    }
+    } else n1 = (cnt + 1) / 2;
     e->live_age = 0;
-    /* Use the odd voice during FX. Preserve both bank boundaries and
-     * addition order, including when a job was refused or cancelled. */
-    int lead = pending && (cnt & 1);
-    if (lead) render_voices(e, &c, list, 1, outl, outr, n, 1);
+    int lead = pending ? lead_plan : 0;
+    if (lead) render_voices(e, &c, list, lead, outl, outr, n, 1);
     if (early && (!pending || e->wait2() != 0)) {
         e->worker_fallback = 1;
         worker = 0;

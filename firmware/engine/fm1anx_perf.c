@@ -1032,11 +1032,12 @@ static void dac_out(fm1anx_perf_t *pf, float *outl, float *outr, int m)
         dl0 = yl; dl1 = hpl; dr0 = yr; dr1 = hpr;
         outl[i] = hpl + hl; outr[i] = hpr + hr;
     }
-#define DN(x) ((x) > -1e-20f && (x) < 1e-20f ? 0.f : (x))
-    pf->dac.lp[0] = lpl; pf->dac.lp[1] = lpr;
+    /* silent states to zero well before the subnormal range (the hiss is added after them, so nothing keeps them up) */
+#define DN(x) ((x) > -1e-15f && (x) < 1e-15f ? 0.f : (x))
+    pf->dac.lp[0] = DN(lpl); pf->dac.lp[1] = DN(lpr);
     pf->dac.z[0][0] = DN(l0); pf->dac.z[0][1] = DN(l1); pf->dac.z[0][2] = DN(l2); pf->dac.z[0][3] = DN(l3);
     pf->dac.z[1][0] = DN(r0); pf->dac.z[1][1] = DN(r1); pf->dac.z[1][2] = DN(r2); pf->dac.z[1][3] = DN(r3);
-    pf->dac.dc[0][0] = dl0; pf->dac.dc[0][1] = DN(dl1); pf->dac.dc[1][0] = dr0; pf->dac.dc[1][1] = DN(dr1);
+    pf->dac.dc[0][0] = DN(dl0); pf->dac.dc[0][1] = DN(dl1); pf->dac.dc[1][0] = DN(dr0); pf->dac.dc[1][1] = DN(dr1);
 #undef DN
     pf->dac.rng = r;
 }

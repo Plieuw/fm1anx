@@ -15,6 +15,17 @@ De notities van 2.0 tot 2.5.10, eerder in losse bestanden. Nieuwste onderaan. Me
 
 
 
+
+## 2.5.24 — Hypno kraakt niet meer, DX E.Piano heel
+
+**CPU (Hypno, preset 100):**
+- Subnormale getallen. De pitch-EG daalt per blok exponentieel naar nul en kwam zo in het subnormale bereik. Elke stem die lang klinkt (Hypno: tien stemmen met lange release) deed dan per blok ~30 floatbewerkingen op het trage pad van de FPU. Op de host was dat bijna de helft van de rekentijd van Hypno. Nu wordt de PEG onder 1e-6 nul. Hetzelfde geldt voor de slew van de sceneparameters (gaat nu exact naar het doel) en voor alle DAC-filters bij stilte (die worden nu onder 1e-15 op nul gezet). Een denormal-trap over alle 256 presets (fabriek en Voltwerk) laat nu alleen nog een paar honderd gevallen in reverb-staarten zien, waar het er eerst tot 73.000 per preset waren.
+- Taakverdeling over de twee kernen. Bij een vol blok draait de tweede kern eerst de effecten, terwijl de eerste kern de besturing doet. Daarna verdelen ze de stemmen. Tot nu toe kreeg de tweede kern in die tweede fase stemmen minder voor de effecten, die op dat moment al klaar waren. Nu rendert de eerste kern al stemmen zolang de effecten langer duren dan de besturing, en daarna worden de overige stemmen gehalveerd. Bij korte stukken (gate-splits) gaan de effecten met de stemmen van de tweede kern mee, zoals eerst. Eén kern telt nog steeds bit voor bit gelijk op.
+- Hypno op twee kernen op de host: 1,71 % → 1,08 % van realtime. Ter vergelijking: Plastik 0,94 → 0,82, Poptart en TekkLine gelijk.
+- tests/song.c: met CPU=1 TWO=1 geeft hij de bloktijd zoals twee kernen die nemen (per overdracht de langste van de twee).
+
+**DX E.Piano:** de matrix stuurt Key → PEG Decay. Onder F#2 werd de decay daardoor negatief, dus de PEG ging in omgekeerde modus. De FM die door de PEG gestuurd wordt bleef dan vol staan: een harde toon met een zwakke grondtoon, tot 20 dB zachter. Een matrix- of knopverschuiving verandert nu alleen de decaytijd (houdt de kant van de eigen waarde aan en stopt bij de kortste tijd). Het niveau loopt nu gelijkmatig over het klavier.
+
 ## 2.5.23 — opgeschoond
 
 Wat weg is, omdat niets het nog gebruikt:

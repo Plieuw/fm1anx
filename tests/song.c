@@ -1,3 +1,4 @@
+#define _POSIX_C_SOURCE 199309L
 /* fm1anx: plays one of the AN1x's demo songs (an event list from tools/an1x_extract.py demos) through the engine
  * with the demo voices, for comparing with a recording of the AN1x playing it:
  *   ./build/song demovoices.syx patterns.syx Song.txt out.wav [ticks a second]
@@ -8,6 +9,7 @@
  * plieuwski */
 #include <math.h>
 #include <stdio.h>
+#include <time.h>
 #include <stdlib.h>
 #include <string.h>
 #include "an1x_sysex.h"
@@ -18,10 +20,21 @@
 
 static an1x_voice_t voices[128], cur;
 static uint8_t upat[128 * AN1X_SEQ_SIZE];
-static void (*pend)(uint32_t);                  /* a stand-in second core (TWO=1): the job runs at wait() */
-static int fake_run(void (*fn)(uint32_t), uint32_t a) { (void)a; pend = fn; return 1; }
-static int fake_wait(void) { if (pend) pend(0); pend = 0; return 0; }
-
+static void (*pend)(uint32_t); static uint32_t pend_a;   /* a stand-in second core (TWO=1): the job runs at wait() */
+static double now_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
+/* CPU=1: the block's time as two cores would take it: each handoff costs the longer of the main core's span (run to
+ * wait) and the job; the rest is serial */
+static double t_run, t_crit, t_main, t_work;
+static int fake_run(void (*fn)(uint32_t), uint32_t a) { pend = fn; pend_a = a; t_run = now_s(); return 1; }
+static int fake_wait(void)
+{
+    double t0 = now_s(), span = t0 - t_run;
+    if (pend) pend(pend_a);
+    pend = 0;
+    double job = now_s() - t0;
+    t_main += span; t_work += job; t_crit += (span > job ? span : job) - span;   /* the main span is counted below */
+    return 0;
+}
 static void load(const char *path, int patterns)
 {
     FILE *f = fopen(path, "rb");
@@ -106,7 +119,19 @@ int main(int argc, char **argv)
         }
         pf.independent_rx = rcv[0] != rcv[1] && rcv[0] < 16 && rcv[1] < 16;
         pf.e->layer_only = -1; /* End packet routing before sequencer playback. */
+        static int cpu = -1; if (cpu < 0) cpu = getenv("CPU") != 0;
+        double t0 = cpu ? now_s() : 0.0; t_crit = t_main = t_work = 0.0;
         fm1anx_perf_process(&pf, l, r, FM1ANX_BLOCK);
+        if (cpu) {                                       /* the block on two cores (and the worker's share), % of real time */
+            static double sc, sw, wc; static int nb, vmax; static double tot_c, tot_t; double tb = (double)FM1ANX_BLOCK / SR;
+            double all = now_s() - t0, crit = all - t_work + t_crit;            /* serial + main + the jobs' excess */
+            sc += crit; sw += t_work; if (crit > wc) wc = crit; tot_c += crit; tot_t += tb;
+            int nv = 0; for (int k = 0; k < eng.nvoices; k++) nv += eng.voice[k].aeg.stage != 0; if (nv > vmax) vmax = nv;
+            if (++nb * tb >= 0.5) { fprintf(stderr, "cpu %5.2f s two-core %5.1f%% (worst block %5.1f%%) worker %5.1f%% voices %d\n", t_now, 100 * sc / (nb * tb), 100 * wc / tb, 100 * sw / (nb * tb), vmax); sc = sw = wc = 0; nb = vmax = 0; }
+            static double tm_s, tw_s, ts_s; static long hand; tm_s += t_main; tw_s += t_work; ts_s += all - t_work - t_main; hand += t_main > 0;
+            if (ei >= ne && t_now > t_tick + 3.9) fprintf(stderr, "cpu mean two-core %.2f%% serial %.2f%% main spans %.2f%% jobs %.2f%% (blocks with a handoff %ld)\n",
+                100 * tot_c / tot_t, 100 * ts_s / tot_t, 100 * tm_s / tot_t, 100 * tw_s / tot_t, hand);
+        }
         if (getenv("VDBG")) { static double nxt = 0; if (t_now >= nxt) { nxt += 0.5; fprintf(stderr, "%5.1f", t_now);
             for (int k = 0; k < eng.nvoices; k++) { fm1anx_voice_t *v = &eng.voice[k]; if (v->note >= 0) fprintf(stderr, " n%d/L%d g%d a%.2f f%.2f", v->note, v->layer, v->gate, (double)v->aeg.level, (double)v->feg.level); }
             fprintf(stderr, "\n"); } }
